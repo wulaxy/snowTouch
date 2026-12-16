@@ -1,0 +1,279 @@
+package com.wulaxy.xueqingime;
+
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * 剪贴板:复制只记本地(文字+图片),不自动上传。
+ * 同步规则(小宝定):只有手动「上传云端」的 cloud 条目进坚果云;
+ * 自动同步开关管的是云端条目的自动拉取/推送,本地条目永远不出门。
+ * 打开键盘拉一次云端合并;云端变更(上传/移出/删除)防抖推送。
+ * 安卓后台读剪贴板受限,靠监听+打开键盘/面板时 captureCurrent 补读。
+ */
+public class SyncManager {
+    public interface Listener {
+        void onHistoryChanged();
+    }
+
+    private final Context ctx;
+    private final ClipboardManager cm;
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private Listener listener;
+    private boolean suppressClipEvent;
+    private long lastPullAt;
+    private Runnable pendingSync;
+    private String lastImageUriKey; // 同一图片 URI 不重复导入刷时间
+
+    private final ClipboardManager.OnPrimaryClipChangedListener clipListener;
+
+    public SyncManager(Context ctx) {
+        this.ctx = ctx.getApplicationContext();
+        this.cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+        this.clipListener = () -> {
+            if (!suppressClipEvent) captureCurrent();
+        };
+    }
+
+    public void setListener(Listener l) {
+        this.listener = l;
+    }
+
+    public void start() {
+        if (cm != null) cm.addPrimaryClipChangedListener(clipListener);
+    }
+
+    public void stop() {
+        if (cm != null) cm.removePrimaryClipChangedListener(clipListener);
+        io.shutdownNow();
+    }
+
+    /**
+     * 读当前系统剪贴板记进本地历史:图片优先(落私有目录),
+     * 否则文字。只记本地,不推送。打开键盘/剪贴板面板时调用补读。
+     */
+    public void captureCurrent() {
+        try {
+            if (cm == null || !cm.hasPrimaryClip()) return;
+            ClipData clip = cm.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) return;
+            ClipDescription desc = clip.getDescription();
+            boolean hasImage = desc != null
+                    && (desc.hasMimeType("image/*")
+                            || desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_URILIST));
+            Uri imageUri = null;
+            String imageMime = null;
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri u = clip.getItemAt(i).getUri();
+                if (u == null) continue;
+                String type = null;
+                try {
+                    type = ctx.getContentResolver().getType(u);
+                } catch (Exception ignored) {
+                }
+                if (type != null && type.startsWith("image/")) {
+                    imageUri = u;
+                    imageMime = type;
+                    break;
+                }
+                if (hasImage && imageUri == null) imageUri = u;
+            }
+            if (imageUri != null) {
+                if (imageMime == null && desc != null) {
+                    for (int i = 0; i < desc.getMimeTypeCount(); i++) {
+                        String m = desc.getMimeType(i);
+                        if (m != null && m.startsWith("image/")
+                                && !m.endsWith("/*")) {
+                            imageMime = m;
+                            break;
+                        }
+                    }
+                }
+                if (imageUri.toString().equals(lastImageUriKey)) return;
+                lastImageUriKey = imageUri.toString();
+                final Uri fu = imageUri;
+                final String fm = imageMime == null ? "image/png" : imageMime;
+                io.execute(() -> {
+                    ClipboardData.ImageEntry img =
+                            ClipImages.importFromUri(ctx, fu, fm);
+                    if (img == null) return;
+                    List<ClipboardData.ImageEntry> merged =
+                            ClipboardData.mergeImages(Prefs.clipImages(ctx),
+                                    Collections.singletonList(img));
+                    // 重复复制同图:刷新时间,保留原来的云端标记
+                    Prefs.saveClipImages(ctx, merged);
+                    ClipImages.cleanup(ctx, Prefs.clipImages(ctx));
+                    notifyChanged();
+                });
+                return;
+            }
+            lastImageUriKey = null;
+            String text = currentClipText();
+            if (text == null || text.trim().isEmpty()) return;
+            List<ClipboardData.Entry> existing = Prefs.clipboard(ctx);
+            if (!existing.isEmpty() && existing.get(0).text.equals(text)) {
+                return; // 已是最新,打开键盘补读不刷时间
+            }
+            List<ClipboardData.Entry> merged = ClipboardData.merge(
+                    Prefs.clipboard(ctx),
+                    Collections.singletonList(new ClipboardData.Entry(
+                            text, System.currentTimeMillis(),
+                            Prefs.deviceName(), false)),
+                    Prefs.clipMax(ctx));
+            // merge 时 cloud 取或:已上传过的同文再复制仍是云端条目
+            Prefs.saveClipboard(ctx, merged);
+            notifyChanged();
+        } catch (Exception ignored) {
+            // 后台/无焦点读不到剪贴板是常态,打开键盘时再补读
+        }
+    }
+
+    public String currentClipText() {
+        try {
+            if (cm == null || !cm.hasPrimaryClip()) return null;
+            ClipData clip = cm.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) return null;
+            CharSequence t = clip.getItemAt(0).coerceToText(ctx);
+            return t == null ? null : t.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void notifyChanged() {
+        if (listener != null) main.post(() -> listener.onHistoryChanged());
+    }
+
+    /** 云端条目变更后防抖同步;自动同步关时等手动同步。 */
+    public void syncCloudSoon() {
+        if (!Prefs.autoSync(ctx) || !Prefs.webdavConfigured(ctx)) return;
+        if (pendingSync != null) main.removeCallbacks(pendingSync);
+        pendingSync = () -> pull(null);
+        main.postDelayed(pendingSync, 800);
+    }
+
+    /** 打开键盘时拉一次云端(30 秒内不重复)。 */
+    public void pullIfStale() {
+        if (!Prefs.autoSync(ctx)) return;
+        long now = System.currentTimeMillis();
+        if (now - lastPullAt < 30000) return;
+        lastPullAt = now;
+        pull(null);
+    }
+
+    public interface Callback {
+        void done(String message);
+    }
+
+    /**
+     * 同步云端条目:拉远端合并(墓碑压旧副本),补下载云端图片,
+     * 上传本地已选云端的图片,再推回 syncOnly JSON(本地条目不出门)。
+     */
+    public void pull(Callback cb) {
+        if (!Prefs.webdavConfigured(ctx)) {
+            if (cb != null) cb.done("还没填坚果云账号和应用密码");
+            return;
+        }
+        io.execute(() -> {
+            try {
+                WebDavClient dav = Prefs.webdav(ctx);
+                String remote = dav.download();
+                List<ClipboardData.Tombstone> tombs =
+                        ClipboardData.mergeTombstones(Prefs.tombstones(ctx),
+                                ClipboardData.tombstonesFromJson(remote));
+                List<ClipboardData.Entry> merged =
+                        ClipboardData.mergeWithTombstones(Prefs.clipboard(ctx),
+                                ClipboardData.fromJson(remote), tombs,
+                                Prefs.clipMax(ctx));
+                List<ClipboardData.ImageEntry> mergedImages =
+                        ClipboardData.mergeImagesWithTombstones(
+                                Prefs.clipImages(ctx),
+                                ClipboardData.imagesFromJson(remote), tombs);
+                mergedImages = ClipboardData.pruneImages(mergedImages,
+                        ClipboardData.IMAGE_MAX, Prefs.clipKeepDays(ctx),
+                        System.currentTimeMillis(), Prefs.pinnedClips(ctx));
+                Prefs.saveClipAll(ctx, merged, mergedImages, tombs);
+                Prefs.saveUserWords(ctx, ClipboardData.mergeUserWords(
+                        Prefs.userWords(ctx),
+                        ClipboardData.userWordsFromJson(remote)));
+                // 云端图片:本地缺文件就下载(超 5MB 的不下),本地有就上传
+                java.util.Set<String> remoteImageIds = new java.util.HashSet<>();
+                for (ClipboardData.ImageEntry e
+                        : ClipboardData.imagesFromJson(remote)) {
+                    remoteImageIds.add(e.id);
+                }
+                for (ClipboardData.ImageEntry e : mergedImages) {
+                    if (!e.cloud) continue;
+                    java.io.File f = ClipImages.file(ctx, e);
+                    if (!f.exists()) {
+                        byte[] data = dav.downloadImage(e.fileName(),
+                                ClipboardData.IMAGE_CLOUD_MAX_BYTES);
+                        if (data != null) ClipImages.saveBytes(ctx, e, data);
+                    } else if (!remoteImageIds.contains(e.id)) {
+                        byte[] data = ClipImages.readBytes(ctx, e);
+                        if (data != null) {
+                            dav.uploadImage(e.fileName(), data, e.mime);
+                        }
+                    }
+                }
+                // 墓碑里的云端图片文件顺手删掉
+                for (ClipboardData.Tombstone t : tombs) {
+                    if (t.key.startsWith("img:") && t.key.contains(".")) {
+                        dav.deleteImage(t.key.substring(4));
+                    }
+                }
+                ClipImages.cleanup(ctx, Prefs.clipImages(ctx));
+                dav.upload(ClipboardData.toJson(merged, Prefs.deviceName(),
+                        Prefs.userWords(ctx), mergedImages, tombs, true));
+                int cloudCount = 0;
+                for (ClipboardData.Entry e : merged) if (e.cloud) cloudCount++;
+                for (ClipboardData.ImageEntry e : mergedImages) {
+                    if (e.cloud) cloudCount++;
+                }
+                final int cc = cloudCount;
+                main.post(() -> {
+                    applyLatestCloudToSystemClipboard(merged);
+                    notifyChanged();
+                    if (cb != null) cb.done("同步完成,云端共 " + cc + " 条");
+                });
+            } catch (Exception e) {
+                if (cb != null) {
+                    main.post(() -> cb.done("同步失败:" + e.getMessage()));
+                }
+            }
+        });
+    }
+
+    /** 远端最新云端文字写回系统剪贴板方便直接粘贴;本地条目不参与。 */
+    private void applyLatestCloudToSystemClipboard(
+            List<ClipboardData.Entry> entries) {
+        if (cm == null) return;
+        ClipboardData.Entry latest = null;
+        for (ClipboardData.Entry e : entries) {
+            if (e.cloud && (latest == null || e.ts > latest.ts)) latest = e;
+        }
+        if (latest == null || latest.text.equals(currentClipText())) return;
+        // 只在云端条目比本地已知更新时覆盖,避免打开键盘改掉刚复制的
+        long localLatest = 0;
+        for (ClipboardData.Entry e : entries) {
+            if (!e.cloud) localLatest = Math.max(localLatest, e.ts);
+        }
+        if (latest.ts < localLatest) return;
+        suppressClipEvent = true;
+        try {
+            cm.setPrimaryClip(ClipData.newPlainText("xueqing", latest.text));
+        } catch (Exception ignored) {
+        }
+        main.postDelayed(() -> suppressClipEvent = false, 500);
+    }
+}

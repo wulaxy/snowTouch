@@ -1,0 +1,78 @@
+import com.wulaxy.xueqingime.ClipboardData;
+import com.wulaxy.xueqingime.ImeSettings;
+import java.util.ArrayList;
+import java.util.List;
+
+/** 0.0.13 设置逻辑自测:档位钳制/循环、英文自动大写、双击空格、剪贴板裁剪。 */
+public class SettingsSelfTest {
+    static void check(String what, boolean ok) {
+        System.out.println(what + " -> " + ok);
+        if (!ok) throw new AssertionError(what);
+    }
+
+    static void eq(String what, Object got, Object expect) {
+        System.out.println(what + " -> " + got);
+        if (expect == null ? got != null : !expect.equals(got)) {
+            throw new AssertionError(what + " 应是 " + expect + " 实际 " + got);
+        }
+    }
+
+    public static void main(String[] args) {
+        // 档位钳制与循环:怪值不崩,点按循环回头
+        eq("钳制负数", ImeSettings.clampIndex(-5, 3), 0);
+        eq("钳制过大", ImeSettings.clampIndex(99, 3), 2);
+        eq("循环回头", ImeSettings.nextIndex(2, 3), 0);
+        eq("默认震动=原8ms", ImeSettings.vibrateMs(1), 8L);
+        eq("震动怪值钳制", ImeSettings.vibrateMs(99), 16L);
+        eq("标准行高48", ImeSettings.keyHeightDp(1), 48);
+        eq("矮行高", ImeSettings.keyHeightDp(0), 43);
+        eq("特高行高", ImeSettings.keyHeightDp(3), 58);
+        eq("标准候选字号", ImeSettings.candSizeSp(1), 15.5f);
+        eq("默认候选个数30", ImeSettings.candCount(2), 30);
+        eq("标准滑动阈值20", ImeSettings.swipeDp(1), 20);
+        eq("标准长按300", ImeSettings.longPressMs(1), 300);
+        eq("默认剪贴板上限50", ImeSettings.clipMax(1), 50);
+        eq("默认保留不限", ImeSettings.clipKeepDays(0), 0);
+
+        // 英文自动大写
+        check("空输入大写", ImeSettings.shouldCapitalize(null));
+        check("空串大写", ImeSettings.shouldCapitalize(""));
+        check("句号空格后大写", ImeSettings.shouldCapitalize("hello. "));
+        check("问号空格后大写", ImeSettings.shouldCapitalize("really? "));
+        check("中文句号后大写", ImeSettings.shouldCapitalize("好的。 "));
+        check("换行后大写", ImeSettings.shouldCapitalize("line\n"));
+        check("词中间不大写", !ImeSettings.shouldCapitalize("hel"));
+        check("空格后普通词不大写", !ImeSettings.shouldCapitalize("hello "));
+        check("句号没空格不大写", !ImeSettings.shouldCapitalize("hello."));
+
+        // 双击空格出句号
+        eq("英文双击空格", ImeSettings.doubleSpaceReplacement("hello ", false), ". ");
+        eq("中文双击空格", ImeSettings.doubleSpaceReplacement("你好 ", true), "。");
+        eq("数字后双击空格", ImeSettings.doubleSpaceReplacement("3 ", false), ". ");
+        eq("没空格不触发", ImeSettings.doubleSpaceReplacement("hello", false), null);
+        eq("两个空格不触发", ImeSettings.doubleSpaceReplacement("hello  ", false), null);
+        eq("句号后不触发", ImeSettings.doubleSpaceReplacement("hello. ", false), null);
+        eq("空不触发", ImeSettings.doubleSpaceReplacement(" ", false), null);
+        eq("null不触发", ImeSettings.doubleSpaceReplacement(null, false), null);
+
+        // 剪贴板裁剪:条数上限+保留天数
+        long now = 1_700_000_000_000L;
+        List<ClipboardData.Entry> list = new ArrayList<>();
+        for (int i = 0; i < 60; i++) {
+            list.add(new ClipboardData.Entry("t" + i, now - i * 1000L, "dev"));
+        }
+        eq("上限50裁剪", ClipboardData.prune(list, 50, 0, now).size(), 50);
+        eq("上限20裁剪", ClipboardData.prune(list, 20, 0, now).size(), 20);
+        eq("裁剪保留最新", ClipboardData.prune(list, 20, 0, now).get(0).text, "t0");
+        List<ClipboardData.Entry> aged = new ArrayList<>();
+        aged.add(new ClipboardData.Entry("新", now - 3600_000L, "dev"));
+        aged.add(new ClipboardData.Entry("八天前", now - 8L * 86400_000L, "dev"));
+        aged.add(new ClipboardData.Entry("无时间", 0, "dev"));
+        eq("保留7天", ClipboardData.prune(aged, 50, 7, now).size(), 2);
+        eq("不限保留", ClipboardData.prune(aged, 50, 0, now).size(), 3);
+        eq("merge带上限", ClipboardData.merge(list, null, 20).size(), 20);
+        eq("merge默认上限50", ClipboardData.merge(list, null).size(), 50);
+
+        System.out.println("SETTINGS_SELFTEST_OK");
+    }
+}

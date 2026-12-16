@@ -1,0 +1,32 @@
+# 签名与凭据(绝不进仓库)
+*.keystore
+*.jks
+*.pem
+*.key
+.env
+.env.*
+credentials*
+*secret*
+*token*.txt
+
+# 构建产物与缓存
+dist/
+build/
+.cache/
+*.apk
+*.aab
+*.dex
+*.class
+__pycache__/
+*.pyc
+
+# 可再生资产(build.sh 缺了会自动下载生成,不进仓库省体积)
+libs/
+assets/pinyin.txt
+assets/chars.txt
+assets/bigram.txt
+assets/opencc.txt
+
+# 工具链在工程外(../toolchain),本地杂项
+.DS_Store
+*.log
