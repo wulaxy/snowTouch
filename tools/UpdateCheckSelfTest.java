@@ -35,6 +35,23 @@ public class UpdateCheckSelfTest {
                 "{\"tag_name\":\"v9.9.9\",\"assets\":[]}");
         ok(noApk != null && noApk.apkUrl.isEmpty(), "no apk asset");
 
+        // 回归:ClipImageProvider 只能声明一次,两个 authority 分号并列。
+        // 拆成两个 <provider> 声明同一类时系统只认第一个 authority,
+        // 更新安装报 authority does not match 解析失败(0.0.42 真机)。
+        try {
+            String manifest = new String(java.nio.file.Files.readAllBytes(
+                    java.nio.file.Paths.get("AndroidManifest.xml")),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            int decl = manifest.split("android:name=\"\\.ClipImageProvider\"",
+                    -1).length - 1;
+            ok(decl == 1, "provider declared once, got " + decl);
+            ok(manifest.contains("android:authorities=\"com.wulaxy."
+                    + "xueqingime.clipimages;com.wulaxy.xueqingime.update\""),
+                    "both authorities in one declaration");
+        } catch (Exception e) {
+            ok(false, "read AndroidManifest.xml: " + e);
+        }
+
         if (fail > 0) { System.out.println("UPDATECHECK FAIL " + fail); System.exit(1); }
         System.out.println("UPDATECHECK OK");
     }

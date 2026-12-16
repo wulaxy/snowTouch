@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # snowTouch 一键构建:纯 Java,手工 aapt2/javac/d8/zipalign/apksigner,不用 Gradle。
-# 缺什么下什么(工具链/词典/sherpa 原生库),已存在就跳过。产物 dist/snowTouch-0.0.42.apk
+# 缺什么下什么(工具链/词典/sherpa 原生库),已存在就跳过。产物 dist/snowTouch-0.0.43.apk
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$PWD"
@@ -124,12 +124,12 @@ if [ ! -f debug.keystore ]; then
     -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
 fi
 "$BT/apksigner" sign --ks debug.keystore --ks-pass pass:android \
-  --key-pass pass:android --out dist/snowTouch-0.0.42.apk build/aligned.apk
+  --key-pass pass:android --out dist/snowTouch-0.0.43.apk build/aligned.apk
 
 echo "=== APK ==="
-ls -lh dist/snowTouch-0.0.42.apk
-sha256sum dist/snowTouch-0.0.42.apk
-"$BT/aapt2" dump badging dist/snowTouch-0.0.42.apk > build/badging.txt
+ls -lh dist/snowTouch-0.0.43.apk
+sha256sum dist/snowTouch-0.0.43.apk
+"$BT/aapt2" dump badging dist/snowTouch-0.0.43.apk > build/badging.txt
 head -5 build/badging.txt
-"$BT/apksigner" verify dist/snowTouch-0.0.42.apk && echo "签名验证 OK"
-unzip -l dist/snowTouch-0.0.42.apk | grep -E "classes.dex|lib/arm64|assets/" 
+"$BT/apksigner" verify dist/snowTouch-0.0.43.apk && echo "签名验证 OK"
+unzip -l dist/snowTouch-0.0.43.apk | grep -E "classes.dex|lib/arm64|assets/" 

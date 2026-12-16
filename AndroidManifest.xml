@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.wulaxy.xueqingime"
-    android:versionCode="42"
-    android:versionName="0.0.42">
+    android:versionCode="43"
+    android:versionName="0.0.43">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
 
@@ -33,16 +33,13 @@
             </intent-filter>
         </activity>
 
+        <!-- 同一个 provider 类只能声明一次,两个 authority 用分号并列:
+             clipimages 递剪贴板图片,update 只递 files/update/snowTouch-*.apk。
+             拆成两个 <provider> 声明同一类时系统只认第一个 authority,
+             更新包会报 authority does not match 解析失败(0.0.42 真机踩过)。 -->
         <provider
             android:name=".ClipImageProvider"
-            android:authorities="com.wulaxy.xueqingime.clipimages"
-            android:exported="true"
-            android:grantUriPermissions="true" />
-
-        <!-- 同一 provider 的更新包通道:只递 files/update/snowTouch-*.apk -->
-        <provider
-            android:name=".ClipImageProvider"
-            android:authorities="com.wulaxy.xueqingime.update"
+            android:authorities="com.wulaxy.xueqingime.clipimages;com.wulaxy.xueqingime.update"
             android:exported="true"
             android:grantUriPermissions="true" />
 
