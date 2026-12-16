@@ -3,8 +3,10 @@ package com.wulaxy.xueqingime;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -30,35 +32,45 @@ public final class UpdateCheck {
 
     private UpdateCheck() {}
 
+    // 连接 15s/读 20s,与旧 HttpURLConnection 一致。
+    private static final OkHttpClient HTTP = Net.client(15000, 20000);
+
     /** 查最新 Release;没有 Release(404)抛 IOException 说明。 */
     public static Release fetchLatest() throws IOException {
-        HttpURLConnection c = (HttpURLConnection) new URL(LATEST_API).openConnection();
-        c.setConnectTimeout(15000);
-        c.setReadTimeout(20000);
-        c.setRequestProperty("Accept", "application/vnd.github+json");
-        c.setRequestProperty("User-Agent", "snowTouch");
-        try {
-            int code = c.getResponseCode();
+        return fetchLatest(LATEST_API);
+    }
+
+    /** 同上,地址可指定(自测指向本地 mock)。 */
+    public static Release fetchLatest(String apiUrl) throws IOException {
+        Request req = Net.request(apiUrl)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "snowTouch")
+                .build();
+        try (Response resp = HTTP.newCall(req).execute()) {
+            int code = resp.code();
             if (code == 404) throw new IOException("GitHub 上还没有 Release");
             if (code < 200 || code >= 300) {
                 throw new IOException("检查更新失败 HTTP " + code);
             }
             String body;
-            try (InputStream in = c.getInputStream()) {
+            ResponseBody respBody = resp.body();
+            try (InputStream in = respBody == null
+                    ? new java.io.ByteArrayInputStream(new byte[0])
+                    : respBody.byteStream()) {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 byte[] buf = new byte[8192];
                 int n;
                 while ((n = in.read(buf)) > 0) {
                     out.write(buf, 0, n);
-                    if (out.size() > 2_000_000) throw new IOException("Release 信息太大");
+                    if (out.size() > 2_000_000) {
+                        throw new IOException("Release 信息太大");
+                    }
                 }
                 body = new String(out.toByteArray(), StandardCharsets.UTF_8);
             }
             Release r = parseRelease(body);
             if (r == null) throw new IOException("Release 信息看不懂");
             return r;
-        } finally {
-            c.disconnect();
         }
     }
 

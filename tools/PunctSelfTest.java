@@ -139,8 +139,8 @@ public class PunctSelfTest {
         String[] zh2 = Punct.pageSlots(1, true);
         String[] en2 = Punct.pageSlots(1, false);
         for (String sym : new String[]{"？", "：", "；", "“", "”", "‘", "’",
-                "·", "…", "、", "「", "」", "『", "』", "〈", "〉",
-                "〖", "〗"}) {
+                "·", "\\", "/", "「", "」", "『", "』", "〈", "〉",
+                "〖"}) {
             if (!contains(zh2, sym)) throw new AssertionError("2页中文缺 " + sym);
         }
         for (String sym : new String[]{"?", ":", ";", "\"", "'", "`", "~",
@@ -185,6 +185,39 @@ public class PunctSelfTest {
         eq("符号页总数", String.valueOf(catTotal), "158");
         if (!contains(Punct.categorySymbols(0, true), "《")) {
             throw new AssertionError("符号页常用缺《");
+        }
+
+        // 独立符号页扩充:ASCII 标点全集两种模式都能找到(含 / \\|~`),
+        // 面板全局无重复,总量明显多于浮现层
+        String ascii = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+        for (boolean zh : new boolean[]{true, false}) {
+            java.util.Set<String> panelAll = new java.util.HashSet<>();
+            int panelTotal = 0;
+            for (int i = 0; i < Punct.PANEL_CATEGORY_NAMES.length; i++) {
+                for (String sym : Punct.panelCategorySymbols(i, zh)) {
+                    panelTotal++;
+                    if (!panelAll.add(sym)) {
+                        throw new AssertionError("面板重复 " + sym);
+                    }
+                }
+            }
+            for (char c : ascii.toCharArray()) {
+                if (!panelAll.contains(String.valueOf(c))) {
+                    throw new AssertionError("面板缺 ASCII " + c
+                            + (zh ? "(中文)" : "(英文)"));
+                }
+            }
+            for (String sym : new String[]{"/", "\\", "／", "＼", "。", "，",
+                    "①", "Α", "Ω", "≦", "½", "☀", "♞", "⇑", "⟶"}) {
+                if (!panelAll.contains(sym)) {
+                    throw new AssertionError("面板缺 " + sym);
+                }
+            }
+            System.out.println((zh ? "中文" : "英文") + "面板符号 "
+                    + panelTotal + " 个");
+            if (panelTotal < 400) {
+                throw new AssertionError("面板符号太少 " + panelTotal);
+            }
         }
 
         System.out.println("PUNCT_SELFTEST_OK");

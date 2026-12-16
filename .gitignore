@@ -25,8 +25,13 @@ libs/
 assets/pinyin.txt
 assets/chars.txt
 assets/bigram.txt
+assets/trigram.txt
 assets/opencc.txt
 
 # 工具链在工程外(../toolchain),本地杂项
 .DS_Store
 *.log
+
+# Gradle(Gradle Wrapper 的 gradlew/gradle/wrapper 要进仓库,别忽略)
+.gradle/
+local.properties

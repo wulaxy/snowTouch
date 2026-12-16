@@ -1,6 +1,6 @@
 import com.wulaxy.xueqingime.UpdateCheck;
 
-/** 检查更新自测:版本比较 + Release JSON 解析(不联网)。 */
+/** 检查更新自测:版本比较 + Release JSON 解析 + 本地 mock 拉取。 */
 public class UpdateCheckSelfTest {
     static int fail = 0;
 
@@ -8,7 +8,7 @@ public class UpdateCheckSelfTest {
         if (!cond) { fail++; System.out.println("FAIL " + name); }
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         ok(UpdateCheck.isNewer("v0.0.41", "0.0.40"), "0.0.41>0.0.40");
         ok(!UpdateCheck.isNewer("0.0.40", "0.0.40"), "same not newer");
         ok(!UpdateCheck.isNewer("0.0.9", "0.0.40"), "0.0.9<0.0.40 numeric");
@@ -52,7 +52,84 @@ public class UpdateCheckSelfTest {
             ok(false, "read AndroidManifest.xml: " + e);
         }
 
+
+        // ---- 本地 mock:fetchLatest 的 HTTP 行为 ----
+        String[] seenHeaders = new String[2];
+        com.sun.net.httpserver.HttpServer server =
+                com.sun.net.httpserver.HttpServer.create(
+                        new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool(task -> {
+            Thread th = new Thread(task);
+            th.setDaemon(true); // 不挡 JVM 退出
+            return th;
+        }));
+        server.createContext("/", ex -> {
+            seenHeaders[0] = ex.getRequestHeaders().getFirst("Accept");
+            seenHeaders[1] = ex.getRequestHeaders().getFirst("User-Agent");
+            String path = ex.getRequestURI().getPath();
+            try {
+                switch (path) {
+                    case "/latest": {
+                        byte[] body = json.getBytes(
+                                java.nio.charset.StandardCharsets.UTF_8);
+                        ex.sendResponseHeaders(200, body.length);
+                        ex.getResponseBody().write(body);
+                        break;
+                    }
+                    case "/none":
+                        ex.sendResponseHeaders(404, -1);
+                        break;
+                    case "/big": {
+                        byte[] body = new byte[2_100_000];
+                        java.util.Arrays.fill(body, (byte) 'x');
+                        ex.sendResponseHeaders(200, body.length);
+                        ex.getResponseBody().write(body);
+                        break;
+                    }
+                    case "/bad": {
+                        byte[] body = "not json".getBytes(
+                                java.nio.charset.StandardCharsets.UTF_8);
+                        ex.sendResponseHeaders(200, body.length);
+                        ex.getResponseBody().write(body);
+                        break;
+                    }
+                    default:
+                        ex.sendResponseHeaders(500, -1);
+                }
+            } finally {
+                ex.close();
+            }
+        });
+        server.start();
+        String base = "http://127.0.0.1:" + server.getAddress().getPort();
+        try {
+            UpdateCheck.Release fetched =
+                    UpdateCheck.fetchLatest(base + "/latest");
+            ok("0.0.41".equals(fetched.version), "mock fetch version");
+            ok("snowTouch-0.0.41.apk".equals(fetched.apkName),
+                    "mock fetch apk name");
+            ok("application/vnd.github+json".equals(seenHeaders[0]),
+                    "Accept 头不变: " + seenHeaders[0]);
+            ok("snowTouch".equals(seenHeaders[1]),
+                    "User-Agent 不变: " + seenHeaders[1]);
+            ok(throwsWith(base + "/none", "还没有 Release"), "404 说明");
+            ok(throwsWith(base + "/err", "HTTP 500"), "500 报错");
+            ok(throwsWith(base + "/big", "太大"), "超 2MB 报错");
+            ok(throwsWith(base + "/bad", "看不懂"), "坏 JSON 报错");
+        } finally {
+            server.stop(0);
+        }
+
         if (fail > 0) { System.out.println("UPDATECHECK FAIL " + fail); System.exit(1); }
         System.out.println("UPDATECHECK OK");
+    }
+
+    static boolean throwsWith(String url, String needle) {
+        try {
+            UpdateCheck.fetchLatest(url);
+            return false;
+        } catch (Exception e) {
+            return e.getMessage() != null && e.getMessage().contains(needle);
+        }
     }
 }

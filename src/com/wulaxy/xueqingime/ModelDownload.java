@@ -4,8 +4,11 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
+import okhttp3.HttpUrl;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -142,95 +145,95 @@ public final class ModelDownload {
 
     private static final class RestartFresh extends IOException {}
 
+    // 自己跟重定向(保证 Range 头不丢,HF 会 302 到 CDN),
+    // 所以关掉 OkHttp 自动跟随。连接 20s/读 60s,与旧实现一致。
+    private static final OkHttpClient HTTP = Net.client(20000, 60000, false);
+
     /** 返回服务器报的总大小,未知 -1。 */
     private static long fetch(String url, File part, String what,
             Progress progress) throws IOException {
         long offset = part.exists() ? part.length() : 0;
-        HttpURLConnection c = open(url, offset);
-        try {
-            int code = c.getResponseCode();
-            if (code == 416 && offset > 0) {
-                long total = parseRangeTotal(c.getHeaderField("Content-Range"));
-                if (total == offset) return total; // 已下满,只差改名
-                throw new RestartFresh();
-            }
-            if (code < 200 || code >= 300) {
-                throw new IOException(what + "下载失败 HTTP " + code
-                        + (offset > 0 ? ",已保留 " + mb(offset) + "MB 可续下" : ""));
-            }
-            boolean append = false;
-            long total = -1;
-            if (code == 206) {
-                long[] range = parseContentRange(c.getHeaderField("Content-Range"));
-                if (range == null || range[0] != offset) {
-                    throw new IOException(what + "续传位置对不上,已保留进度可重试");
-                }
-                append = offset > 0;
-                total = range[2];
-            } else {
-                // 200:服务器没理 Range,整文件从头下,截断残文件
-                offset = 0;
-                total = c.getContentLengthLong();
-            }
-            if (progress != null) progress.onProgress(what, offset, total);
-            long done = offset;
-            long lastReport = done;
-            long lastSync = done;
-            try (InputStream in = c.getInputStream();
-                 FileOutputStream out = new FileOutputStream(part, append)) {
-                byte[] buf = new byte[65536];
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    out.write(buf, 0, n);
-                    done += n;
-                    if (done - lastSync > 8_000_000) {
-                        lastSync = done;
-                        out.flush();
-                        out.getFD().sync(); // 进程被杀也保住已下部分
-                    }
-                    if (progress != null && done - lastReport > 2_000_000) {
-                        lastReport = done;
-                        progress.onProgress(what, done, total);
-                    }
-                }
-                out.flush();
-                out.getFD().sync();
-            } catch (IOException e) {
-                // 断网/超时:.part 里已写的保留,下次 Range 续下
-                throw new IOException(what + "下载中断:" + e.getMessage()
-                        + ",已保留 " + mb(part.length()) + "MB,点继续下载续下", e);
-            }
-            if (total > 0 && done != total) {
-                throw new IOException(what + "下载不完整 " + done + "/" + total
-                        + ",已保留进度可续下");
-            }
-            return total;
-        } finally {
-            c.disconnect();
-        }
-    }
-
-    /** 手动跟重定向,保证 Range 头不丢(HF 会 302 到 CDN)。 */
-    private static HttpURLConnection open(String url, long offset)
-            throws IOException {
         String cur = url;
         for (int hop = 0; hop < 6; hop++) {
-            HttpURLConnection c = (HttpURLConnection) new URL(cur).openConnection();
-            c.setConnectTimeout(20000);
-            c.setReadTimeout(60000);
-            c.setInstanceFollowRedirects(false);
-            c.setRequestProperty("Accept-Encoding", "identity");
-            if (offset > 0) c.setRequestProperty("Range", "bytes=" + offset + "-");
-            int code = c.getResponseCode();
-            if (code == 301 || code == 302 || code == 303
-                    || code == 307 || code == 308) {
-                String loc = c.getHeaderField("Location");
-                c.disconnect();
-                if (loc == null) throw new IOException("下载重定向无地址 HTTP " + code);
-                cur = new URL(new URL(cur), loc).toString();
-                continue;
+            Request.Builder b = Net.request(cur)
+                    .header("Accept-Encoding", "identity");
+            if (offset > 0) b.header("Range", "bytes=" + offset + "-");
+            try (Response resp = HTTP.newCall(b.build()).execute()) {
+                int code = resp.code();
+                if (code == 301 || code == 302 || code == 303
+                        || code == 307 || code == 308) {
+                    String loc = resp.header("Location");
+                    if (loc == null) {
+                        throw new IOException("下载重定向无地址 HTTP " + code);
+                    }
+                    if (hop == 5) throw new IOException("下载重定向太多");
+                    HttpUrl base = HttpUrl.parse(cur);
+                    HttpUrl next = base == null ? null : base.resolve(loc);
+                    if (next == null) {
+                        throw new IOException("下载重定向地址不对 HTTP " + code);
+                    }
+                    cur = next.toString();
+                    continue;
+                }
+                if (code == 416 && offset > 0) {
+                    long total = parseRangeTotal(resp.header("Content-Range"));
+                    if (total == offset) return total; // 已下满,只差改名
+                    throw new RestartFresh();
+                }
+                if (code < 200 || code >= 300) {
+                    throw new IOException(what + "下载失败 HTTP " + code
+                            + (offset > 0 ? ",已保留 " + mb(offset) + "MB 可续下" : ""));
+                }
+                boolean append = false;
+                long total = -1;
+                ResponseBody body = resp.body();
+                if (code == 206) {
+                    long[] range = parseContentRange(
+                            resp.header("Content-Range"));
+                    if (range == null || range[0] != offset) {
+                        throw new IOException(what + "续传位置对不上,已保留进度可重试");
+                    }
+                    append = offset > 0;
+                    total = range[2];
+                } else {
+                    // 200:服务器没理 Range,整文件从头下,截断残文件
+                    offset = 0;
+                    total = body == null ? -1 : body.contentLength();
+                }
+                if (progress != null) progress.onProgress(what, offset, total);
+                long done = offset;
+                long lastReport = done;
+                long lastSync = done;
+                try (InputStream in = body.byteStream();
+                     FileOutputStream out = new FileOutputStream(part, append)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        done += n;
+                        if (done - lastSync > 8_000_000) {
+                            lastSync = done;
+                            out.flush();
+                            out.getFD().sync(); // 进程被杀也保住已下部分
+                        }
+                        if (progress != null && done - lastReport > 2_000_000) {
+                            lastReport = done;
+                            progress.onProgress(what, done, total);
+                        }
+                    }
+                    out.flush();
+                    out.getFD().sync();
+                } catch (IOException e) {
+                    // 断网/超时:.part 里已写的保留,下次 Range 续下
+                    throw new IOException(what + "下载中断:" + e.getMessage()
+                            + ",已保留 " + mb(part.length()) + "MB,点继续下载续下", e);
+                }
+                if (total > 0 && done != total) {
+                    throw new IOException(what + "下载不完整 " + done + "/" + total
+                            + ",已保留进度可续下");
+                }
+                return total;
             }
-            return c;
         }
         throw new IOException("下载重定向太多");
     }

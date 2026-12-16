@@ -123,6 +123,73 @@ public class VoicePolishSelfTest {
         int v3 = t.begin("原文三"); // 连说两段,前一段结果回来也丢弃
         check("连说时前段丢弃", !t.isCurrent(v2) && t.isCurrent(v3));
 
+
+        // ---- 本地 mock:correct() 的 HTTP 行为 ----
+        String[] seen = new String[3]; // Authorization, User-Agent, body
+        int[] mode = {200};
+        com.sun.net.httpserver.HttpServer server =
+                com.sun.net.httpserver.HttpServer.create(
+                        new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool(task -> {
+            Thread th = new Thread(task);
+            th.setDaemon(true); // 不挡 JVM 退出
+            return th;
+        }));
+        server.createContext("/", ex -> {
+            seen[0] = ex.getRequestHeaders().getFirst("Authorization");
+            seen[1] = ex.getRequestHeaders().getFirst("User-Agent");
+            seen[2] = new String(ex.getRequestBody().readAllBytes(),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            String resp;
+            if (mode[0] == 401) {
+                resp = "{\"error\":{\"message\":\"bad key\"}}";
+            } else if (mode[0] == 500) {
+                resp = "{\"error\":{\"message\":\"服务忙\"}}";
+            } else {
+                resp = "{\"choices\":[{\"message\":{\"content\":"
+                        + "\"我想去买点东西。\"}}]}";
+            }
+            byte[] respBytes = resp.getBytes(
+                    java.nio.charset.StandardCharsets.UTF_8);
+            try {
+                ex.sendResponseHeaders(mode[0], respBytes.length);
+                ex.getResponseBody().write(respBytes);
+            } finally {
+                ex.close();
+            }
+        });
+        server.start();
+        String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/v4/";
+        try {
+            String fixed = VoicePolish.correct(base, "", "sk-test", "",
+                    "嗯那个我今天想去买点东西");
+            eq("mock 纠错结果", fixed, "我想去买点东西。");
+            eq("Authorization Bearer", seen[0], "Bearer sk-test");
+            eq("User-Agent 不变", seen[1], "XueqingIME/0.0.19");
+            check("请求体带原文", seen[2].contains("买点东西"));
+
+            mode[0] = 401;
+            String msg = "";
+            try {
+                VoicePolish.correct(base, "", "sk-bad", "", "你好");
+            } catch (Exception e) {
+                msg = e.getMessage();
+            }
+            check("401 报 Key 不对: " + msg, msg.contains("API Key 不对"));
+
+            mode[0] = 500;
+            msg = "";
+            try {
+                VoicePolish.correct(base, "", "sk-test", "", "你好");
+            } catch (Exception e) {
+                msg = e.getMessage();
+            }
+            check("500 带服务端 error.message: " + msg,
+                    msg.contains("服务忙"));
+        } finally {
+            server.stop(0);
+        }
+
         System.out.println("VOICEPOLISH_SELFTEST_OK");
     }
 }

@@ -112,15 +112,81 @@ return out.toArray(new String[0]);
 /** 面板分类全部符号(原始顺序):标点=原常用+标点合并去重,其余同原类目。 */
 public static String[] panelCategorySymbols(int idx, boolean chinese) {
 int panel = Math.floorMod(idx, PANEL_CATEGORY_NAMES.length);
-if (panel > 0) return categorySymbols(panel + 1, chinese);
 java.util.List<String> out = new java.util.ArrayList<>();
+if (panel == 0) {
 for (String sym : categorySymbols(0, chinese)) {
 if (!out.contains(sym)) out.add(sym);
 }
 for (String sym : categorySymbols(1, chinese)) {
 if (!out.contains(sym)) out.add(sym);
 }
+} else {
+for (String sym : categorySymbols(panel + 1, chinese)) out.add(sym);
+}
+// 面板扩充层:浮现层槽位有限,只放常用;独立符号页把常见符号补全
+// (ASCII 标点中英两种模式都能找到 / \ | ~ ` 等半角符号,
+// 不再被中文全角映射藏起来)。去重保证全局只出现一次。
+for (String sym : panelExtras(panel, chinese)) {
+if (!out.contains(sym)) out.add(sym);
+}
 return out.toArray(new String[0]);
+}
+
+/**
+* 各面板分类扩充符号(只进独立符号页,不进上滑浮现层)。
+* 按 Unicode 常用区块人工审计补齐:ASCII 标点全集、中文标点、
+* 数学关系/集合、货币单位、箭头几何、希腊大写。避开生僻字形
+* (真机字体缺字会出豆腐块),只收安卓系统字体普遍覆盖的。
+*/
+private static String[] panelExtras(int panel, boolean chinese) {
+switch (panel) {
+case 1: // 数学扩充:关系/集合/逻辑/分数/上下标
+return splitSyms("＋ － ＝ ＜ ＞ ≦ ≧ ≪ ≫ ≡ ≢ ≅ ∼ ∽ "
++ "∠ ⊥ ∥ ∶ ∷ ∧ ∨ ¬ ⊕ ⊗ ⊙ ∘ ∙ ⋅ ⋯ "
++ "∅ ⊆ ⊇ ⊄ ⊅ ⊈ ⊉ ∋ ∌ "
++ "½ ⅓ ⅔ ¼ ¾ ⅕ ⅖ ⅗ ⅘ ⅙ ⅚ ⅛ ⅜ ⅝ ⅞ "
++ "¹ ² ³ ⁴ ⁵ ⁶ ⁷ ⁸ ⁹ ⁰ ₁ ₂ ₃ ₄ ₅ ₆ ₇ ₈ ₉ ₀ ⁺ ⁻ ⁼ ₊ ₋ ₌");
+case 2: // 货币单位扩充
+return splitSyms("¥ ￠ ￡ ₩ ₽ ₹ ₺ ฿ ₫ ₴ ₸ ₿ ¤ "
++ "℃ ℉ ° ‰ ‱ № ℡ § † ‡ ′ ″ ‼ ⁉ "
++ "㎜ ㎝ ㎞ ㎏ ㎖ ㎡ ℓ ㏄ ㏎ ㎐ ㎒ ㎓ ㎔ ㎧ ㎨ ㎩ ㎪ ㎫ ㎬ ㎭ ㎮ ㎯ ㎰ ㎱ ㎲ ㎳ ㎴ ㎵ ㎶ ㎷ ㎸ ㎹ ㎺ ㎻ ㎼ ㎽ ㎾ ㎿");
+case 3: // 箭头特殊扩充:几何/星月/牌面棋子/天气/圈号
+return splitSyms("○ ● ◎ ◉ ◐ ◑ ◒ ◓ ◔ ◕ ◖ ◗ ◦ ◯ "
++ "▢ ▣ ▤ ▥ ▦ ▧ ▨ ▩ ▪ ▫ ▬ ▭ ▮ ▯ ▰ ▱ ▴ ▵ ▶ ▷ ▸ ▹ ► ▻ ▾ ▿ ◀ ◁ ◂ ◃ ◄ ◅ ◆ ◇ ◈ ◊ "
++ "✦ ✧ ✩ ✪ ✫ ✬ ✭ ✮ ✯ ✰ ✱ ✲ ✳ ✴ ✵ ✶ ✷ ✸ ✹ ✺ ✻ ✼ ✽ ✾ ✿ ❀ ❁ ❂ ❃ ❄ ❅ ❆ ❇ ❈ ❉ ❊ ❋ "
++ "☀ ☁ ☂ ☃ ☄ ☎ ☏ ☐ ☑ ☒ ☓ ☔ ☕ ☘ ☙ ☚ ☛ ☜ ☝ ☞ ☟ ☠ ☢ ☣ ☤ ☥ ☦ ☧ ☨ ☩ ☪ ☫ ☬ ☭ ☮ ☯ "
++ "☸ ☹ ☺ ☻ ☼ ☽ ☾ ☿ ♀ ♂ ♈ ♉ ♊ ♋ ♌ ♍ ♎ ♏ ♐ ♑ ♒ ♓ ♔ ♕ ♖ ♗ ♘ ♙ ♚ ♛ ♜ ♝ ♞ ♟ "
++ "♡ ♢ ♤ ♧ ♨ ♩ ♪ ♫ ♬ ♭ ♮ ♯ ♰ ♱ ♲ ♻ ♾ ♿ "
++ "⚀ ⚁ ⚂ ⚃ ⚄ ⚅ ⚐ ⚑ ⚒ ⚓ ⚔ ⚕ ⚖ ⚗ ⚙ ⚛ ⚜ ⚠ ⚡ ⚪ ⚫ ⚽ ⚾ "
++ "⛄ ⛅ ⛈ ⛔ ⛪ ⛰ ⛲ ⛳ ⛵ ⛺ ⛽ "
++ "↚ ↛ ↜ ↝ ↞ ↟ ↠ ↡ ↢ ↣ ↤ ↥ ↦ ↧ ↨ ↩ ↪ ↫ ↬ ↭ ↮ ↯ ↰ ↱ ↲ ↳ ↴ ↵ ↶ ↷ ↸ ↹ ↺ ↻ ↼ ↽ ↾ ↿ "
++ "⇀ ⇁ ⇂ ⇃ ⇄ ⇅ ⇆ ⇇ ⇈ ⇉ ⇊ ⇋ ⇌ ⇍ ⇎ ⇏ ⇐ ⇑ ⇒ ⇓ ⇔ ⇕ ⇖ ⇗ ⇘ ⇙ ⇚ ⇛ ⇜ ⇝ ⇞ ⇟ ⇠ ⇡ ⇢ ⇣ ⇤ ⇥ ⇦ ⇧ ⇨ ⇩ "
++ "⟵ ⟶ ⟷ ⟸ ⟹ ⟺ ⟼ ⟽ ⟾ ⟿ "
++ "⤴ ⤵ ⤶ ⤷ ⤸ ⤹ ⤺ ⤻ ⤼ ⤽ ⤾ ⤿ "
++ "✔ ✕ ✖ ✘ ✙ ✚ ✛ ✜ ✝ ✞ ✟ ✠ ✡ ✢ ✣ ✤ ✥ "
++ "① ② ③ ④ ⑤ ⑥ ⑦ ⑧ ⑨ ⑩ ⑪ ⑫ ⑬ ⑭ ⑮ ⑯ ⑰ ⑱ ⑲ ⑳ "
++ "❶ ❷ ❸ ❹ ❺ ❻ ❼ ❽ ❾ ❿ ➀ ➁ ➂ ➃ ➄ ➅ ➆ ➇ ➈ ➉ "
++ "⓪");
+case 4: // 希腊扩充:大写全集+常用变体
+return splitSyms("Α Β Γ Δ Ε Ζ Η Θ Ι Κ Λ Μ Ν Ξ Ο Π Ρ Σ Τ Υ Φ Χ Ψ Ω "
++ "ϐ ϑ ϕ ϖ ϰ ϱ ϲ ϴ ϵ");
+default: // 标点扩充:ASCII 半角全集+全角+中文标点
+return splitSyms(chinese
+? "。 ， 、 ； ： ？ ！ · … — —— ～ "
++ "“ ” ‘ ’ ‚ „ ‹ › « » 「 」 『 』 〈 〉 《 》 【 】 〔 〕 〖 〗 〘 〙 〚 〛 "
++ "（ ） ｛ ｝ ［ ］ ／ ＼ ｜ ～ ｀ ＂ ＇ ＿ ＊ ＆ ％ ＃ ＠ "
++ "/ \\ | ~ ` \" ' - _ $ { } [ ] < > ( ) ! ? : ; , . + = * & % # @ ^ "
++ "〃 々 〆 〇 〄 〒 〓 ￣ ‾ ⁂ ⁎ ⁑ ― ‐ ‑ ‒ –"
+: "。 ， 、 ； ： ？ ！ · … — —— ～ "
++ "“ ” ‘ ’ ‚ „ ‹ › « » 「 」 『 』 〈 〉 《 》 【 】 〔 〕 〖 〗 〘 〙 〚 〛 "
++ "（ ） ｛ ｝ ［ ］ ／ ＼ ｜ ～ ｀ ＂ ＇ ＿ ＊ ＆ ％ ＃ ＠ "
++ "/ \\ | ~ ` \" ' - _ $ { } [ ] < > ( ) ! ? : ; , . + = * & % # @ ^ "
++ "〃 々 〆 〇 〄 〒 〓 ￣ ‾ ⁂ ⁎ ⁑ ― ‐ ‑ ‒ –");
+}
+}
+
+private static String[] splitSyms(String s) {
+return s.trim().split("\\s+");
 }
 
 /** 符号页某类目全部符号(常用含数字与《》),按类目原顺序。 */
@@ -144,13 +210,13 @@ private static String[][] categoryRows(int cat, boolean chinese) {
 switch (Math.floorMod(cat, 6)) {
 case 1: // 标点:第 1 页和底行没有的标点/括号引号,不重复
 return chinese? new String[][]{
-{"？", "：", "；", "“", "”", "‘", "’", "·", "…", "、"},
+{"？", "：", "；", "“", "”", "‘", "’", "·", "\\", "/"},
 {"「", "」", "『", "』", "〈", "〉", "〖", "〗", "〔"},
-{"〕", "○", "●", "△", "▲", "□", "■"},
+{"〕", "、", "…", "△", "▲", "□", "■"},
 }: new String[][]{
 {"?", ":", ";", "\"", "'", "`", "~", "|", "\\", "/"},
 {"「", "」", "{", "}", "〈", "〉", "〖", "〗", "〔"},
-{"〕", "○", "●", "△", "▲", "□", "■"},
+{"〕", "、", "…", "△", "▲", "□", "■"},
 };
 case 2: // 数学
 return new String[][]{

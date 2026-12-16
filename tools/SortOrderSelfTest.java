@@ -61,7 +61,7 @@ public class SortOrderSelfTest {
         eq("模式钳制", SortOrder.clampMode(99), SortOrder.MODE_COMMON);
 
         // 分类:常用/最近不是分类
-        eq("表情分类数", EmojiData.PANEL_CATEGORIES.length, 8);
+        eq("表情分类数", EmojiData.PANEL_CATEGORIES.length, 9);
         eq("表情分类无最近",
                 Arrays.asList(EmojiData.PANEL_CATEGORIES).contains("最近"),
                 false);
@@ -92,7 +92,7 @@ public class SortOrderSelfTest {
         for (int i = 0; i < Punct.CATEGORY_NAMES.length; i++) {
             origTotal += Punct.categorySymbols(i, true).length;
         }
-        eq("面板符号不丢", panelTotal, origTotal);
+        eq("面板符号不丢且扩充", panelTotal > origTotal, true);
         eq("面板符号全局无重复", all.size(), panelTotal);
 
         // 连续段:每个面板分类都是一段,全量不丢;颜文字整串一项不拆碎

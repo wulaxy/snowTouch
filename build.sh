@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# snowTouch 一键构建:纯 Java,手工 aapt2/javac/d8/zipalign/apksigner,不用 Gradle。
-# 缺什么下什么(工具链/词典/sherpa 原生库),已存在就跳过。产物 dist/snowTouch-0.0.43.apk
+# snowTouch 一键构建:备工具链/生成资产(缺什么下什么,已存在就跳过),
+# 最后调 Gradle(./gradlew assembleDebug)出包。
+# 产物 dist/snowTouch-<versionName>.apk;加 --no-dist 只出
+# build/outputs/apk/debug/snowTouch-debug.apk,不复制到 dist。
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$PWD"
 TC="$ROOT/../toolchain"
-export JAVA_TOOL_OPTIONS="-Xmx512m"
+# IPv6 优先的环境里 Java 连 127.0.0.1 会被路由到外网接口,
+# Gradle 守护进程握手直接失败(云端实测);强制 IPv4 栈,普通环境无害。
+export JAVA_TOOL_OPTIONS="-Djava.net.preferIPv4Stack=true -Dfile.encoding=UTF-8"
 
 # --- JDK ---
 if [ ! -x "$TC/jdk/bin/java" ]; then
@@ -32,6 +36,25 @@ if [ ! -x "$TC/build-tools-35/android-15/aapt2" ]; then
 fi
 ANDROID_JAR="$TC/platform-35/android-35/android.jar"
 BT="$TC/build-tools-35/android-15"
+
+# --- Android SDK 目录(给 Gradle/AGP 用) ---
+# 工具链里是散装的 platform-35/build-tools-35,AGP 要标准 SDK 布局:
+# 在 ../toolchain/android-sdk 下软链拼出来,不重复下载。
+SDK="$TC/android-sdk"
+mkdir -p "$SDK/platforms" "$SDK/build-tools" "$SDK/licenses"
+[ -e "$SDK/platforms/android-35" ] || \
+  ln -s "$TC/platform-35/android-35" "$SDK/platforms/android-35"
+[ -e "$SDK/build-tools/35.0.0" ] || \
+  ln -s "$TC/build-tools-35/android-15" "$SDK/build-tools/35.0.0"
+# SDK 许可证哈希(AGP 检查用,标准值)
+if [ ! -f "$SDK/licenses/android-sdk-license" ]; then
+  printf '\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n' \
+    > "$SDK/licenses/android-sdk-license"
+fi
+export ANDROID_HOME="$SDK"
+export ANDROID_SDK_ROOT="$SDK"
+# local.properties 让直接跑 ./gradlew 也能找到 SDK(本机路径,不进仓库)
+printf 'sdk.dir=%s\n' "$SDK" > local.properties
 
 # --- sherpa-onnx 原生库(arm64) ---
 if [ ! -f libs/arm64-v8a/libsherpa-onnx-jni.so ]; then
@@ -76,60 +99,104 @@ if [ ! -s assets/pinyin.txt ] || [ ! -s assets/chars.txt ]; then
   python3 tools/gen_dict.py
 fi
 
-# --- 二元搭配表(LCCC-base 对话语料 MIT,离线统计,运行时查表) ---
-if [ ! -s assets/bigram.txt ]; then
+# --- 二元搭配表+字级三元 LM(LCCC-base 对话语料 MIT,离线统计) ---
+if [ ! -s assets/bigram.txt ] || [ ! -s assets/trigram.txt ]; then
   mkdir -p .cache/lccc assets
   [ -s .cache/lccc/lccc_base_train.jsonl.gz ] || curl -sS -L \
     -o .cache/lccc/lccc_base_train.jsonl.gz \
     "https://huggingface.co/datasets/silver/lccc/resolve/main/lccc_base_train.jsonl.gz"
-  python3 tools/gen_bigram.py
+  [ -s assets/bigram.txt ] || python3 tools/gen_bigram.py
+  [ -s assets/trigram.txt ] || python3 tools/gen_trigram.py
 fi
 
-# --- 编译 ---
-rm -rf build && mkdir -p build/res build/classes build/gen dist
-"$BT/aapt2" compile --dir res -o build/res
-"$BT/aapt2" link -I "$ANDROID_JAR" --manifest AndroidManifest.xml \
-  -A assets --java build/gen -o build/unsigned.apk build/res/*.flat
+# --- Gradle 环境:代理与自签 CA(Java 不读 http_proxy/SSL_CERT_FILE) ---
+GRADLE_ARGS=()
+PROXY_URL="${https_proxy:-${HTTPS_PROXY:-${http_proxy:-${HTTP_PROXY:-}}}}"
+if [ -n "$PROXY_URL" ]; then
+  # 代理参数只进进程参数,不写进工程文件
+  mkdir -p .cache
+  PROXY_URL="$PROXY_URL" python3 - > .cache/gradle-proxy-args.txt <<'PYEOF'
+import os
+from urllib.parse import urlparse, unquote
+u = urlparse(os.environ["PROXY_URL"])
+for scheme in ("http", "https"):
+    print(f"-DsystemProp.{scheme}.proxyHost={u.hostname}")
+    print(f"-DsystemProp.{scheme}.proxyPort={u.port}")
+    if u.username:
+        print(f"-DsystemProp.{scheme}.proxyUser={unquote(u.username)}")
+    if u.password:
+        print(f"-DsystemProp.{scheme}.proxyPassword={unquote(u.password)}")
+print("-DsystemProp.http.nonProxyHosts=localhost|127.0.0.1")
+print("-DsystemProp.https.nonProxyHosts=localhost|127.0.0.1")
+# 最后一行给 GRADLE_OPTS(Wrapper 下载与客户端 JVM 用)
+opts = []
+for scheme in ("http", "https"):
+    opts.append(f"-D{scheme}.proxyHost={u.hostname}")
+    opts.append(f"-D{scheme}.proxyPort={u.port}")
+    if u.username:
+        opts.append(f"-D{scheme}.proxyUser={unquote(u.username)}")
+    if u.password:
+        opts.append(f"-D{scheme}.proxyPassword={unquote(u.password)}")
+print("GRADLE_OPTS=" + " ".join(opts))
+PYEOF
+  chmod 600 .cache/gradle-proxy-args.txt
+  while IFS= read -r line; do
+    case "$line" in
+      GRADLE_OPTS=*) export GRADLE_OPTS="${GRADLE_OPTS:-} ${line#GRADLE_OPTS=}" ;;
+      *) GRADLE_ARGS+=("$line") ;;
+    esac
+  done < .cache/gradle-proxy-args.txt
+fi
+if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "$SSL_CERT_FILE" ]; then
+  # 系统 CA 包里有 JDK 不信任的自签 CA(如代理 MITM)时,
+  # 把多出来的证书导入一份 cacerts 副本给 Gradle 用。
+  TS="$ROOT/.cache/gradle-truststore.jks"
+  if [ ! -f "$TS" ] || [ "$SSL_CERT_FILE" -nt "$TS" ]; then
+    mkdir -p .cache/ca-split
+    rm -f .cache/ca-split/*.pem
+    cp "$JAVA_HOME/lib/security/cacerts" "$TS"
+    known="$(keytool -list -v -keystore "$TS" -storepass changeit 2>/dev/null \
+      | grep -i 'SHA256:' | tr -d ' :' | tr 'A-F' 'a-f' | sort -u)"
+    awk '/BEGIN CERTIFICATE/{n++} {print > (".cache/ca-split/cert" n ".pem")}' \
+      "$SSL_CERT_FILE"
+    for cert in .cache/ca-split/*.pem; do
+      fp="$(openssl x509 -in "$cert" -noout -fingerprint -sha256 2>/dev/null \
+        | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f')"
+      if [ -n "$fp" ] && ! printf '%s\n' "$known" | grep -qx "sha256$fp"; then
+        keytool -importcert -noprompt -storetype JKS -keystore "$TS" \
+          -storepass changeit -alias "extra-$fp" -file "$cert" >/dev/null 2>&1 || true
+      fi
+    done
+  fi
+  GRADLE_ARGS+=("-Djavax.net.ssl.trustStore=$TS"
+                "-Djavax.net.ssl.trustStorePassword=changeit"
+                "-Djavax.net.ssl.trustStoreType=JKS")
+  export GRADLE_OPTS="${GRADLE_OPTS:-} -Djavax.net.ssl.trustStore=$TS -Djavax.net.ssl.trustStorePassword=changeit -Djavax.net.ssl.trustStoreType=JKS"
+fi
 
-find src -name "*.java" > build/sources.txt
-javac -encoding UTF-8 -source 11 -target 11 -bootclasspath "$ANDROID_JAR" \
-  -d build/classes @build/sources.txt 2>/dev/null || \
-javac -encoding UTF-8 --release 11 -cp "$ANDROID_JAR" \
-  -d build/classes @build/sources.txt
-
-"$BT/d8" --lib "$ANDROID_JAR" --min-api 26 --output build \
-  $(find build/classes -name "*.class")
-
-# 把 dex 和 arm64 .so 塞进 apk
-python3 - <<'PY'
-import zipfile, os
-src = "build/unsigned.apk"
-tmp = "build/with-dex.apk"
-with zipfile.ZipFile(src) as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
-    for item in zin.infolist():
-        zout.writestr(item, zin.read(item.filename))
-    zout.write("build/classes.dex", "classes.dex")
-    for name in sorted(os.listdir("libs/arm64-v8a")):
-        if name.endswith(".so"):
-            zout.write(os.path.join("libs/arm64-v8a", name),
-                       "lib/arm64-v8a/" + name)
-os.replace(tmp, src)
-PY
-
-# --- 对齐 + debug 签名 ---
-"$BT/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
+# --- 编译(Gradle,签名配置在 build.gradle,同 debug.keystore) ---
 if [ ! -f debug.keystore ]; then
   keytool -genkeypair -keystore debug.keystore -storepass android \
     -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 \
     -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
 fi
-"$BT/apksigner" sign --ks debug.keystore --ks-pass pass:android \
-  --key-pass pass:android --out dist/snowTouch-0.0.43.apk build/aligned.apk
+./gradlew --console=plain assembleDebug "${GRADLE_ARGS[@]}"
+APK="build/outputs/apk/debug/snowTouch-debug.apk"
+
+if [ "${1:-}" = "--no-dist" ]; then
+  echo "=== APK(--no-dist,不复制到 dist)==="
+  ls -lh "$APK"
+  exit 0
+fi
+
+VER="$(sed -n "s/.*versionName '\([^']*\)'.*/\1/p" build.gradle | head -1)"
+mkdir -p dist
+cp "$APK" "dist/snowTouch-$VER.apk"
 
 echo "=== APK ==="
-ls -lh dist/snowTouch-0.0.43.apk
-sha256sum dist/snowTouch-0.0.43.apk
-"$BT/aapt2" dump badging dist/snowTouch-0.0.43.apk > build/badging.txt
+ls -lh "dist/snowTouch-$VER.apk"
+sha256sum "dist/snowTouch-$VER.apk"
+"$BT/aapt2" dump badging "dist/snowTouch-$VER.apk" > build/badging.txt
 head -5 build/badging.txt
-"$BT/apksigner" verify dist/snowTouch-0.0.43.apk && echo "签名验证 OK"
-unzip -l dist/snowTouch-0.0.43.apk | grep -E "classes.dex|lib/arm64|assets/" 
+"$BT/apksigner" verify "dist/snowTouch-$VER.apk" && echo "签名验证 OK"
+unzip -l "dist/snowTouch-$VER.apk" | grep -E "classes.*dex|lib/arm64|assets/"

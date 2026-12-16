@@ -281,7 +281,7 @@ def topbar(d, mode="cand", raised=False, menu=None, trad_on=False):
             for i, lab in enumerate(["常用","时间","自定义","默认"]):
                 x = cat_tab(x, 21, lab, i == 0, pad=14)
             d.rectangle([370*S, 0, W*S, TOP_H*S], fill=TOP)
-            cat_picker(d, ["笑脸","手势","动物","食物","活动","物品","符号","颜文字"], 0)
+            cat_picker(d, ["笑脸","手势","动物","食物","活动","物品","符号","旗帜","颜文字"], 0)
         else:
             x = 74
             for i, lab in enumerate(["常用","时间","自定义","默认"]):
@@ -305,14 +305,13 @@ def topbar(d, mode="cand", raised=False, menu=None, trad_on=False):
             x = 202 + i*82
             text(d,(x+39,21),label,13,DEEP if sel else MUTED,"mm")
             if sel: sel_line(d, x+39, 32, len(label)*11)
-        sorts = ["优先","最新","常用","固定"]
+        sorts = ["最新","优先","常用","固定"]  # 默认最新在前
         sel_sort = 2 if searching else 0
         for i,label in enumerate(sorts):
             x = 74 + i*56
             text(d,(x+26,62),label,13,DEEP if i==sel_sort else MUTED,"mm")
             if i == sel_sort: sel_line(d, x+26, 73, len(label)*13)
-        rr(d,(302,46,364,78),16,fill=WHITE,outline=LINE,width=0.75)
-        text(d,(333,62),"同步",13,MUTED,"mm")
+        text(d,(333,62),"同步",13,MUTED,"mm")  # 动作无底色,不冒充选中
     elif mode == "record":
         pass  # 录音状态全在空格上方气泡,顶栏两行空着不重复显示
     elif mode == "voice":
@@ -417,7 +416,7 @@ def key(d, x, y, w, h, label="", sub="", kind="normal", label_dy=0, label_size=0
 # 符号池按类目原顺序连续排,《》插在常用之后,共 9 页。
 _CATS = [
     ["！@#￥%^&*（", ["）","—","——","=","+","【","】"]],
-    ["？：；“”‘’·…、", "「」『』〈〉〖〗〔", "〕○●△▲□■"],
+    ["？：；“”‘’·\\/", "「」『』〈〉〖〗〔", "〕、…△▲□■"],
     ["×÷≠≈≤≥∞√∝±", "∓∑∏∫∂∇∈∉⊂", "⊃∩∪∀∃∴∵"],
     ["€£¢₩₽₹₺฿₫₴", "₿¤°℃℉‰№℡§", ["㎡","㎏","㎞","㎝","㎜","㎖","ℓ"]],
     ["←→↑↓↔↕↖↗↘↙", "★☆♥♠♣♦♪♫✓", "✗©®™•※¶"],
@@ -643,10 +642,8 @@ def clipboard(cloud=False, search=False):
             ("示例条目七:页签搬进顶栏后,面板整高都给卡片","示例电脑 · 12-14 18:27",False),
             ("示例条目八","另一台手机 · 12-14 17:40",False)])]
     else:
-        sections = [("已固定", [
+        sections = [("", [  # 默认最新:纯时间降序,不分固定/最近段
             ("示例条目:固定住的常用地址,长按取消固定","12-15 15:52",True),
-            ("示例:常用短句","12-14 09:10",True)]),
-            ("最近", [
             ("IMG","图片 · 12-15 15:31",False),
             ("示例条目一:刚复制的文字,长按可上传云端","12-15 15:31",False),
             ("示例条目二:这一条比较长,卡片会跟着长高,最多显示四行,超出的截断,点按粘贴全文","12-15 14:47",False),
@@ -697,14 +694,7 @@ def clipboard(cloud=False, search=False):
                 text(d,(x+cw-11,cy+ch-11),"已固定",10,DEEP,"rm")
             col_y[j] = cy + ch + 8
         y = max(col_y)
-    if not cloud and not search:
-        # 长按浮层示意:本地条目手动上传云端入口
-        mx, my = W-158, TOP_H+64
-        rr(d,(mx,my,mx+140,my+146),14,fill=WHITE,outline=VLINE,width=1)
-        text(d,(mx+16,my+20),"图片 800×600",11,MUTED,"lm")
-        for i,(label,c) in enumerate([("固定",INK),("上传云端",DEEP),
-                                      ("删除",(201,59,59)),("取消",MUTED)]):
-            text(d,(mx+16,my+48+i*28),label,13.5,c,"lm")
+    # 默认最新预览不叠长按浮层,看清排序与时间序
     gy = H-9
     rr(d, (W*0.38, gy, W*0.62, gy+4), 2, fill=(140,155,175))
     if search:
@@ -751,7 +741,7 @@ def emoji_kaomoji():
     topbar(d, "emoji", menu="menu_back")
     # 盖掉下排重画:下滑到颜文字段,它自动滑入中间选择框
     d.rectangle([64*S, 42*S, 370*S, TOP_H*S], fill=TOP)
-    cat_picker(d, ["笑脸","手势","动物","食物","活动","物品","符号","颜文字"], 7)
+    cat_picker(d, ["笑脸","手势","动物","食物","活动","物品","符号","旗帜","颜文字"], 8)
     text(d, (12, TOP_H+10), "颜文字", 11, MUTED, "lm")
     # 预览字体缺部分颜文字字形,挑云端能渲染的示意整串排版(真机字体全)
     kao = ["(^_^)","(¬_¬)","(눈_눈)","(￣▽￣)~*","(≖_≖ )",
@@ -777,7 +767,10 @@ def symbols(raised=False):
     topbar(d, "symbols", raised=raised, menu="menu_back")
     items = (list("1234567890") + list(_CATS[0][0]) + list(_CATS[0][1])
              + ["《", "》"] + list(_CATS[1][0]) + list(_CATS[1][1])
-             + list(_CATS[1][2]))
+             + list(_CATS[1][2])
+             + list("。，、；：？！·…—～")
+             + ["/", "\\", "|", "~", "`", '"', "'", "-", "_", "$",
+                "{", "}", "[", "]", "<", ">", "／", "＼", "｜", "～"])
     text(d, (12, TOP_H+10), "标点", 11, MUTED, "lm")
     y = TOP_H + 19
     bar_y = H - 16

@@ -45,7 +45,7 @@ public class V12SelfTest {
         String all = String.join(" ", EmojiData.FACES) + String.join(" ", EmojiData.HANDS)
                 + EmojiData.COMMON;
         System.out.println("emoji 总数=" + total);
-        if (total < 300) throw new AssertionError("emoji 应约300+,实际" + total);
+        if (total < 1500) throw new AssertionError("emoji 应1500+(CLDR),实际" + total);
         if (!all.contains("👍") || !all.contains("🥰")) {
             throw new AssertionError("应含👍🥰");
         }
@@ -62,6 +62,8 @@ public class V12SelfTest {
         checkSearch("动物", "🐶");
         checkSearch("活动", "⚽");
         checkSearch("符号", "⭐");
+        checkSearch("旗帜", "🚩");
+        checkSearch("喜笑颜开", "🥰");
         java.util.List<String> laugh = EmojiData.search("笑");
         if (laugh.contains("😂") || laugh.contains("😅")) {
             throw new AssertionError("搜索不该出😂😅");

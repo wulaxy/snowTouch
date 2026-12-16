@@ -1,13 +1,12 @@
 package com.wulaxy.xueqingime;
 
-import java.io.BufferedReader;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 
 /**
  * 多语言互译(中英/中日/中韩),免费免 key 服务。主:SimplyTranslate
@@ -17,6 +16,14 @@ import java.util.Map;
  */
 public final class Translate {
     private Translate() {}
+
+    // 服务地址(可换镜像;自测指向本地 mock)。默认官方站。
+    public static volatile String simplyBase = "https://simplytranslate.org";
+    public static volatile String myMemoryBase =
+            "https://api.mymemory.translated.net";
+
+    // 连接 10s/读 15s,与旧 HttpURLConnection 一致。
+    private static final OkHttpClient HTTP = Net.client(10000, 15000);
 
     public static boolean looksChinese(String text) {
         int zh = 0;
@@ -57,7 +64,7 @@ public final class Translate {
 
     private static String simply(String q, String from, String to)
             throws Exception {
-        String url = "https://simplytranslate.org/api/translate/?engine=iciba"
+        String url = simplyBase + "/api/translate/?engine=iciba"
                 + "&from=" + from
                 + "&to=" + to
                 + "&text=" + URLEncoder.encode(q, "UTF-8");
@@ -73,7 +80,7 @@ public final class Translate {
 
     private static String myMemory(String q, String from, String to)
             throws Exception {
-        String url = "https://api.mymemory.translated.net/get?q="
+        String url = myMemoryBase + "/get?q="
                 + URLEncoder.encode(q, "UTF-8")
                 + "&langpair=" + from + "%7C" + to;
         Object parsed = Json.parse(httpGet(url));
@@ -97,25 +104,20 @@ public final class Translate {
     }
 
     private static String httpGet(String url) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-        conn.setConnectTimeout(10000);
-        conn.setReadTimeout(15000);
-        conn.setRequestProperty("User-Agent", "XueqingIME/0.0.28");
-        try {
-            int code = conn.getResponseCode();
-            InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            if (in == null) throw new Exception("HTTP " + code);
-            StringBuilder sb = new StringBuilder();
-            try (BufferedReader r = new BufferedReader(
-                    new InputStreamReader(in, StandardCharsets.UTF_8))) {
-                char[] buf = new char[4096];
-                int n;
-                while ((n = r.read(buf)) > 0) sb.append(buf, 0, n);
+        Request req = Net.request(url)
+                .header("User-Agent", "XueqingIME/0.0.28")
+                .build();
+        try (Response resp = HTTP.newCall(req).execute()) {
+            int code = resp.code();
+            ResponseBody body = resp.body();
+            // 错误响应也读 body:MyMemory 的 429 说明在 body 里,
+            // 上层靠它区分额度用完与连不上(与旧实现一致)。
+            String text = body == null ? ""
+                    : new String(body.bytes(), StandardCharsets.UTF_8);
+            if (code >= 400 && text.isEmpty()) {
+                throw new Exception("HTTP " + code);
             }
-            if (code >= 400 && sb.length() == 0) throw new Exception("HTTP " + code);
-            return sb.toString();
-        } finally {
-            conn.disconnect();
+            return text;
         }
     }
 }

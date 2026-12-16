@@ -312,12 +312,17 @@ public class SettingsActivity extends Activity {
         modelStatus = note(voiceSec, "");
         modelButton = button("", true, v -> downloadModel());
         modelDeleteButton = button("删除模型", false, v ->
-                confirm("删除语音模型?", "删掉后长按空格说话不可用,重新下载约 243MB。",
+                confirm("删除语音模型?",
+                        "删掉后长按空格说话不可用,重新下载约 319MB"
+                                + "(含 VAD 与本地标点)。",
                         () -> {
                             boolean a = Prefs.modelFile(this).delete();
                             boolean b = Prefs.tokensFile(this).delete();
+                            boolean c = Prefs.vadFile(this).delete();
+                            boolean d = Prefs.punctFile(this).delete();
                             refreshModelStatus();
-                            toast(a || b ? "模型已删除" : "没有可删的模型文件");
+                            toast(a || b || c || d
+                                    ? "模型已删除" : "没有可删的模型文件");
                         }));
         modelDeleteButton.setTextColor(DANGER);
         buttonRow(voiceSec, modelButton, modelDeleteButton);
@@ -336,7 +341,8 @@ public class SettingsActivity extends Activity {
                         }));
         modelPartDeleteButton.setTextColor(DANGER);
         buttonRow(voiceSec, modelPartDeleteButton);
-        note(voiceSec, "Paraformer 大版 int8,本地识别,录音不上传。长按空格说话,松手出字,上滑取消。");
+        note(voiceSec, "Paraformer 大版 int8 + Silero VAD 切段 + 本地标点,"
+                + "全本地,录音不上传。长按空格说话,松手出字,上滑取消。");
 
         // ---------- 语音纠错(云端,默认关) ----------
         LinearLayout polishSec = section(root, "语音纠错");
@@ -672,11 +678,17 @@ public class SettingsActivity extends Activity {
     private void refreshModelStatus() {
         if (modelStatus == null) return;
         long part = Prefs.modelResidualSize(this);
+        boolean vadOk = Prefs.vadReady(this);
+        boolean punctOk = Prefs.punctReady(this);
         if (Prefs.modelReady(this)) {
             modelStatus.setText(String.format(Locale.CHINA,
-                    "模型已就绪 · %.0fMB", Prefs.modelFile(this).length() / 1048576.0));
-            modelStatus.setTextColor(BLUE_DEEP);
-            modelButton.setText(part > 0 ? "继续下载" : "重新下载");
+                    "模型已就绪 · %.0fMB · VAD%s · 标点%s",
+                    Prefs.modelFile(this).length() / 1048576.0,
+                    vadOk ? "已就绪" : "未下", punctOk ? "已就绪" : "未下")
+                    + (vadOk && punctOk ? "" : ",点继续下载补下"));
+            modelStatus.setTextColor(vadOk && punctOk ? BLUE_DEEP : WARN);
+            modelButton.setText(part > 0 || !vadOk || !punctOk
+                    ? "继续下载" : "重新下载");
             modelDeleteButton.setVisibility(View.VISIBLE);
         } else if (part > 0) {
             modelStatus.setText(String.format(Locale.CHINA,
@@ -687,7 +699,7 @@ public class SettingsActivity extends Activity {
             modelDeleteButton.setVisibility(
                     Prefs.modelFile(this).exists() ? View.VISIBLE : View.GONE);
         } else {
-            modelStatus.setText("模型未下载 · 约 243MB,存应用私有目录");
+            modelStatus.setText("模型未下载 · 约 319MB(含 VAD 与标点),存应用私有目录");
             modelStatus.setTextColor(WARN);
             modelButton.setText("下载模型");
             modelDeleteButton.setVisibility(
@@ -714,8 +726,10 @@ public class SettingsActivity extends Activity {
     private void downloadModel() {
         if (downloading) return;
         downloading = true;
+        // 全下好才算重新下载;只缺 VAD/标点时继续下载只补缺的,不重下识别模型
         boolean force = Prefs.modelReady(this)
-                && Prefs.modelResidualSize(this) == 0;
+                && Prefs.modelResidualSize(this) == 0
+                && Prefs.vadReady(this) && Prefs.punctReady(this);
         refreshModelStatus();
         modelStatus.setText(Prefs.modelResidualSize(this) > 0
                 ? "继续下载…" : "开始下载…");

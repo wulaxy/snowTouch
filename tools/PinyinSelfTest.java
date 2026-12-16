@@ -95,6 +95,16 @@ public class PinyinSelfTest {
         if (!after.get(0).text.equals("大字")) {
             throw new AssertionError("选词学习后大字应首选");
         }
+        // 跨打法学习:全拼选过,首字母也记住
+        e2.learn("woxihuanzheyang", "我喜欢这样");
+        if (!e2.candidates("wxhzy", 5).get(0).text.equals("我喜欢这样")) {
+            throw new AssertionError("全拼学习后首字母 wxhzy 应首选我喜欢这样");
+        }
+        // 上下文整句尾巴:选整句后 context=整句,尾字搭配仍生效
+        e2.setContext("宝贝我想你");
+        System.out.println("上下文整句尾巴 -> "
+                + texts(e2.candidates("le", 5)));
+        e2.setContext("");
         // 学习计数可导出/载入(持久化与同步用)
         PinyinEngine e3 = new PinyinEngine(new FileInputStream(args[0]));
         e3.setLearned(e2.learned());
@@ -468,6 +478,54 @@ public class PinyinSelfTest {
             if (!ec.candidatesPrecise("yi", 5).get(0).text.equals("一")) {
                 throw new AssertionError("默认 yi 首选应是一");
             }
+        }
+
+        // 豆包式架构本地版:三元重排+短语直达+学习衰减/负反馈
+        {
+            PinyinEngine et = new PinyinEngine(new FileInputStream(args[0]));
+            String triPath = args[0].replace("pinyin.txt", "trigram.txt");
+            et.loadTrigrams(new FileInputStream(triPath));
+            if (et.trigramSize() < 10000) {
+                throw new AssertionError("三元表太小 " + et.trigramSize());
+            }
+            checkFirst(et, "wxhzy", "我喜欢这样");
+            checkFirst(et, "srfhy", "输入法好用");
+            checkFirst(et, "wcfl", "我吃饭了");
+            // 个人短语首字母直达+差一字母联想
+            et.setPhrases(java.util.Arrays.asList("路上小心", "马上就好"));
+            checkFirst(et, "lsxx", "路上小心");
+            checkFirst(et, "msjh", "马上就好");
+            if (!texts(et.candidates("lsx", 10)).contains("路上小心")) {
+                throw new AssertionError("短语差一字母应联想出路上小心");
+            }
+            // 学习衰减:学满 200 次全体打七折
+            PinyinEngine ed = new PinyinEngine(new FileInputStream(args[0]));
+            for (int i = 0; i < 200; i++) ed.learn("dazi", "打字");
+            int decayed = ed.learned().getOrDefault("dazi\t打字", 0);
+            if (decayed != 140) {
+                throw new AssertionError("衰减后应 140 实际 " + decayed);
+            }
+            // 改选负反馈:压一次少一次,压到 0 忘掉
+            ed.learnNegative("dazi", "打字");
+            if (ed.learned().getOrDefault("dazi\t打字", 0) != 139) {
+                throw new AssertionError("负反馈应 139");
+            }
+            PinyinEngine en = new PinyinEngine(new FileInputStream(args[0]));
+            en.learn("dazi", "大字");
+            en.learnNegative("dazi", "大字");
+            if (en.learned().containsKey("dazi\t大字")) {
+                throw new AssertionError("负反馈压到 0 应忘掉");
+            }
+            // 条数上限:超 8000 裁剪
+            java.util.Map<String, Integer> many = new java.util.HashMap<>();
+            for (int i = 0; i < 8100; i++) many.put("py" + i + "\t词" + i, 1);
+            en.setLearned(many);
+            en.learn("dazi", "打字");
+            if (en.learned().size() > 8001) {
+                throw new AssertionError("学习条数应裁到 8000 实际 "
+                        + en.learned().size());
+            }
+            System.out.println("三元重排/短语直达/衰减/负反馈 OK");
         }
 
         System.out.println("PINYIN_SELFTEST_OK");

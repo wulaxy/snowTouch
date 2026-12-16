@@ -21,6 +21,25 @@ public final class Prefs {
     public static final String TOKENS_URL =
             "https://huggingface.co/yiyu-earth/sherpa-onnx-paraformer-zh-2024-04-25"
                     + "/resolve/main/tokens.txt";
+    /** Silero VAD(sherpa-onnx 官方 asr-models 发布件,643854 字节)。 */
+    public static final String VAD_URL =
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download"
+                    + "/asr-models/silero_vad.onnx";
+    public static final long VAD_SIZE = 643854L;
+    /**
+     * 本地标点 ct-transformer zh-en int8(约 75.5MB)。官方只发
+     * punctuation-models 的 tar.bz2 包,单文件直链用 HF 镜像
+     * (与 Paraformer 模型同为 HF 镜像下载)。精确字节数未核实,
+     * PUNCT_SIZE=0 表示未知:ModelDownload 按服务器报的总大小
+     * 校验下满才改名启用,就绪判定用下限阈值。
+     */
+    public static final String PUNCT_URL =
+            "https://huggingface.co/ranger810"
+                    + "/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8"
+                    + "/resolve/main/model.int8.onnx";
+    public static final long PUNCT_SIZE = 0L;
+    /** 标点模型就绪下限(正式名只在下满后改名启用,半成品在 .part)。 */
+    public static final long PUNCT_MIN_SIZE = 70_000_000L;
 
     private Prefs() {}
 
@@ -530,10 +549,28 @@ public final class Prefs {
         return new File(modelDir(c), "tokens.txt");
     }
 
+    public static File vadFile(Context c) {
+        return new File(modelDir(c), "silero_vad.onnx");
+    }
+
+    public static File punctFile(Context c) {
+        return new File(modelDir(c), "punct.int8.onnx");
+    }
+
     public static boolean modelReady(Context c) {
         // 正式文件只在下满校验后改名启用,半成品都在 .part 里不算就绪
         return modelFile(c).length() == MODEL_SIZE
                 && tokensFile(c).length() == TOKENS_SIZE;
+    }
+
+    /** Silero VAD 模型就绪;没下好语音自动退回能量 VAD,不影响识别。 */
+    public static boolean vadReady(Context c) {
+        return vadFile(c).length() == VAD_SIZE;
+    }
+
+    /** 本地标点模型就绪;没下好识别结果不加标点,不影响识别。 */
+    public static boolean punctReady(Context c) {
+        return punctFile(c).length() >= PUNCT_MIN_SIZE;
     }
 
     /**
@@ -543,8 +580,10 @@ public final class Prefs {
      */
     public static java.util.List<File> modelResiduals(Context c) {
         java.util.List<File> out = ModelDownload.residualFiles(modelDir(c),
-                new File[]{modelFile(c), tokensFile(c)},
-                new long[]{MODEL_SIZE, TOKENS_SIZE});
+                new File[]{modelFile(c), tokensFile(c), vadFile(c)},
+                new long[]{MODEL_SIZE, TOKENS_SIZE, VAD_SIZE});
+        // 标点模型精确大小未知,下满的正式文件不算残留(半成品在 .part 里)
+        if (punctReady(c)) out.remove(punctFile(c));
         File[] rootFiles = c.getFilesDir().listFiles();
         if (rootFiles != null) {
             for (File f : rootFiles) {

@@ -8,9 +8,9 @@ import java.util.Arrays;
  *
  * 为什么:Paraformer 对静音/底噪会幻听出高频词重复(真机出过「没有没有…」)。
  * 通行做法是识别前先 VAD 分段(sherpa-onnx 官方示例就是 Silero VAD 切段再喂
- * 离线识别;FunASR 管线也带 fsmn-vad)。这里选零下载的能量 VAD:不用再下
- * Silero 模型、不用多一条下载失败路径;代价是嘈杂环境不如神经 VAD,
- * 靠幻听守卫兜底。方法借鉴开源通行做法,代码自写。
+ * 离线识别;FunASR 管线也带 fsmn-vad)。Silero 模型下好时优先用它切段
+ * (fromSegments 拼接,见 VoiceEngine.processVad);没下/失败/拒识时退回
+ * 这里的能量 VAD,幻听守卫两条路都保留。方法借鉴开源通行做法,代码自写。
  */
 public final class VoiceVad {
     private VoiceVad() {}
@@ -37,6 +37,7 @@ public final class VoiceVad {
         public double speechRatio;   // speechSec / totalSec
         public double snrDb;         // 语音 RMS 中位数高出噪声底多少 dB
         public double peak;          // 原始峰值
+        public boolean silero;       // true=Silero 切段,false=能量 VAD
     }
 
     /** 分帧判定语音,裁首尾静音,电平原样不放大。 */
@@ -124,6 +125,126 @@ public final class VoiceVad {
         }
         r.samples = out;
         return r;
+    }
+
+    private static final int SEG_PAD = 3200;  // 段首尾各扩 200ms 防切擦音字头/字尾
+    private static final int SEG_GAP = 2400;  // 拼接段之间垫 150ms 静音,免得词粘连
+
+    /**
+     * Silero 切段拼接:starts/ends 是语音段在原始采样里的起止下标
+     * (end 不含)。每段从原音频扩 SEG_PAD 取样,重叠的合并成连续段
+     * (maxSpeechDuration 强切的段靠这步接回原样,不切字),段间垫
+     * SEG_GAP 静音。电平原样不放大。无段/太短与能量 VAD 同样拒识,
+     * 调用方据此退回能量 VAD。
+     */
+    public static Result fromSegments(float[] in, int[] starts, int[] ends) {
+        Result r = new Result();
+        r.silero = true;
+        if (in == null || in.length == 0) {
+            r.reject = Reject.MIC_SILENT;
+            return r;
+        }
+        r.totalSec = in.length / (double) SAMPLE_RATE;
+        for (float s : in) r.peak = Math.max(r.peak, Math.abs(s));
+        if (r.peak < MIC_SILENT_PEAK) {
+            r.reject = Reject.MIC_SILENT;
+            return r;
+        }
+        int n = starts == null || ends == null ? 0
+                : Math.min(starts.length, ends.length);
+        // 钳制到原始范围,丢空段,按起点排序(段数很少,插入排序够)
+        int[] st = new int[n];
+        int[] en = new int[n];
+        int m = 0;
+        for (int i = 0; i < n; i++) {
+            int a = Math.max(0, Math.min(in.length, starts[i]));
+            int b = Math.max(0, Math.min(in.length, ends[i]));
+            if (b <= a) continue;
+            int j = m++;
+            while (j > 0 && st[j - 1] > a) {
+                st[j] = st[j - 1];
+                en[j] = en[j - 1];
+                j--;
+            }
+            st[j] = a;
+            en[j] = b;
+        }
+        long speechSamples = 0;
+        for (int i = 0; i < m; i++) speechSamples += en[i] - st[i];
+        r.speechSec = speechSamples / (double) SAMPLE_RATE;
+        r.speechRatio = r.totalSec > 0 ? r.speechSec / r.totalSec : 0;
+        if (m == 0) {
+            r.reject = Reject.NO_SPEECH;
+            return r;
+        }
+        if (r.speechSec < MIN_SPEECH_SEC) {
+            r.reject = Reject.TOO_SHORT;
+            return r;
+        }
+        r.snrDb = snrDb(in, st, en, m);
+        // 扩边合并
+        int[] gs = new int[m];
+        int[] ge = new int[m];
+        int g = 0;
+        for (int i = 0; i < m; i++) {
+            int a = Math.max(0, st[i] - SEG_PAD);
+            int b = Math.min(in.length, en[i] + SEG_PAD);
+            if (g > 0 && a <= ge[g - 1]) {
+                ge[g - 1] = Math.max(ge[g - 1], b);
+            } else {
+                gs[g] = a;
+                ge[g] = b;
+                g++;
+            }
+        }
+        int total = 0;
+        for (int i = 0; i < g; i++) total += ge[i] - gs[i];
+        total += SEG_GAP * Math.max(0, g - 1);
+        float[] out = new float[total];
+        int o = 0;
+        for (int i = 0; i < g; i++) {
+            if (i > 0) o += SEG_GAP; // 静音垫(数组默认 0)
+            int len = ge[i] - gs[i];
+            System.arraycopy(in, gs[i], out, o, len);
+            o += len;
+        }
+        for (int i = 0; i < out.length; i++) {
+            out[i] = Math.max(-1.0f, Math.min(1.0f, out[i]));
+        }
+        r.samples = out;
+        return r;
+    }
+
+    /** 信噪比:语音段内帧 RMS 中位数 vs 全段帧 RMS 20 分位噪声底。 */
+    private static double snrDb(float[] in, int[] st, int[] en, int m) {
+        int frames = (in.length + FRAME - 1) / FRAME;
+        double[] rms = new double[frames];
+        for (int f = 0; f < frames; f++) {
+            int start = f * FRAME;
+            int end = Math.min(in.length, start + FRAME);
+            double sum = 0;
+            for (int i = start; i < end; i++) sum += (double) in[i] * in[i];
+            rms[f] = Math.sqrt(sum / Math.max(1, end - start));
+        }
+        double[] sorted = rms.clone();
+        Arrays.sort(sorted);
+        double noise = sorted[Math.min(frames - 1, (int) (frames * 0.2))];
+        double[] speechRms = new double[frames];
+        int idx = 0;
+        for (int f = 0; f < frames; f++) {
+            int center = f * FRAME + FRAME / 2;
+            for (int i = 0; i < m; i++) {
+                if (center >= st[i] && center < en[i]) {
+                    speechRms[idx++] = rms[f];
+                    break;
+                }
+            }
+        }
+        if (idx == 0) return 0;
+        Arrays.sort(speechRms, 0, idx);
+        double med = speechRms[idx / 2];
+        return Math.min(60, 20 * Math.log10(
+                Math.max(med, 1e-9) / Math.max(noise, 1e-9)));
     }
 
     private static void fillGaps(boolean[] speech, int maxGap) {

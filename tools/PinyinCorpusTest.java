@@ -115,6 +115,33 @@ public class PinyinCorpusTest {
         // 学习污染下正确路径还被原始总分剪枝挤掉)
         {"yehaiky","也还可以"},{"haiky","还可以"},{"yehaik","也还看"},
     };
+    // 扩充首字母整句(2026-12-16 日常聊天串,含歧义串,看相对涨跌)
+    static final String[][] ABBREV_SENT2 = {
+        {"wqdng","我去等你"},{"nxqwl","你先去玩了"},{"wyl","我累了"},{"nzsm","你做什么"},
+        {"wmmtsj","我们明天睡觉"},{"nkbky","你可不可以"},{"wjdbsmwt","我觉得不是什么问题"},{"nsms","你说什么"},
+        {"nkygwwyq","你可以跟我一起"},{"wmyqw","我们一起玩"},{"jtwsqcf","今天晚上去吃饭"},{"wzdnl","我知道你了"},
+        {"zdbx","真的不行"},{"wkyl","我可以了"},{"nzbsz","你是不是在"},{"wyxqm","我也想去买"},
+        {"wdnl","我等你了"},{"zhyhm","这样好吗"},{"kym","可以吗"},{"hm","好吗"},
+        {"bsm","不是吗"},{"nxhw","你喜欢我"},{"wxhn","我喜欢你"},{"lpwxn","老婆我想你"},
+        {"wxxn","我谢谢你"},{"wzxq","我最想去"},{"zgsrfhy","这个输入法好用"},{"srfhy","输入法好用"},
+        {"xzgy","现在更新"},{"gxlm","更新了吗"},{"xzh","下载好"},{"azlm","安装了吗"},
+        {"wkk","我看看"},{"nkk","你看看"},{"wss","我说说"},{"ddw","等等我"},
+        {"kwyx","看我一下"},{"dwyx","等我一下"},{"swyx","说我一下"},{"wll","我来了"},
+        {"nll","你来了"},{"wcfl","我吃饭了"},{"wsjl","我睡觉了"},{"wqszl","我去洗澡了"},
+        {"whjl","我回家了"},{"wdjl","我到家了"},{"nsjl","你睡觉了"},{"ncfl","你吃饭了"},
+        {"jtws","今天晚上"},{"mtzs","明天早上"},{"ztws","昨天晚上"},{"zgs","这个是"},
+        {"ngs","那个是"},{"zds","真的是"},{"sys","所以是"},{"hss","还是是"},
+        {"yjs","已经是"},{"wsmm","我什么吗"},{"zmm","怎么吗"},{"wsmb","为什么不"},
+        {"bdm","不对吗"},{"dm","对吗"},{"xym","行吗"},{"zym","这样吗"},
+        {"bbwxn","宝贝我想你"},{"srfbhy","输入法不好用"},{"sjmd","手机没电"},{"xzhl","下载好了"},
+        {"gxwc","更新完成"},{"jtwscsm","今天晚上吃什么"},{"wmqcf","我们去吃饭"},{"wxn","我想你"},
+        {"zgsrf","这个输入法"},{"wjdky","我觉得可以"},{"nhsj","你好世界"},{"dnksj","电脑看手机"},
+        {"wqxz","我去洗澡"},{"wqxzb","我去洗澡吧"},{"zuixhzy","最喜欢这样"},{"wxhzy","我喜欢这样"},
+        {"wjd","我觉得"},{"rhn","然后呢"},{"jtxw","今天下午"},{"wqkl","我去看了"},
+        {"nxhzy","你喜欢这样"},{"wbxh","我不喜欢"},{"wjdzy","我觉得这样"},{"nhm","你好吗"},
+        {"xxl","谢谢了"},{"wmsb","我们上班"},{"nxw","你想我"},{"yehaiky","也还可以"},
+        {"haiky","还可以"},
+    };
     static final String[][] FUZZY = {
         {"zidao","知道"},{"zongguo","中国"},{"sijie","世界"},{"cifan","吃饭"},
         {"zidaole","知道了"},{"jintan","今天"},{"mingtan","明天"},
@@ -212,9 +239,16 @@ public class PinyinCorpusTest {
         // 第二参可给 bigram.txt 路径(测 LCCC 二元表)或 nofuzzy
         if (args.length > 1 && args[1].equals("nofuzzy")) e.setFuzzy(false);
         else if (args.length > 1) e.loadBigrams(new FileInputStream(args[1]));
+        // 第三参 trigram.txt(字级三元重排),第四参重排权重(扫参用)
+        if (args.length > 2) {
+            e.loadTrigrams(new FileInputStream(args[2]));
+            System.out.println("trigram ab=" + e.trigramSize());
+        }
+        if (args.length > 3) e.lmWeight = Double.parseDouble(args[3]);
         run(e, "全拼连打", FULL, true);
         run(e, "简拼", ABBREV, true);
         run(e, "首字母整句", ABBREV_SENT, true);
+        run(e, "首字母扩充", ABBREV_SENT2, true);
         run(e, "音近错字", FUZZY, true);
         runContext(e);
     }

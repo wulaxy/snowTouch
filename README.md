@@ -2,7 +2,7 @@
 
 我自己用的安卓输入法。市面上的要么手势不对、要么语音要联网、要么剪贴板同步别扭,干脆自己写一个,三件事:QQ 那种按键手势、本地语音、坚果云同步剪贴板。
 
-蓝白、克制,字不大张扬。纯 Java,没用 Gradle,手工 aapt2/javac/d8 打包。
+蓝白、克制,字不大张扬。纯 Java,Gradle 构建(./build.sh 生成资产后调 gradlew)。
 
 ![键盘](docs/keyboard.png)
 
@@ -16,9 +16,9 @@
 
 - **手势**:点击小写、上滑数字/标点/符号、下滑大写,和 QQ 输入法一样。标点跟着中英走。
 - **拼音**:全拼、简拼、首字母连打整句、混打都行,我平时就打首字母。模糊拼音默认开,选过的词会学,本地搭配表加上下文,不联网、不用 AI。
-- **语音**:长按空格说话、松手出字、上滑取消。Paraformer 大版 int8 本地识别,录音不上传。模型不在安装包里,设置里直链下载约 243MB,断点续传,下到一半失败接着下;残文件单独显示大小,一键删,不动完整模型。
-- **剪贴板**:本地和云端分开,复制只记本地,长按手动「上传云端」才进坚果云 WebDAV 同步,本地一个字不出门。图片也能复制粘贴、上传云端。
-- **表情/符号**:分类连续滚动,上排排序(常用/时间/自定义/默认)、下排分类,中间选择框滑到哪选哪。
+- **语音**:长按空格说话、松手出字、上滑取消。Paraformer 大版 int8 本地识别,录音不上传。模型不在安装包里,设置里直链下载约 319MB(识别 243MB+VAD+本地标点 76MB),断点续传,下到一半失败接着下;残文件单独显示大小,一键删,不动完整模型。
+- **剪贴板**:本地和云端分开,复制只记本地,长按手动「上传云端」才进坚果云 WebDAV 同步,本地一个字不出门。图片也能复制粘贴、上传云端。每次打开默认本地+最新排序,时间新的在最前。
+- **表情/符号**:分类连续滚动,上排排序(常用/时间/自定义/默认)、下排分类,中间选择框滑到哪选哪。符号页 700+ 个(ASCII 标点全集含 / \ | ~ `,中英模式都能找到);表情借 Unicode/CLDR 数据约 1900 个带中文搜索,含旗帜分类。
 - **翻译**:键盘内模式不换屏,原文译文双行都能输入。
 - **编辑**:十字方向、选择、行首行尾,和键盘同一套键面。
 - **检查更新**:查 GitHub 最新 Release,断点续传下载,点安装才装。
@@ -89,7 +89,7 @@
 ## 语音(本地 Paraformer,不联网识别)
 
 模型不在安装包里(太大了)。打开设置页,点「下载模型」,
-下约 243MB 到应用私有目录。下载断点续传:下到一半失败会保留
+下约 319MB(识别模型+VAD+本地标点)到应用私有目录。下载断点续传:下到一半失败会保留
 已下部分(.part 残文件),点「继续下载」接着下,不用从头来;
 下满校验后才启用,半成品不算就绪。设置页语音区单独显示残文件
 大小和个数(扫整个模型目录:.part、没下满的正式文件、旧残留
@@ -103,14 +103,14 @@
 气泡里有实时电平条,能看出麦克风有没有收到声音;电平一直不动会提示
 检查麦克风占用(别的 App 在录音时,安卓可能给输入法静音)。
 正常音量说话就行,没有轻声放大。松手后多录 300ms 收字尾,
-说完立刻松手尾字不丢。识别前先过 VAD(能量+过零率+自适应噪声底):
-裁掉首尾静音、首尾各留 300ms 余量防切擦音字头字尾,
+说完立刻松手尾字不丢。识别前先过 Silero 神经 VAD 切段(没下/失败退回能量 VAD):
+裁掉首尾静音、段首尾留余量防切擦音字头字尾,
 原样电平送识别,没听清就不上屏也不提示,
 免得模型对底噪幻听出「没有没有…」。
 识别后过一层同音纠错:Paraformer 不支持热词,自适应/输入法/
 雪青/首字母/剪贴板等领域词和你学过的词,识别成同音近音词时
 掰回来(致适应→自适应、血清→雪青);常用词不误纠,
-漏字多字救不回。
+漏字多字救不回。再过本地标点模型自动断句加标点。
 识别全在手机本地跑,录音不上传。
 
 ### 云端语音纠错(可选,默认关)
@@ -145,7 +145,63 @@
 ## 版本历史
 
 版本号从 0.0.1 开始数:旧编号 1.0/1.1/1.2 分别对应 0.0.1/0.0.2/0.0.3,
-这一版是 0.0.43(versionCode 43,照常覆盖安装,模型和设置不用重来)。
+这一版是 0.0.44(versionCode 44,照常覆盖安装,模型和设置不用重来)。
+
+### 0.0.44(开源架构+符号表情补全+剪贴板排序+打字优化)
+
+- **Gradle+AndroidX 地基**:手工 aapt2/javac/d8 换成 Gradle
+  Wrapper+AGP,sourceSets 指向现有目录不大搬家,同签名;
+  build.sh 只管生成资产最后调 gradlew。APK 约 20MB
+  (AndroidX/OkHttp 进包,比手工包大约 2MB)。
+- **OkHttp 统一网络**:WebDAV 手写 socket、模型下载、翻译、
+  纠错、检查更新三套 HTTP 全换 OkHttp 一套,续传/重定向/
+  BasicAuth 行为不变。
+- **Silero VAD+本地标点**:sherpa-onnx 自带神经 VAD 切段
+  (模型 0.6MB)优先,没下/失败退回能量 VAD;ct-transformer
+  int8 本地标点(约 76MB)识别后自动断句,不用云端。
+  随语音模型一起下载,总约 319MB,残文件/续传同机制。
+- **符号补全**:以前 / \ 只在英文标点页有,中文模式被全角映射
+  藏起来找不到。现在上滑浮现层中文第 2 页就有 \ /,独立符号页
+  扩到 700+ 个:ASCII 标点全集(中英两种模式都全)、全角标点、
+  数学关系/集合/分数/上下标、货币单位、箭头几何星月牌面棋子、
+  圈号、希腊大写。全局无重复,自测断言 ASCII 全集。
+- **表情借 CLDR 数据**:分类与中文关键词从 Unicode emoji-test
+  官方分组 + CLDR 中文标注生成(tools/gen_emoji_cldr.py),
+  约 1900 个(排除肤色变体),新增旗帜分类,搜「喜笑颜开」
+  「拇指向上」这类具体名字也能出。👍🥰 前排、😂😅 不收不变,
+  颜文字不变。数据许可 Unicode/CLDR。
+
+
+- **豆包式架构本地版**:多路召回(精确/DP 整句扩到 10 条/
+  简拼/混打/模糊/学习整句/个人短语)统一进池,再用 LCCC
+  对话语料训的字级三元 LM(assets/trigram.txt,1.1MB,
+  tools/gen_trigram.py 生成)对整句候选重排,像人话的加分、
+  生僻拼凑减分;学习置顶和短语直达不被模型压。语料首选:
+  全拼 182→183/189、首字母整句 28→30/34、扩充首字母
+  54→59/93(58%→63%),其余不退步。借的是架构,数据和
+  云端重排那截本地追不上,全程不联网。
+- **学习衰减+负反馈**:每学满 200 次全体计数打七折,旧习惯
+  让位;第一排改选后面的,首选轻压一次;学习条数上限 8000
+  自动裁剪。持久化格式不变,同步/备份不受影响。
+- **个人短语首字母直达**:设置里常用短语打每字首字母整句
+  出(如 lsxx→路上小心),差 1-2 个字母也联想补全。
+- **首字母连打更准**:词频改字幕口语权重更高(essay 0.45+
+  字幕 0.55,补充词保底 4.8),简拼串里二元搭配权重 0.3→0.6,
+  口语词表补好用/洗澡/到家/是不是/可不可以等,句尾吗呢吧嘛
+  加成。扩充首字母语料首选 44%→58%,原语料简拼/音近也涨,
+  全拼不退步。
+- **学习跨打法**:全拼选过的词/整句,首字母打法也记住;
+  整句上屏后上下文按尾字查搭配,不再等于没有上下文。
+- **长串不卡**:模糊纠错变体整句限量、错字插入长串不查、
+  候选只扫前段重排,全拼长串候选延迟约降一半。
+- **词典可复现**:生成截断同分按词序,重生成资产一致。
+
+- **排序选中态修好**:输入视图重建时排序按钮列表没清空,
+  选中样式刷到旧按钮上,新按钮全是灰的。清空重建,选中
+  蓝字+底部短下划线,切换时下划线生长/收缩带字色过渡;
+  「同步」去掉白胶囊,不再冒充选中。
+- **默认最新**:排序改最新/优先/常用/固定,每次打开落
+  最新,条目按时间降序、新的在最前。
 
 ### 0.0.43(修更新安装解析失败)
 
@@ -872,9 +928,9 @@
 
 ## 已知短板(心里有数)
 
-- 拼音是词典候选,不是整句引擎:打词、打短句可以,长句连打靠分词拼接兜底,
-  准头不如搜狗/QQ。后面考虑换 librime。
-- 语音是整句识别:松手才出字,不是边说边出;没有标点恢复,标点自己补。
+- 拼音是自研词典+三元 LM 重排,不是大模型整句引擎:首字母连打已优化,
+  长句准头仍不如豆包/搜狗这类有大语料和云端重排的。
+- 语音是整句识别:松手才出字,不是边说边出;本地标点模型没下时不自动断句。
 - 翻译走免费免 key 服务,额度/可用性不保证;敏感文本别用翻译。
 - 剪贴板同步只同步手动上传的云端条目:打开键盘拉一次 +
   云端变更防抖推送,不是实时秒同步;安卓对后台读剪贴板的
@@ -891,33 +947,14 @@
 ## 构建
 
 云端或 Linux 上:`./build.sh`,缺的工具链/词典/原生库会自动下,
-产物 `dist/snowTouch-0.0.43.apk`。纯 Java,手工 aapt2/javac/d8 打包,没用 Gradle。
+最后调 Gradle Wrapper 出包,产物 `dist/snowTouch-<版本>.apk`
+(`--no-dist` 只出 `build/` 产物,不覆盖 dist)。纯 Java,Gradle+AGP 构建。
 
-自测(电脑上跑,不用手机):
+自测(电脑上跑,不用手机,网络类用本地 mock 不联网):
 
 ```bash
-javac -encoding UTF-8 -d /tmp/t src/com/wulaxy/xueqingime/{PinyinEngine,Json,ClipboardData,WebDavClient,S2T,Translate,EmojiData,VoiceVad,VoicePolish,Punct,PanelLogic,TranslateMode,ImeSettings,CandidateLayout,TopBarLogic,VoiceCorrect,SortOrder,CompositionEdit,CategoryPicker,ModelDownload,UpdateCheck}.java tools/{PinyinSelfTest,WebDavSelfTest,V12SelfTest,PunctSelfTest,VoiceVadSelfTest,PanelSelfTest,TranslateModeSelfTest,SettingsSelfTest,VoicePolishSelfTest,CandidateLayoutSelfTest,TopBarSelfTest,VoiceCorrectSelfTest,ClipboardSelfTest,SortOrderSelfTest,CompositionEditSelfTest,CategoryPickerSelfTest,ModelDownloadSelfTest,UpdateCheckSelfTest}.java
-java -cp /tmp/t PinyinSelfTest assets/pinyin.txt assets/chars.txt
-java -cp /tmp/t V12SelfTest assets/opencc.txt
-java -cp /tmp/t PunctSelfTest
-java -cp /tmp/t VoiceVadSelfTest
-java -cp /tmp/t VoiceCorrectSelfTest assets/pinyin.txt
-java -cp /tmp/t PanelSelfTest
-java -cp /tmp/t TranslateModeSelfTest
-java -cp /tmp/t SettingsSelfTest
-java -cp /tmp/t VoicePolishSelfTest
-java -cp /tmp/t CandidateLayoutSelfTest
-java -cp /tmp/t TopBarSelfTest
-java -cp /tmp/t ClipboardSelfTest
-java -cp /tmp/t SortOrderSelfTest
-java -cp /tmp/t CompositionEditSelfTest
-java -cp /tmp/t CategoryPickerSelfTest
-java -cp /tmp/t ModelDownloadSelfTest
-java -cp /tmp/t UpdateCheckSelfTest
+bash tools/run_selftests.sh
 ```
-
-WebDAV 自测需要一个本地 mock 服务器(MKCOL/PUT/GET + Basic Auth),
-`tools/WebDavSelfTest.java` 里写了期望的往返和合并行为。
 
 ## 用到的开源东西
 
@@ -941,3 +978,9 @@ WebDAV 自测需要一个本地 mock 服务器(MKCOL/PUT/GET + Basic Auth),
   `assets/opencc.txt`,脚本 `tools/gen_opencc.py`。
 - 翻译服务:SimplyTranslate(iciba 引擎)为主、MyMemory 为备,免费免 key,
   需联网,文本会发到该服务。
+- 表情数据:Unicode emoji-test 官方分组 + CLDR 中文标注
+  (Unicode/CLDR 许可),脚本 `tools/gen_emoji_cldr.py` 生成。
+- 网络:[OkHttp](https://github.com/square/okhttp)(Apache-2.0);
+  构建地基 AndroidX core(Apache-2.0)。
+- 语音切段 Silero VAD、本地标点 ct-transformer 中英 int8,
+  经 sherpa-onnx 运行时调用,模型设置页下载不随包分发。

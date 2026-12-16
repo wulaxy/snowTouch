@@ -1,10 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.wulaxy.xueqingime"
-    android:versionCode="43"
-    android:versionName="0.0.43">
-
-    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+<!-- 包名/版本/min-target SDK 在 build.gradle 里(namespace/defaultConfig),
+     清单里不再重复写,免得两处对不上。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -18,7 +15,6 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        android:extractNativeLibs="true"
         android:allowBackup="false"
         android:supportsRtl="true">
 

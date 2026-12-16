@@ -1,24 +1,20 @@
 package com.wulaxy.xueqingime;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.InetSocketAddress;
-import java.net.Socket;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
-import java.util.LinkedHashMap;
-import java.util.Map;
-import javax.net.ssl.SSLParameters;
-import javax.net.ssl.SSLSocket;
-import javax.net.ssl.SSLSocketFactory;
+import okhttp3.HttpUrl;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 
 /**
- * 极简 WebDAV 客户端:MKCOL/PUT/GET + Basic Auth。
- * 不用 HttpURLConnection——它不允许 MKCOL 方法(安卓上也一样),建不了同步文件夹。
- * 这里用 Socket/SSLSocket 手写 HTTP/1.1,只够这三个请求用,纯 Java 可对 mock 自测。
+ * 极简 WebDAV 客户端:MKCOL/PUT/GET/DELETE + Basic Auth,走 OkHttp
+ * (2026-12-16 前是手写 socket 协议,因为 HttpURLConnection 不允许
+ * MKCOL;OkHttp 任意方法都行,手写协议已删)。纯 Java 可对 mock 自测。
  * 同步文件固定在 <base>/xueqing-ime/clipboard.json。密码只进 Authorization 头,不写日志。
  */
 public class WebDavClient {
@@ -28,6 +24,9 @@ public class WebDavClient {
 
     private final String base;
     private final String auth;
+    // 自己跟重定向:跨 host 不带密码跟(见 request),所以关掉自动跟随。
+    // 连接 15s/读写 30s,与手写 socket 时代一致。
+    private final OkHttpClient http = Net.client(15000, 30000, false);
 
     public WebDavClient(String baseUrl, String user, String password) {
         String b = (baseUrl == null || baseUrl.trim().isEmpty())
@@ -60,8 +59,12 @@ public class WebDavClient {
             Resp r = requestOnce(method, url, data, contentType);
             if ((r.code == 301 || r.code == 302 || r.code == 307 || r.code == 308)
                     && r.location != null) {
-                URL next = new URL(new URL(url), r.location);
-                if (!next.getHost().equals(new URL(url).getHost())) return r; // 跨域不带密码跟
+                HttpUrl cur = HttpUrl.parse(url);
+                HttpUrl next = cur == null ? null : cur.resolve(r.location);
+                if (next == null) throw new IOException("WebDAV 重定向地址不对");
+                // 跨 host 不带密码跟;https 降级 http 同样不跟,密码不出门。
+                if (!next.host().equals(cur.host())
+                        || (cur.isHttps() && !next.isHttps())) return r;
                 url = next.toString();
                 continue;
             }
@@ -72,133 +75,40 @@ public class WebDavClient {
 
     private Resp requestOnce(String method, String urlStr, byte[] data,
                              String contentType) throws IOException {
-        URL url = new URL(urlStr);
-        boolean tls = "https".equalsIgnoreCase(url.getProtocol());
-        int port = url.getPort() > 0 ? url.getPort() : (tls ? 443 : 80);
-        String path = url.getPath().isEmpty() ? "/" : url.getPath();
-        if (url.getQuery() != null) path += "?" + url.getQuery();
-
-        Socket socket;
-        if (tls) {
-            SSLSocket s = (SSLSocket) SSLSocketFactory.getDefault()
-                    .createSocket();
-            s.connect(new InetSocketAddress(url.getHost(), port), 15000);
-            SSLParameters p = s.getSSLParameters();
-            p.setEndpointIdentificationAlgorithm("HTTPS");
-            s.setSSLParameters(p);
-            s.startHandshake();
-            socket = s;
+        Request.Builder b = Net.request(urlStr)
+                .header("Authorization", auth)
+                .header("User-Agent", "XueqingIME/1.0")
+                // WebDAV 低频且部分服务端 MKCOL 响应无 Content-Length,
+                // 连接复用会踩到已被服务端关闭的连接(Connection reset);
+                // 直接关连接,一次请求一条,同步频率下无感。
+                .header("Connection", "close");
+        if (data != null) {
+            b.method(method, RequestBody.create(data,
+                    MediaType.parse(contentType)));
+        } else if ("GET".equals(method) || "HEAD".equals(method)
+                || "DELETE".equals(method)) {
+            b.method(method, null);
         } else {
-            socket = new Socket();
-            socket.connect(new InetSocketAddress(url.getHost(), port), 15000);
+            // MKCOL 等无 body 也要带 Content-Length: 0,否则部分
+            // 服务端读请求体时等不到结束,挂到超时(Connection reset)。
+            b.method(method, RequestBody.create(new byte[0], null));
         }
-        socket.setSoTimeout(30000);
-        try (Socket sock = socket) {
-            OutputStream os = sock.getOutputStream();
-            StringBuilder head = new StringBuilder();
-            head.append(method).append(' ').append(path).append(" HTTP/1.1\r\n");
-            head.append("Host: ").append(url.getHost());
-            if (url.getPort() > 0) head.append(':').append(url.getPort());
-            head.append("\r\n");
-            head.append("Authorization: ").append(auth).append("\r\n");
-            head.append("User-Agent: XueqingIME/1.0\r\n");
-            head.append("Connection: close\r\n");
-            if (data != null) {
-                head.append("Content-Type: ").append(contentType).append("\r\n");
-                head.append("Content-Length: ").append(data.length).append("\r\n");
-            }
-            head.append("\r\n");
-            os.write(head.toString().getBytes(StandardCharsets.UTF_8));
-            if (data != null) os.write(data);
-            os.flush();
-
-            InputStream in = sock.getInputStream();
-            String headerText = readUntil(in, "\r\n\r\n");
-            String[] lines = headerText.split("\r\n");
+        try (Response resp = http.newCall(b.build()).execute()) {
             Resp r = new Resp();
-            r.code = Integer.parseInt(lines[0].split(" ")[1]);
-            Map<String, String> headers = new LinkedHashMap<>();
-            for (int i = 1; i < lines.length; i++) {
-                int colon = lines[i].indexOf(':');
-                if (colon > 0) {
-                    headers.put(lines[i].substring(0, colon).trim().toLowerCase(),
-                            lines[i].substring(colon + 1).trim());
-                }
+            r.code = resp.code();
+            r.location = resp.header("Location");
+            ResponseBody body = resp.body();
+            // 与手写时代一致:GET 必读 body;其它方法只在服务端明说
+            // 长度或分块时读,免得 MKCOL/PUT 的无长度响应挂着等关闭。
+            if (body != null && ("GET".equals(method)
+                    || body.contentLength() >= 0
+                    || "chunked".equalsIgnoreCase(
+                            resp.header("Transfer-Encoding", "")))) {
+                r.bytes = body.bytes();
             }
-            r.location = headers.get("location");
-            byte[] body;
-            if (r.code == 204 || r.code == 304) {
-                body = new byte[0];
-            } else if ("chunked".equalsIgnoreCase(headers.getOrDefault("transfer-encoding", ""))) {
-                body = readChunked(in);
-            } else if (headers.containsKey("content-length")) {
-                body = readN(in, Integer.parseInt(headers.get("content-length")));
-            } else if ("GET".equals(method)) {
-                body = readAll(in);
-            } else {
-                // MKCOL/PUT 响应常不带 Content-Length,body 不用读,别等连接关闭
-                body = new byte[0];
-            }
-            r.bytes = body;
-            r.body = new String(body, StandardCharsets.UTF_8);
+            r.body = new String(r.bytes, StandardCharsets.UTF_8);
             return r;
         }
-    }
-
-    private static String readUntil(InputStream in, String marker) throws IOException {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        byte[] m = marker.getBytes(StandardCharsets.UTF_8);
-        int matched = 0;
-        int b;
-        while ((b = in.read()) >= 0) {
-            bos.write(b);
-            matched = (b == m[matched]) ? matched + 1 : (b == m[0] ? 1 : 0);
-            if (matched == m.length) break;
-            if (bos.size() > 65536) throw new IOException("WebDAV 响应头太大");
-        }
-        return bos.toString("UTF-8");
-    }
-
-    private static byte[] readN(InputStream in, int n) throws IOException {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        int remain = n;
-        while (remain > 0) {
-            int r = in.read(buf, 0, Math.min(buf.length, remain));
-            if (r < 0) break;
-            bos.write(buf, 0, r);
-            remain -= r;
-        }
-        return bos.toByteArray();
-    }
-
-    private static byte[] readAll(InputStream in) throws IOException {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        int r;
-        while ((r = in.read(buf)) > 0) bos.write(buf, 0, r);
-        return bos.toByteArray();
-    }
-
-    private static byte[] readChunked(InputStream in) throws IOException {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        while (true) {
-            String sizeLine = readUntil(in, "\r\n").trim();
-            int semi = sizeLine.indexOf(';');
-            if (semi >= 0) sizeLine = sizeLine.substring(0, semi);
-            int size = Integer.parseInt(sizeLine, 16);
-            if (size == 0) {
-                // 尾部 trailer 读到空行
-                String line;
-                do {
-                    line = readUntil(in, "\r\n");
-                } while (!line.equals("\r\n") && !line.isEmpty());
-                break;
-            }
-            bos.write(readN(in, size));
-            readUntil(in, "\r\n");
-        }
-        return bos.toByteArray();
     }
 
     /** 建同步文件夹;已存在(405)算成功。返回 HTTP 状态码。 */

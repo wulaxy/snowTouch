@@ -75,8 +75,9 @@ for _w in ("弹窗 浮层 卡手 卡顿 扫码 闪退 坚果云 马上到 辛苦
            "手机 电脑 时间 时候 东西 事情 朋友 自己 大家 一起 "
            "真的 非常 已经 还是 或者 但是 因为 所以 如果 而且 只是 "
            "就是 这样 那样 问题 点击 停止 然后 发送 消息 聊天 照片 "
-           "文件 打开 关闭 开始 结束 继续 取消 确认 保存 删除 复制 粘贴").split():
-    SUPPLEMENT[_w] = 4.5
+           "文件 打开 关闭 开始 结束 继续 取消 确认 保存 删除 复制 粘贴 "
+           "好用 不好用 累了 饿了 困了 知道了 明白了 可以了 是不是 可不可以").split():
+    SUPPLEMENT[_w] = 4.8
 
 ESSAY = {}
 _essay_path = os.path.join(CACHE, "essay-simp", "essay-zh-hans.txt")
@@ -202,15 +203,17 @@ for ch, freq in ESSAY.items():
         char_freq[ch] = max(char_freq[ch], freq)
 
 def score_of(word, freq=0):
-    """开源词频分:essay(输入法场景)与字幕口语词频加权混合,
-    jieba 校准兜底(+0.34 中位差),补充词保底,封顶 5.9 防
+    """开源词频分:essay(输入法场景)0.45 与字幕口语词频 0.55
+    加权混合(聊天打字更接近字幕对话,原 0.62/0.38 时手机/睡觉
+    这类口语词被时间/建立等书面词压住,扩充首字母语料验证后调),
+    jieba 校准兜底(+0.34 中位差),补充词保底 4.8,封顶 5.9 防
     的/我 这类超高频单字在 DP 里压垮多字词。
     freq 是 jieba 词频(单字传字频)。"""
     parts = []
     if word in ESSAY:
-        parts.append((0.62, math.log10(ESSAY[word] + 10)))
+        parts.append((0.45, math.log10(ESSAY[word] + 10)))
     if word in SUBTITLE:
-        parts.append((0.38, math.log10(SUBTITLE[word] + 10)))
+        parts.append((0.55, math.log10(SUBTITLE[word] + 10)))
     if parts:
         s = sum(w * v for w, v in parts) / sum(w for w, _ in parts)
         # 两表都收说明是真常用词,给小额共识加成
@@ -241,7 +244,7 @@ for w in vocab:
     if s < 0:
         s = 3.0  # THUOCL 补缺词低保底,不参与排序竞争
     words.append((w, s))
-words.sort(key=lambda x: -x[1])
+words.sort(key=lambda x: (-x[1], x[0]))  # 同分按词序,截断结果可复现
 words = words[:150000]
 print(f"vocab={len(vocab)} thuocl_it_added={thuocl_added} kept={len(words)}")
 

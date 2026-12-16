@@ -1,24 +1,24 @@
 package com.wulaxy.xueqingime;
 
 /**
- * 内置常用 emoji+颜文字。用户喜欢 👍🥰,不喜欢 😂😅,后两者不收。
- * 0.0.10 类目按 Gboard 表情栏形态:最近/笑脸/手势与人物/动物/食物/
- * 活动/物品/符号(+颜文字),只学类目划分与交互,emoji 本身是 Unicode 字符。
- * 搜索靠中文关键词表:具体词(开心/爱心/大拇指/猫/吃…)优先,
- * 覆盖不到的至少类目词可搜。
+ * emoji+颜文字。分类与关键词借开源数据:Unicode emoji-test 官方分组
+ * + CLDR 中文标注(tools/gen_emoji_cldr.py 生成 EmojiCldrData,
+ * 约 1900 个,排除肤色变体);UI/排序/颜文字是自家的。
+ * 用户喜欢 👍🥰 前排,不喜欢 😂😅,后两者不收。
+ * 搜索:手写高频词优先,其次 CLDR 标注,类目词兜底。
  */
 public final class EmojiData {
     private EmojiData() {}
 
     public static final String[] CATEGORIES = {
-            "最近", "笑脸", "手势与人物", "动物", "食物", "活动", "物品", "符号", "颜文字"};
+            "最近", "笑脸", "手势与人物", "动物", "食物", "活动", "物品", "符号", "旗帜", "颜文字"};
 
     /**
      * 面板下排分类(顶栏下排):最近/常用是排序不是分类,不进这里;
      * 排序在顶栏上排(常用/时间/自定义/默认,见 SortOrder)。
      */
     public static final String[] PANEL_CATEGORIES = {
-            "笑脸", "手势", "动物", "食物", "活动", "物品", "符号", "颜文字"};
+            "笑脸", "手势", "动物", "食物", "活动", "物品", "符号", "旗帜", "颜文字"};
 
     /** 面板分类下标对应 PANEL_CATEGORIES,原始顺序。 */
     public static String[] panelCategory(int idx) {
@@ -27,86 +27,22 @@ public final class EmojiData {
 
     /** 底部类目栏图标:用 emoji 本身作类目标识(Gboard 就是这样),颜文字用文字脸。 */
     public static final String[] CATEGORY_ICONS = {
-            "🕐", "😀", "👍", "🐶", "🍔", "⚽", "💡", "❤️", "(^_^)"};
+            "🕐", "😀", "👍", "🐶", "🍔", "⚽", "💡", "❤️", "🚩", "(^_^)"};
 
     /** 类目搜索词:搜类目词能出整类。 */
     public static final String[] CATEGORY_KEYWORDS = {
             "最近 常用 历史", "笑脸 表情 脸 开心 难过", "手势 人物 手",
             "动物 宠物", "食物 吃 美食 喝", "活动 运动 游戏 派对 节日",
-            "物品 东西 工具 交通", "符号 爱心 星星 标记", "颜文字 文字脸"};
+            "物品 东西 工具 交通", "符号 爱心 星星 标记", "旗帜 国旗 旗", "颜文字 文字脸"};
 
     /** 常用默认排(最近使用会置顶覆盖)。 */
     public static final String COMMON =
             "👍 🥰 😊 😄 😁 🤣 😍 😘 😎 🤔 😴 😭 😱 🙏 👏 💪 ❤️ 🔥 ✨ 🎉 "
             + "🌹 🍺 ☕ 🍚 🐱 🐶 🌙 ☀️ ⭐ 💯 ✅ ❌ ❓ ❗ 💤 👀 🤝 🫡 😏 🙄";
 
-    public static final String[] FACES = split(
-            "😀 😃 😄 😁 😆 🤣 😊 😇 🙂 🙃 😉 😌 😍 🥰 😘 😗 😙 😚 😋 😛 "
-            + "😝 😜 🤪 🤨 🧐 🤓 😎 🥸 🤩 🥳 😏 😒 😞 😔 😟 😕 🙁 ☹️ 😣 😖 "
-            + "😫 😩 🥺 😢 😭 😤 😠 😡 🤬 🤯 😳 🥵 🥶 😱 😨 😰 😥 😓 🤗 🤔 🤭 "
-            + "🤫 🤥 😶 😐 😑 😬 🙄 😯 😦 😧 😮 😲 🥱 😴 🤤 😪 😵 🤐 🥴 🤢 🤮 "
-            + "🤧 😷 🤒 🤕 🤑 🤠 😈 👿 👹 👺 🤡 💩 👻 💀 ☠️ 👽 👾 🤖 🎃");
-
-    public static final String[] HANDS = split(
-            "👍 👎 👊 ✊ 🤛 🤜 🤞 ✌️ 🤟 🤘 👌 🤌 🤏 👈 👉 👆 👇 ☝️ ✋ 🤚 "
-            + "🖐️ 🖖 👋 🤙 💪 🦾 🖕 ✍️ 🙏 👏 🙌 👐 🤲 🤝 👍🏻 👍🏼 👍🏽 "
-            + "👀 👁️ 👂 👃 👄 👅 🧠 🦷 🦴 💅 🤳 💃 🕺 🧍 🚶 🏃 🧎 👯");
-
-    public static final String[] HEARTS = split(
-            "❤️ 🧡 💛 💚 💙 💜 🖤 🤍 🤎 💔 ❣️ 💕 💞 💓 💗 💖 💘 💝 💟 "
-            + "♥️ 💌 💋 🌹 🥀 🌷 🌸 🌺 🌻 🌼 💐 🍀 ⭐ 🌟 ✨ 💫 ⚡ 🔥 💥 "
-            + "💦 💨 🕊️ 🦋 🌈 ☀️ 🌙 🌍 🎉 🎊 🎈 🎁 🏆 🥇 🎖️");
-
-    public static final String[] ANIMALS = split(
-            "🐶 🐱 🐭 🐹 🐰 🦊 🐻 🐼 🐨 🐯 🦁 🐮 🐷 🐸 🐵 🙈 🙉 🙊 "
-            + "🐒 🐔 🐧 🐦 🐤 🦆 🦅 🦉 🦇 🐺 🐗 🐴 🦄 🐝 🐛 🦋 🐌 "
-            + "🐞 🐜 🦟 🦗 🕷️ 🦂 🐢 🐍 🦎 🐙 🦑 🦐 🦀 🐡 🐠 🐟 🐬 "
-            + "🐳 🐋 🦈 🐊 🐅 🐆 🦓 🦍 🐘 🦛 🦏 🐪 🐫 🦒 🦘 🐃 🐂 🐄 "
-            + "🐎 🐖 🐏 🐑 🦙 🐐 🦌 🐕 🐩 🐈 🐓 🦃 🦚 🦜 🦢 🦩 🐇 🦝 "
-            + "🦨 🦡 🦦 🦥 🐁 🐀 🐿️ 🦔");
-
-    public static final String[] FOOD = split(
-            "🍏 🍎 🍐 🍊 🍋 🍌 🍉 🍇 🍓 🫐 🍈 🍒 🍑 🥭 🍍 🥥 🥝 🍅 "
-            + "🍆 🥑 🥦 🥬 🥒 🌶️ 🫑 🌽 🥕 🫒 🧄 🧅 🥔 🍠 🥐 🥯 🍞 🥖 "
-            + "🥨 🧀 🥚 🍳 🧈 🥞 🧇 🥓 🥩 🍗 🍖 🦴 🌭 🍔 🍟 🍕 🫓 🥪 "
-            + "🥙 🧆 🌮 🌯 🫔 🥗 🥘 🫕 🥫 🍝 🍜 🍲 🍛 🍣 🍱 🥟 🦪 🍤 "
-            + "🍙 🍚 🍘 🍥 🥠 🥮 🍢 🍡 🍧 🍨 🍦 🥧 🧁 🍰 🎂 🍮 🍭 🍬 "
-            + "🍫 🍿 🍩 🍪 🌰 🥜 🍯 🥛 🍼 ☕ 🍵 🧃 🥤 🧋 🍶 🍺 🍻 🥂 "
-            + "🍷 🥃 🍸 🍹 🧉 🍾");
-
-    public static final String[] OBJECTS = split(
-            "⌚ 📱 💻 ⌨️ 🖥️ 🖨️ 🖱️ 🖲️ 🕹️ 💽 💾 💿 📀 📷 📸 📹 🎥 "
-            + "📞 ☎️ 📺 📻 🎙️ 🎚️ 🎛️ ⏰ ⏱️ ⏲️ 🕰️ ⌛ ⏳ 📡 🔋 🔌 💡 "
-            + "🔦 🕯️ 💸 💵 💴 💶 💷 🪙 💰 💳 💎 ⚖️ 🪜 🧰 🔧 🔨 ⚒️ 🛠️ "
-            + "⛏️ 🪚 🔩 ⚙️ 🧱 ⛓️ 🧲 🔫 💣 🧨 🪓 🔪 🗡️ ⚔️ 🛡️ 🚬 ⚰️ "
-            + "🔮 📿 💈 ⚗️ 🔭 🔬 🕳️ 🩹 🩺 💊 💉 🩸 🧬 🦠 🧫 🧪 🌡️ "
-            + "🧹 🧺 🧻 🚽 🚰 🚿 🛁 🪥 🧼 🪒 🧽 🧴 🔑 🗝️ 🚪 🪑 🛏️ 🛋️ "
-            + "🪞 🪟 🧳 🛎️ 🖼️ 🧭 🗺️ 🏖️ 🏝️ 🏜️ 🌋 ⛰️ 🏔️ 🗻 🏕️ ⛺ "
-            + "🏠 🏡 🏢 🏥 🏦 🏨 🏪 🏫 💒 🏰 🗼 🗽 ⛪ 🕌 🕍 ⛩️ 🛤️ "
-            + "🛣️ 🗾 🎑 🏞️ 🌅 🌄 🌠 🎇 🎆 🌇 🌆 🏙️ 🌃 🌌 🌉 🌁 🚗 🚕 "
-            + "🚙 🚌 🚎 🏎️ 🚓 🚑 🚒 🚐 🚚 🚛 🚜 🏍️ 🛵 🚲 🛴 🛹 🚏 "
-            + "🛤️ ⛽ 🚨 🚥 🚦 🛑 🚧 ⚓ ⛵ 🛶 🚤 🛳️ ⛴️ 🛥️ 🚢 ✈️ 🛩️ "
-            + "🛫 🛬 🪂 💺 🚁 🚟 🚠 🚡 🛰️ 🚀 🛸 🪐");
-
-    public static final String[] ACTIVITY = split(
-            "⚽ 🏀 🏈 ⚾ 🥎 🎾 🏐 🏉 🥏 🎱 🪀 🏓 🏸 🏒 🏑 🥍 🏏 🪃 🥅 "
-            + "⛳ 🪁 🏹 🎣 🤿 🥊 🥋 🎽 🛹 🛼 🛷 ⛸️ 🥌 🎿 ⛷️ 🏂 🪂 🏋️ "
-            + "🤼 🤸 ⛹️ 🤺 🤾 🏌️ 🏇 🧘 🏄 🏊 🚣 🧗 🚵 🚴 🏆 🥇 🥈 🥉 "
-            + "🏅 🎖️ 🏵️ 🎗️ 🎫 🎟️ 🎪 🤹 🎭 🩰 🎨 🎬 🎤 🎧 🎼 🎹 🥁 "
-            + "🪘 🎷 🎺 🪗 🎸 🪕 🎻 🎲 ♟️ 🎯 🎳 🎮 🕹️ 🎰 🧩 🎉 🎊 "
-            + "🎈 🎁 🎀 🪅 🪩 🎏 🎐 🧧 🎄 🎃 🎆 🎇 🧨 ✨");
-
-    public static final String[] SYMBOLS = split(
-            "❤️ 🧡 💛 💚 💙 💜 🖤 🤍 🤎 💔 ❣️ 💕 💞 💓 💗 💖 💘 💝 💟 "
-            + "♥️ 💌 💋 ⭐ 🌟 ✨ 💫 ⚡ 🔥 💥 💦 💨 🌈 ☀️ 🌙 💯 ✅ ❌ "
-            + "❓ ❗ ‼️ ⁉️ ⭕ 🚫 ♻️ ⚠️ 🔞 📵 🚭 ♿ 🅿️ 🈲 🉐 ㊗️ ㊙️ "
-            + "🈴 🈵 🈹 🈺 🈶 🈚 🈸 🈷️ ✳️ ❇️ ✴️ 🆚 💮 🉑 🔴 🟠 🟡 "
-            + "🟢 🔵 🟣 ⚫ ⚪ 🟤 🔺 🔻 🔶 🔷 🔸 🔹 🔲 🔳 ▪️ ▫️ ◾ ◽ "
-            + "⬛ ⬜ 🟥 🟧 🟨 🟩 🟦 🟪 ⬆️ ⬇️ ⬅️ ➡️ ↗️ ↘️ ↙️ ↖️ ↕️ "
-            + "↔️ ↩️ ↪️ ⤴️ ⤵️ 🔀 🔁 🔂 ▶️ ⏩ ⏭️ ⏯️ ◀️ ⏪ ⏮️ 🔼 ⏫ "
-            + "🔽 ⏬ ⏸️ ⏹️ ⏺️ ⏏️ 🎦 🔅 🔆 📶 📳 📴 ♀️ ♂️ ⚧️ ✖️ ➕ ➖ "
-            + "➗ 🟰 ♾️ 💲 💱 ™️ ©️ ®️ 〰️ ➰ ➿ 🔚 🔙 🔛 🔝 🔜 ✔️ ☑️ "
-            + "🔘 🔴 ⭕ 🔃 🔄 🎵 🎶 ➕ 💤 👀 🗯️ 💭 🗨️ ♠️ ♥️ ♦️ ♣️ 🃏 🀄 🕐 🕑 🕒");
+    // 分类数据来自 EmojiCldrData(Unicode+CLDR 生成),这里只留别名
+    public static final String[] FACES = EmojiCldrData.FACES;
+    public static final String[] HANDS = EmojiCldrData.PEOPLE;
 
     public static final String[] KAOMOJI = {
             "(๑•̀ㅂ•́)و✧", "(≧▽≦)", "(´▽`ʃ♡ƪ)", "(*≧ω≦)", "(⁄ ⁄•⁄ω⁄•⁄ ⁄)",
@@ -122,22 +58,17 @@ public final class EmojiData {
 
     /** 分类下标对应 CATEGORIES;0=最近(由调用方拼最近使用),这里返回默认常用。 */
     public static String[] byCategory(int idx) {
-        switch (idx) {
-            case 1: return FACES;
-            case 2: return HANDS;
-            case 3: return ANIMALS;
-            case 4: return FOOD;
-            case 5: return ACTIVITY;
-            case 6: return OBJECTS;
-            case 7: return SYMBOLS;
-            case 8: return KAOMOJI;
-            default: return split(COMMON);
+        if (idx >= 1 && idx <= EmojiCldrData.CATEGORIES.length) {
+            return EmojiCldrData.CATEGORIES[idx - 1];
         }
+        if (idx == EmojiCldrData.CATEGORIES.length + 1) return KAOMOJI;
+        return split(COMMON);
     }
 
     public static int totalCount() {
-        return FACES.length + HANDS.length + HEARTS.length + ANIMALS.length
-                + FOOD.length + OBJECTS.length + ACTIVITY.length + SYMBOLS.length;
+        int n = 0;
+        for (String[] cat : EmojiCldrData.CATEGORIES) n += cat.length;
+        return n;
     }
 
     /**
@@ -180,7 +111,7 @@ public final class EmojiData {
             "汉堡 披萨 薯条=🍔 🍕 🍟 🌭 🥪",
             "庆祝 派对 节日 生日快乐=🎉 🎊 🎈 🎁 🎂 🥳 🪩 🧨 🎆 🎇",
             "火 热 火焰=🔥 🥵 🌋",
-            "星星 闪亮=⭐ 🌟 ✨ 💫 🌠",
+            "星星 闪亮 符号 标记=⭐ 🌟 ✨ 💫 🌠 ❤️ ✅ ❌ ❓ ❗",
             "太阳 晴天=☀️ 🌞 🌅 🌄",
             "月亮 夜晚=🌙 🌛 🌜 🌃 🌌",
             "雨 天气 云=🌧️ ⛈️ 🌩️ ☁️ 🌦️ ❄️ ⛄",
@@ -224,6 +155,19 @@ public final class EmojiData {
             for (String e : row.substring(eq + 1).trim().split("\\s+")) {
                 if (!e.isEmpty() && !out.contains(e)) out.add(e);
             }
+        }
+        // CLDR 中文标注:搜具体名字/关键词(如「喜笑颜开」「拇指向上」)
+        for (String row : EmojiCldrData.SEARCH_ROWS) {
+            int eq = row.indexOf('=');
+            if (eq < 0) continue;
+            boolean hit = false;
+            for (String k : row.substring(0, eq).split(" ")) {
+                if (k.contains(q) || q.contains(k)) { hit = true; break; }
+            }
+            if (!hit) continue;
+            String e = row.substring(eq + 1);
+            if (!out.contains(e)) out.add(e);
+            if (out.size() >= 96) return out;
         }
         for (int i = 1; i < CATEGORIES.length; i++) {
             boolean hit = CATEGORIES[i].contains(q);

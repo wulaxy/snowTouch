@@ -1,12 +1,12 @@
 package com.wulaxy.xueqingime;
 
-import java.io.BufferedReader;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -20,6 +20,11 @@ import java.util.Map;
  */
 public final class VoicePolish {
     private VoicePolish() {}
+
+    // 连接 8s/读 20s,与旧 HttpURLConnection 一致。
+    private static final OkHttpClient HTTP = Net.client(8000, 20000);
+    private static final MediaType JSON =
+            MediaType.parse("application/json; charset=utf-8");
 
     public static final String DEFAULT_BASE =
             "https://open.bigmodel.cn/api/paas/v4/";
@@ -172,40 +177,23 @@ public final class VoicePolish {
             throw new Exception("还没填 API Key");
         }
         String body = buildRequestBody(model, prompt, text);
-        HttpURLConnection conn = (HttpURLConnection)
-                new URL(endpoint(base)).openConnection();
-        conn.setConnectTimeout(8000);
-        conn.setReadTimeout(20000);
-        conn.setRequestMethod("POST");
-        conn.setDoOutput(true);
-        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-        conn.setRequestProperty("Authorization", "Bearer " + apiKey.trim());
-        conn.setRequestProperty("User-Agent", "XueqingIME/0.0.19");
-        try {
-            try (OutputStream out = conn.getOutputStream()) {
-                out.write(body.getBytes(StandardCharsets.UTF_8));
-            }
-            int code = conn.getResponseCode();
-            InputStream in = code >= 400 ? conn.getErrorStream()
-                    : conn.getInputStream();
-            String resp = "";
-            if (in != null) {
-                StringBuilder sb = new StringBuilder();
-                try (BufferedReader r = new BufferedReader(
-                        new InputStreamReader(in, StandardCharsets.UTF_8))) {
-                    char[] buf = new char[4096];
-                    int n;
-                    while ((n = r.read(buf)) > 0) sb.append(buf, 0, n);
-                }
-                resp = sb.toString();
-            }
+        Request req = Net.request(endpoint(base))
+                .header("Authorization", "Bearer " + apiKey.trim())
+                .header("User-Agent", "XueqingIME/0.0.19")
+                .post(RequestBody.create(body, JSON))
+                .build();
+        try (Response resp = HTTP.newCall(req).execute()) {
+            int code = resp.code();
+            ResponseBody respBody = resp.body();
+            String respText = respBody == null ? ""
+                    : new String(respBody.bytes(), StandardCharsets.UTF_8);
             if (code == 401 || code == 403) {
                 throw new Exception("API Key 不对或没权限(HTTP " + code + ")");
             }
             if (code >= 400) {
                 // 尽量把服务端 error.message 带出来,带不出就报状态码
                 try {
-                    parseResponse(resp);
+                    parseResponse(respText);
                 } catch (Exception e) {
                     if (e.getMessage() != null
                             && e.getMessage().startsWith("纠错服务报错")) {
@@ -214,9 +202,7 @@ public final class VoicePolish {
                 }
                 throw new Exception("纠错服务返回 HTTP " + code);
             }
-            return parseResponse(resp);
-        } finally {
-            conn.disconnect();
+            return parseResponse(respText);
         }
     }
 

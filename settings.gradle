@@ -1,0 +1,17 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+// 单模块:工程根目录就是 app,不搬家到 app/src/main。
+// 目录映射在 build.gradle 的 sourceSets 里指向现有 src/res/assets/libs。
+rootProject.name = 'snowTouch'

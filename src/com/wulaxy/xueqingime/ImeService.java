@@ -1,5 +1,6 @@
 package com.wulaxy.xueqingime;
 
+import android.animation.ValueAnimator;
 import android.Manifest;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -195,7 +196,8 @@ public class ImeService extends InputMethodService {
     private HorizontalScrollView candScroll2;  // 顶栏第二行候选(剪贴板打开时让位给同步/关闭)
     private LinearLayout clipTopTabs;          // 剪贴板打开:搜索+本地/云端页签占顶栏第一行
     private LinearLayout clipTopActions;       // 剪贴板打开:排序选择+同步占顶栏第二行
-    private int clipSortMode;                  // 0优先 1最新 2常用 3固定,点击切换
+    private int clipSortMode = 1;              // 0优先 1最新 2常用 3固定;默认最新(时间降序)
+    private final float[] clipSortLineFrac = new float[4]; // 选中下划线生长进度
     private final List<TextView> clipSortBtns = new ArrayList<>();
     private boolean clipSearchMode;            // 搜索态:面板缩到上半,键盘露出打字过滤
     private final StringBuilder clipQuery = new StringBuilder();
@@ -351,6 +353,7 @@ public class ImeService extends InputMethodService {
     private final class SelLineDrawable extends Drawable {
         private final boolean center;
         private final float lineWDp, bottomDp, leftDp;
+        float frac = 1f; // 下划线生长进度 0..1(选中动效)
         private final Paint selLinePaint =
                 new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -368,7 +371,8 @@ public class ImeService extends InputMethodService {
         @Override
         public void draw(Canvas canvas) {
             android.graphics.Rect b = getBounds();
-            float w = dp(lineWDp);
+            float w = dp(lineWDp) * Math.max(0f, Math.min(1f, frac));
+            if (w < 1f) return;
             float x = center ? b.centerX() - w / 2f : b.left + dp(leftDp);
             float y = b.bottom - dp(bottomDp);
             canvas.drawLine(x, y, x + w, y, selLinePaint);
@@ -411,6 +415,12 @@ public class ImeService extends InputMethodService {
                 } catch (Throwable ignored) {
                     // 二元表缺失不挡打字,退回内置搭配
                 }
+                try {
+                    e.loadTrigrams(getAssets().open("trigram.txt"));
+                } catch (Throwable ignored) {
+                    // 三元表缺失不挡打字,只是不做整句重排
+                }
+                e.setPhrases(Prefs.phrases(this));
                 e.setLearned(Prefs.learnOn(this) ? Prefs.userWords(this)
                         : java.util.Collections.emptyMap());
                 e.setFuzzy(Prefs.fuzzyOn(this));
@@ -459,6 +469,7 @@ public class ImeService extends InputMethodService {
             engine.setLearned(setLearnOn ? Prefs.userWords(this)
                     : java.util.Collections.emptyMap());
             engine.setFuzzy(Prefs.fuzzyOn(this));
+            engine.setPhrases(Prefs.phrases(this));
         }
         refreshTradBtn();
     }
@@ -697,11 +708,15 @@ public class ImeService extends InputMethodService {
         clipTopActions.setBackgroundColor(TOPBAR);
         clipTopActions.setClickable(true);
         clipTopActions.setVisibility(View.GONE);
-        // 排序点击切换(不下滑找):优先=固定+常用+新鲜综合,
-        // 最新=时间,常用=粘贴次数,固定=只看固定
-        String[] sortLabels = {"优先", "最新", "常用", "固定"};
+        // 排序点击切换(不下滑找):最新=时间降序(默认,排最前),
+        // 优先=固定+常用+新鲜综合,常用=粘贴次数,固定=只看固定。
+        // 输入视图会重建,按钮列表先清空——不清会把选中态刷到
+        // 已脱离界面的旧按钮上,新按钮看不到选中(真机反馈)。
+        clipSortBtns.clear();
+        String[] sortLabels = {"最新", "优先", "常用", "固定"};
+        int[] sortModes = {1, 0, 2, 3};
         for (int i = 0; i < sortLabels.length; i++) {
-            final int mode = i;
+            final int mode = sortModes[i];
             TextView chip = new TextView(this);
             chip.setText(sortLabels[i]);
             chip.setTextSize(13);
@@ -716,7 +731,7 @@ public class ImeService extends InputMethodService {
             chip.setOnClickListener(v -> {
                 vibrate();
                 clipSortMode = mode;
-                refreshClipSortBtns();
+                refreshClipSortBtns(true);
                 refreshClipboardList();
             });
             clipSortBtns.add(chip);
@@ -734,7 +749,8 @@ public class ImeService extends InputMethodService {
             funcClipboardContext = true;
             showPanel(funcPanel);
         });
-        syncBtn.setBackground(pressBg(Color.WHITE, KEY_PRESSED, 999));
+        // 同步是动作不是选中项:无底色,别做成白胶囊冒充选中(S2)
+        syncBtn.setBackground(pressBg(0x00000000, TINT, 999));
         syncBtn.setTextColor(MUTED);
         LinearLayout.LayoutParams cbp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
@@ -2021,10 +2037,63 @@ public class ImeService extends InputMethodService {
     }
 
     private void refreshClipSortBtns() {
-        for (int i = 0; i < clipSortBtns.size(); i++) {
-            styleSelectedText(clipSortBtns.get(i), i == clipSortMode,
-                    BLUE_DEEP, MUTED);
+        refreshClipSortBtns(false);
+    }
+
+    /**
+     * 剪贴板排序选中态(S2):蓝字+底部短下划线,无底色。
+     * 下划线不用文字下划线(太细看不见),走 SelLineDrawable
+     * 2dp 圆头线;切换时新选中线从中心生长、旧选中线收缩,
+     * 字色同步过渡,180ms。按钮顺序最新/优先/常用/固定,
+     * 与模式 1/0/2/3 对应。
+     */
+    private void refreshClipSortBtns(boolean animate) {
+        int[] modes = {1, 0, 2, 3};
+        for (int i = 0; i < clipSortBtns.size() && i < modes.length; i++) {
+            TextView chip = clipSortBtns.get(i);
+            boolean sel = modes[i] == clipSortMode;
+            int fromColor = chip.getCurrentTextColor();
+            styleSelectedText(chip, sel, BLUE_DEEP, MUTED);
+            // 去掉文字下划线,换底部短线(与本地/云端页签同粗细)
+            chip.setPaintFlags(chip.getPaintFlags()
+                    & ~Paint.UNDERLINE_TEXT_FLAG);
+            SelLineDrawable line = new SelLineDrawable(true, 26, 3, 0);
+            StateListDrawable bg = new StateListDrawable();
+            bg.addState(new int[]{android.R.attr.state_pressed},
+                    roundedBg(TINT, 0, 10));
+            bg.addState(new int[]{}, line);
+            chip.setBackground(bg);
+            float target = sel ? 1f : 0f;
+            if (!animate) {
+                clipSortLineFrac[i] = target;
+                line.frac = target;
+                continue;
+            }
+            final int idx = i;
+            int toColor = sel ? BLUE_DEEP : MUTED;
+            ValueAnimator anim = ValueAnimator.ofFloat(
+                    clipSortLineFrac[idx], target);
+            anim.setDuration(180);
+            anim.addUpdateListener(a -> {
+                float f = (float) a.getAnimatedValue();
+                clipSortLineFrac[idx] = f;
+                line.frac = f;
+                chip.invalidate();
+                float t = a.getAnimatedFraction();
+                chip.setTextColor(blendColor(fromColor, toColor, t));
+            });
+            anim.start();
         }
+    }
+
+    private static int blendColor(int from, int to, float t) {
+        t = Math.max(0f, Math.min(1f, t));
+        int r = (int) (Color.red(from) + (Color.red(to) - Color.red(from)) * t);
+        int g = (int) (Color.green(from)
+                + (Color.green(to) - Color.green(from)) * t);
+        int b = (int) (Color.blue(from)
+                + (Color.blue(to) - Color.blue(from)) * t);
+        return Color.rgb(r, g, b);
     }
 
     private void refreshClipSearchField() {
@@ -2469,8 +2538,11 @@ public class ImeService extends InputMethodService {
             closePanels();
         } else {
             if (!isPasswordField()) sync.captureCurrent();
-            // 每次打开默认落本地页签,不记上次/不按最新一条跳云端
+            // 每次打开默认落本地页签+最新排序(时间降序),
+            // 不记上次页签/排序
             clipCloudTab = false;
+            clipSortMode = 1;
+            refreshClipSortBtns();
             refreshClipboardList();
             showPanel(clipboardPanel);
             if (!isPasswordField()) sync.pullIfStale();
@@ -4049,6 +4121,18 @@ public class ImeService extends InputMethodService {
         if (engine != null && !emojiSearchMode && !translateMode.isActive()
                 && !isPasswordField()) {
             if (setLearnOn && !pyPart.isEmpty()) {
+                // 改选负反馈:在第一排选了后面的,首选轻压一次
+                int pickedIdx = candidates.indexOf(cand);
+                if (pickedIdx > 0) {
+                    PinyinEngine.Cand first = candidates.get(0);
+                    if (first.consumed == cand.consumed) {
+                        engine.learnNegative(
+                                composition.substring(0, Math.min(
+                                        first.consumed,
+                                        composition.length())),
+                                first.text);
+                    }
+                }
                 engine.learn(pyPart, cand.text);
                 if (!prev.isEmpty()) engine.learnContext(prev, cand.text);
                 Prefs.saveUserWords(this, engine.learned());
@@ -4921,7 +5005,7 @@ public class ImeService extends InputMethodService {
             return;
         }
         if (!voice.modelReady()) {
-            Toast.makeText(this, "语音模型还没下载,去设置里下载(约243MB)",
+            Toast.makeText(this, "语音模型还没下载,去设置里下载(约319MB)",
                     Toast.LENGTH_LONG).show();
             openSettings();
             return;
@@ -5223,6 +5307,8 @@ public class ImeService extends InputMethodService {
         }
         showRecognizingBubble();
         updateCandidates();
+        // 表情搜索/密码框不加本地标点(搜索词/口令加句号只会碍事)
+        final boolean punctOk = !emojiSearchMode && !isPasswordField();
         new Thread(() -> {
             try {
                 if (t != null) t.join(3000);
@@ -5243,9 +5329,10 @@ public class ImeService extends InputMethodService {
                     });
                     return;
                 }
-                // 先 VAD:裁静音(原样电平,不放大);没语音就不送识别,
+                // 先 VAD:Silero 切段优先,没下/失败退能量 VAD 裁静音
+                // (原样电平,不放大);没语音就不送识别,
                 // 免得 Paraformer 对底噪幻听出「没有没有…」
-                VoiceVad.Result vad = VoiceVad.process(samples);
+                VoiceVad.Result vad = voice.processVad(samples);
                 if (vad.reject != VoiceVad.Reject.NONE) {
                     boolean micSilent =
                             vad.reject == VoiceVad.Reject.MIC_SILENT;
@@ -5270,6 +5357,9 @@ public class ImeService extends InputMethodService {
                 }
                 // 领域热词后纠错(Paraformer 不支持模型热词,只能文字层纠)
                 raw = VoiceCorrect.correct(raw, engine);
+                // 本地标点加在原文上(模型没下/已带标点则原样);
+                // 云端优化在四行区拿带标点的原文继续,不冲突
+                if (punctOk) raw = VoicePunct.add(this, raw);
                 String text = maybeTraditional(raw);
                 main.post(() -> {
                     clearRecordUi();

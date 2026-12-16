@@ -49,6 +49,12 @@ import java.util.Map;
  * (+2.8 起)被单字拼凑三段各吃一份,平均后压过压缩+了。
  * DP 内学习加成打折、单字段加罚、被/把等介词后多字词
  * 加成且语气词不吃加成,常用词整句压过生僻拼凑。
+ * 未打包 豆包式架构本地版:多路召回(精确/DP 整句扩到
+ * 10 条/简拼/混打/模糊/个人短语首字母直达/学习整句)统一
+ * 进池,再用 LCCC 字级三元 LM(assets/trigram.txt)对整串
+ * 候选重排;学习加计数衰减(每学 200 次全体打七折)+
+ * 改选负反馈(选了后面的,首选轻压)+条数上限裁剪。
+ * 豆包强在海量数据与云端重排,这里只借架构,全本地。
  * 纯 Java, 可在电脑上自测(tools/PinyinSelfTest.java)。
  */
 public class PinyinEngine {
@@ -94,6 +100,14 @@ public class PinyinEngine {
     private volatile Map<String, String[]> charTable;
     // 上一个上屏词:上下文二元组影响下一个候选
     private String context = "";
+    // 字级三元 LM:前两字 -> (第三字 -> 量化增益*10),重排用
+    private final Map<String, Map<String, Byte>> trigram = new HashMap<>();
+    // 个人短语首字母直达:首字母串 -> 短语(设置里常用短语)
+    private final Map<String, List<String>> phraseInitials = new HashMap<>();
+    // 学习衰减计数:每学满 200 次全体计数打七折,旧习惯让位
+    private int learnSinceDecay = 0;
+    // 三元重排权重(语料扫出来的,见 dist 报告;自测可调)
+    public double lmWeight = 0.5;
 
     // 常用二元搭配:DP 转移和上下文排序时加成。口语里这些词总是一起出现,
     // 单看词频会输给同音高频字(想输给向、试输给是、嘛输给吗)。
@@ -221,7 +235,12 @@ public class PinyinEngine {
             + "没关系 没问题 怎么办 是吗 对吧 好吧 行吧 谢谢了 你好吗 然后呢 我觉得 我喜欢 喜欢这样 "
             + "下方 上方 前方 后方 左边 右边 里面 外面 "
             + "我是 我在 你的 我的 他的 她的 卡手 卡顿 滑动 顺手 流畅 "
-            + "压缩 解压 文件夹 上传 下载 弹窗 浮层 搜索框 工具栏 二维码 验证码").split(" ")));
+            + "压缩 解压 文件夹 上传 下载 弹窗 浮层 搜索框 工具栏 二维码 验证码 "
+            + "好用 不好用 洗澡 到家 安装 打开 关闭 开始 结束 继续 取消 确认 保存 删除 复制 发送 聊天 "
+            + "是不是 可不可以 能不能 会不会 要不要 有没有 行不行 好不好 对不对 知不知道 喜不喜欢 想不想 "
+            + "累了 饿了 困了 睡了 吃了 喝了 到了 来了 去了 看了 说了 好了 完了 错了 知道了 明白了 可以了 "
+            + "真好 好玩 好吃 好看 好听 累死 卡死 闪退 崩溃 发热 耗电 没电 没事 没空 不知道 不清楚 不着急 "
+            + "干嘛 在哪 放假 辛苦了 路上小心 慢慢来 别走 快回来 等等我 差不多了 马上就好 还没完").split(" ")));
 
     // LCCC 二元搭配表(0.0.35):prev -> (next -> 量化加成*10),
     // tools/gen_bigram.py 离线统计对话语料生成,运行时只查表
@@ -250,6 +269,99 @@ public class PinyinEngine {
         }
     }
 
+    /** 载入字级三元 LM assets/trigram.txt,可选;没载入时不重排。 */
+    public void loadTrigrams(InputStream in) throws IOException {
+        try (BufferedReader r = new BufferedReader(
+                new InputStreamReader(in, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                int tab = line.indexOf('\t');
+                if (tab != 2) continue;
+                Map<String, Byte> m = new HashMap<>();
+                for (String part : line.substring(tab + 1).split(" ")) {
+                    int colon = part.lastIndexOf(':');
+                    if (colon != 1) continue;
+                    try {
+                        m.put(part.substring(0, 1),
+                                Byte.parseByte(part.substring(colon + 1)));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+                if (!m.isEmpty()) trigram.put(line.substring(0, 2), m);
+            }
+        }
+    }
+
+    public int trigramSize() {
+        return trigram.size();
+    }
+
+    /**
+     * 三元 LM 重排分:候选整句逐字看「前两字 -> 这字」的增益,
+     * 上下文尾巴拼在前面一起算(选完整句再打下一句也吃得到)。
+     * 表里没有的三元给小罚(生僻拼凑整句的典型长相),平均后
+     * 乘权重并封顶,不许压过学习置顶/精确高分词。
+     */
+    double lmBoost(String text) {
+        if (trigram.isEmpty() || text == null || text.length() < 3) return 0;
+        String ctx = context.length() > 2
+                ? context.substring(context.length() - 2) : context;
+        String seq = ctx + text;
+        double sum = 0;
+        int n = 0;
+        for (int i = Math.max(2, ctx.length()); i < seq.length(); i++) {
+            Map<String, Byte> m = trigram.get(seq.substring(i - 2, i));
+            Byte q = m == null ? null : m.get(seq.substring(i, i + 1));
+            // 前两字在表里却接不上这字,是拼凑的典型长相,罚重些;
+            // 前两字本身表外只是没见过,轻罚
+            sum += q != null ? q / 10.0 : (m != null ? -0.35 : -0.15);
+            n++;
+        }
+        if (n == 0) return 0;
+        double b = lmWeight * sum / n;
+        return Math.max(-1.1, Math.min(1.1, b));
+    }
+
+    /**
+     * 个人短语首字母直达:设置里常用短语按每字读音首字母建
+     * 索引(多音字各读音都算,组合上限 64),打首字母串整句
+     * 直接出短语,不用去空闲行点。短语改了重新调一次即可。
+     */
+    public void setPhrases(List<String> phrases) {
+        phraseInitials.clear();
+        if (phrases == null) return;
+        buildReverse();
+        for (String phrase : phrases) {
+            if (phrase == null) continue;
+            String p = phrase.trim();
+            if (p.length() < 2 || p.length() > 12) continue;
+            List<String> combos = new ArrayList<>();
+            combos.add("");
+            boolean ok = true;
+            for (int i = 0; i < p.length() && ok; i++) {
+                List<String> syls = charSyl.get(p.charAt(i));
+                if (syls == null || syls.isEmpty()) { ok = false; break; }
+                java.util.Set<Character> inits = new java.util.HashSet<>();
+                for (String s : syls) inits.add(s.charAt(0));
+                List<String> next = new ArrayList<>();
+                for (String pre : combos) {
+                    for (char c : inits) {
+                        next.add(pre + c);
+                        if (next.size() >= 64) break;
+                    }
+                    if (next.size() >= 64) break;
+                }
+                combos = next;
+            }
+            if (!ok) continue;
+            for (String ini : combos) {
+                List<String> list = phraseInitials.computeIfAbsent(
+                        ini, k -> new ArrayList<>());
+                if (!list.contains(p)) list.add(p);
+            }
+        }
+    }
+
     private double bigramBoost(String prev, String next, boolean smart) {
         return bigramBoost(prev, next, smart, 1.0);
     }
@@ -257,17 +369,29 @@ public class PinyinEngine {
     /** 二元搭配加成:LCCC 表 + 内置搭配 + 用户选词学到的搭配。
      *  lcccWeight:简拼串 DP 里段多为单字首字母,LCCC 全量加成
      *  会把生僻字对抬过常用词(语料首字母首选 80.6->71),
-     *  简拼风格打折用。 */
+     *  简拼风格打折用。0.6 折是扩充首字母语料扫出来的:
+     *  0.3 时搭配太弱,喜欢/睡觉这类段拼不过想和/时间。 */
     private double bigramBoost(String prev, String next, boolean smart,
                                double lcccWeight) {
         if (!smart || prev == null || prev.isEmpty() || next == null || next.isEmpty()) return 0;
-        double b = BIGRAM.contains(prev + "|" + next) ? 2.4 : 0;
-        Map<String, Byte> m = lcccBigram.get(prev);
-        if (m != null) {
-            Byte q = m.get(next);
-            if (q != null) b = Math.max(b, q / 10.0 * lcccWeight);
+        // 上下文常是整句上屏的尾巴(选整句后 context=整句),
+        // 整串查不到搭配就退到尾 2 字、尾 1 字查:「我喜欢」->喜欢/欢,
+        // 下一个词仍吃得到搭配,不然整句选完上下文等于没有
+        double b = 0;
+        int n = 0;
+        for (int cut = 0; cut < prev.length() && cut <= 2; cut++) {
+            String p = prev.substring(cut == 0 ? 0
+                    : Math.max(0, prev.length() - (3 - cut)));
+            if (cut > 0 && p.length() >= prev.length()) continue;
+            if (BIGRAM.contains(p + "|" + next)) b = Math.max(b, 2.4);
+            Map<String, Byte> m = lcccBigram.get(p);
+            if (m != null) {
+                Byte q = m.get(next);
+                if (q != null) b = Math.max(b, q / 10.0 * lcccWeight);
+            }
+            n = Math.max(n, learned.getOrDefault("@" + p + "\t" + next, 0));
+            if (prev.length() <= 2) break;
         }
-        int n = learned.getOrDefault("@" + prev + "\t" + next, 0);
         if (n > 0) b += 1.0 + 0.6 * Math.log(n);
         // 被动/处置介词后接多字动词短语:不会被压缩/被发现/把门关上;
         // 上下文可能是整段上屏的「不会被」,按尾字判
@@ -720,8 +844,61 @@ public class PinyinEngine {
             List<String> list = learnedByPy.computeIfAbsent(py,
                     x -> new ArrayList<>());
             if (!list.contains(word)) list.add(word);
+            // 跨打法学习:全拼选过的词,首字母打法也记住。
+            // 他主力首字母连打,偶尔全拼选一次的词/整句,
+            // 下次打首字母不该从零开始。py 能切成与字数等量
+            // 音节时取首字母串同步计数(不重复计 wordUse)
+            if (word.length() >= 2 && py.length() > word.length()) {
+                String ini = initialsOf(py, word.length());
+                if (ini != null && !ini.equals(py)) {
+                    String ik = ini + "\t" + word;
+                    learned.put(ik, learned.getOrDefault(ik, 0) + 1);
+                    List<String> il = learnedByPy.computeIfAbsent(ini,
+                            x -> new ArrayList<>());
+                    if (!il.contains(word)) il.add(word);
+                }
+            }
         }
+        decayLearnedIfNeeded();
         return n;
+    }
+
+    /**
+     * 学习衰减+上限(豆包弱反馈的本地版):每学满 200 次,
+     * 全体计数打七折(整数截断,1 次的清掉),旧习惯慢慢
+     * 让位给新习惯,不再只涨不衰;总条数超 8000 时裁掉
+     * 次数最低的一批,存盘/加载不无限膨胀。衰减后重建
+     * 索引,持久化仍是原来的 Map 格式,不动同步/备份。
+     */
+    private void decayLearnedIfNeeded() {
+        if (++learnSinceDecay < 200 && learned.size() <= 8000) return;
+        learnSinceDecay = 0;
+        learned.replaceAll((k, v) -> (int) (v * 0.7));
+        learned.values().removeIf(v -> v <= 0);
+        if (learned.size() > 8000) {
+            List<Map.Entry<String, Integer>> all =
+                    new ArrayList<>(learned.entrySet());
+            all.sort(Map.Entry.comparingByValue());
+            int drop = learned.size() - 8000;
+            for (int i = 0; i < drop; i++) learned.remove(all.get(i).getKey());
+        }
+        rebuildLearnedIndex();
+    }
+
+    /**
+     * 改选负反馈:用户没选首选、选了后面的,说明首选排错了,
+     * 轻压它一次(计数-1,压到 0 就忘掉)。只压学过的计数,
+     * 词典词频不动——一次改选不该把常用词打入冷宫,多次
+     * 改选自然累积。界面在 pickCandidate 时调。
+     */
+    public void learnNegative(String py, String word) {
+        if (py == null || word == null) return;
+        String k = py + "\t" + word;
+        Integer n = learned.get(k);
+        if (n == null) return;
+        if (n <= 1) learned.remove(k);
+        else learned.put(k, n - 1);
+        rebuildLearnedIndex();
     }
 
     /** 学搭配:prev 后面选了 word,下次 prev 后 word 靠前。 */
@@ -786,7 +963,13 @@ public class PinyinEngine {
         List<Cand> out = new ArrayList<>();
         int i = indexOf(key);
         if (i < 0) return out;
-        for (int j = 0; j < candText[i].length; j++) {
+        // 资产内候选已按分数降序,取前 k 只需扫前一段加学习加成
+        // 重排;同拼音学过词时全扫(学过的词可能排在后面靠加成顶上来)。
+        // 模糊纠错每打一个字母要查几百个变体 key,全扫全排序是
+        // 长串打字延迟的大头
+        int scan = learnedByPy.containsKey(key) ? candText[i].length
+                : Math.min(candText[i].length, Math.max(k * 4, 24));
+        for (int j = 0; j < scan; j++) {
             out.add(new Cand(candText[i][j], consumed,
                     candScore[i][j]
                             + learnBoost(key, candText[i][j], smart,
@@ -899,6 +1082,27 @@ public class PinyinEngine {
                 primary.add(new Cand(w, py.length(), 6.2 + 0.5 * Math.log(Math.max(1, n))));
             }
         }
+        // 个人短语首字母直达路:打短语每字首字母整句出短语;
+        // 还差 1-2 个字母时也出(联想补全),分低一档不抢精确词
+        if (smart && py.length() >= 2 && !phraseInitials.isEmpty()) {
+            List<String> exactPhrase = phraseInitials.get(py);
+            if (exactPhrase != null) {
+                for (String p : exactPhrase) {
+                    primary.add(new Cand(p, py.length(), 6.0));
+                }
+            } else if (py.length() >= 3) {
+                for (Map.Entry<String, List<String>> en
+                        : phraseInitials.entrySet()) {
+                    if (en.getKey().length() > py.length()
+                            && en.getKey().length() <= py.length() + 2
+                            && en.getKey().startsWith(py)) {
+                        for (String p : en.getValue()) {
+                            primary.add(new Cand(p, py.length(), 5.0));
+                        }
+                    }
+                }
+            }
+        }
         int exact = indexOf(py);
         if (exact >= 0) {
             for (int j = 0; j < candText[exact].length; j++) {
@@ -926,7 +1130,9 @@ public class PinyinEngine {
         if (py.length() >= 2) {
             double exactTop0 = -1e9;
             for (Cand c : primary) exactTop0 = Math.max(exactTop0, c.score);
-            for (Cand c : segmentList(py, 3, smart)) {
+            // 多路召回:DP 整句多召回几条进池,靠三元重排选,
+            // 不再只拿前 3 条——正确整句常排在 DP 第 4-10 位
+            for (Cand c : segmentList(py, smart ? 10 : 3, smart)) {
                 if (exactTop0 >= 4.5 && c.score > exactTop0 - 0.1) {
                     c = new Cand(c.text, c.consumed, exactTop0 - 0.1);
                 }
@@ -979,6 +1185,27 @@ public class PinyinEngine {
                         && c.consumed == py.length()) continue;
                 if (exactTop >= 4.0 && c.score > exactTop - 0.2) {
                     c = new Cand(c.text, c.consumed, exactTop - 0.2);
+                }
+                primary.add(c);
+            }
+        }
+        // 重排(豆包级联的本地版):各路召回先按文本去重留最高分,
+        // 整串候选再过字级三元 LM 调整——像人话的整句加分,
+        // 生僻拼凑减分。学习置顶(>=6.2)与短语直达(6.0)不调,
+        // 用户明确选过/设过的东西不许被模型压下去
+        if (smart && !trigram.isEmpty()) {
+            Map<String, Cand> dedup = new LinkedHashMap<>();
+            for (Cand c : primary) {
+                String key = c.text + "\u0001" + c.consumed;
+                Cand old = dedup.get(key);
+                if (old == null || c.score > old.score) dedup.put(key, c);
+            }
+            primary = new ArrayList<>();
+            for (Cand c : dedup.values()) {
+                if (c.consumed == py.length() && c.text.length() >= 3
+                        && c.score < 6.0) {
+                    c = new Cand(c.text, c.consumed,
+                            c.score + lmBoost(c.text));
                 }
                 primary.add(c);
             }
@@ -1248,7 +1475,7 @@ public class PinyinEngine {
                     for (int oi = 0; oi < options.size(); oi++) {
                         Cand opt = options.get(oi);
                         // 单字母首字母段(等我一下的 d/w)惩罚轻,单字母音节(a/e/o)重罚
-                        double penalty = (len == 1 && consonantCtx) ? 4.2
+                        double penalty = (len == 1 && consonantCtx) ? 4.4
                                 : 4.0 - (opt.text.length() - 1) * 2.6
                                 + (opt.text.length() == 1 ? 1.0 : 0)
                                 // 全拼单字段再加罚:有常用多字词切法时
@@ -1282,7 +1509,7 @@ public class PinyinEngine {
                                 && "啊呀哦嗯呃哎唉哼呣唔".contains(opt.text)) {
                             penalty += 3.0;
                         }
-                        if (abbrevStyle && len == 1
+                        if (abbrevStyle && len == 1 && i + len < n
                                 && "吧吗呢嘛".contains(opt.text)) {
                             penalty += 1.2;
                         }
@@ -1321,9 +1548,10 @@ public class PinyinEngine {
                                 + (smart && COLLOQUIAL.contains(opt.text)
                                         && (len == 1 || indexOf(piece) < 0) ? 1.2 : 0)
                                 + bigramBoost(prev.word, opt.text, smart,
-                                        abbrevStyle ? 0.3 : 1.0)
+                                        abbrevStyle ? 0.6 : 1.0)
                                 + (smart && i + len == n && opt.text.length() == 1
-                                        && "吗呢吧嘛".contains(opt.text) ? 1.4 : 0);
+                                        && "吗呢吧嘛".contains(opt.text)
+                                        ? 2.0 : 0);
                         target.add(new Path(s, i, rank, opt.text,
                                 prev.parts + 1, optInitials[oi]));
                     }
@@ -1509,7 +1737,14 @@ public class PinyinEngine {
                 variants.merge(e.getKey(), e.getValue(), Math::min);
             }
         }
-        for (Map.Entry<String, Double> e : variants.entrySet()) {
+        // 变体按扣分升序,整句 DP 只给扣分最低的前 8 个变体做:
+        // 长串变体几十个,逐个跑 DP 是延迟大头,扣分高的变体
+        // 整句本来也排不进前列
+        List<Map.Entry<String, Double>> sortedVariants =
+                new ArrayList<>(variants.entrySet());
+        sortedVariants.sort(Map.Entry.comparingByValue());
+        int segDone = 0;
+        for (Map.Entry<String, Double> e : sortedVariants) {
             String v = e.getKey();
             double pen = e.getValue();
             for (Cand c : topKOf(v, py.length(), 2, true)) {
@@ -1518,7 +1753,8 @@ public class PinyinEngine {
             // 模糊整句只对能切成合法音节的变体做:切不成的变体会靠
             // 简拼段拼出垃圾整句。扣分按变体档位,不再一刀切重罚,
             // 句中一处模糊的整句能顶上来(wozidaole->我知道了)
-            if (v.length() >= 5 && segmentable(v)) {
+            if (v.length() >= 5 && segDone < 8 && segmentable(v)) {
+                segDone++;
                 for (Cand c : segmentList(v, 1, true)) {
                     addFuzzy(found, new Cand(c.text, py.length(), c.score),
                             pen + 0.9);
@@ -1534,9 +1770,13 @@ public class PinyinEngine {
                         + py.substring(i + 2));
             }
         }
-        for (int i = 0; i <= py.length(); i++) {
-            for (char c = 'a'; c <= 'z'; c++) {
-                typo.add(py.substring(0, i) + c + py.substring(i));
+        // 漏打一字母的插入变体有 26*(n+1) 个;长串整串恰好是
+        // 词典词的概率极低,超过 12 字母只查删/打反,不查插入
+        if (py.length() <= 12) {
+            for (int i = 0; i <= py.length(); i++) {
+                for (char c = 'a'; c <= 'z'; c++) {
+                    typo.add(py.substring(0, i) + c + py.substring(i));
+                }
             }
         }
         for (String v : typo) {
