@@ -536,15 +536,30 @@ public final class Prefs {
                 && tokensFile(c).length() == TOKENS_SIZE;
     }
 
-    /** 下载残文件(.part)总大小,设置页显示/一键删除用。 */
-    public static long modelPartSize(Context c) {
-        return ModelDownload.partSize(modelFile(c))
-                + ModelDownload.partSize(tokensFile(c));
+    /**
+     * 模型残留文件:扫整个 model 目录,除大小对上的完整模型/
+     * tokens 外全算(.part、没下满的正式文件、旧名字残留);
+     * 应用文件根目录下的 .part 也算。设置页显示/一键删除用。
+     */
+    public static java.util.List<File> modelResiduals(Context c) {
+        java.util.List<File> out = ModelDownload.residualFiles(modelDir(c),
+                new File[]{modelFile(c), tokensFile(c)},
+                new long[]{MODEL_SIZE, TOKENS_SIZE});
+        File[] rootFiles = c.getFilesDir().listFiles();
+        if (rootFiles != null) {
+            for (File f : rootFiles) {
+                if (f.isFile() && f.getName().endsWith(".part")) out.add(f);
+            }
+        }
+        return out;
     }
 
-    /** 只删残文件,不碰已下好的完整模型。返回删掉字节数。 */
-    public static long deleteModelParts(Context c) {
-        return ModelDownload.deletePart(modelFile(c))
-                + ModelDownload.deletePart(tokensFile(c));
+    public static long modelResidualSize(Context c) {
+        return ModelDownload.residualSize(modelResiduals(c));
+    }
+
+    /** 只删残留,不碰已下好的完整模型。返回删掉字节数。 */
+    public static long deleteModelResiduals(Context c) {
+        return ModelDownload.deleteResiduals(modelResiduals(c));
     }
 }

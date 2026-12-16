@@ -47,6 +47,32 @@ public class ModelDownloadSelfTest {
                 && ModelDownload.partSize(dest) == 0);
         check("没残文件删返回 0", ModelDownload.deletePart(dest) == 0);
 
+        // 残留扫描:正式名半成品、旧名字、.part 都算,完整文件不算
+        Path mdir = Files.createTempDirectory("modelres");
+        File model = mdir.resolve("model.int8.onnx").toFile();
+        File tokens = mdir.resolve("tokens.txt").toFile();
+        Files.write(model.toPath(), new byte[1000]);      // 没下满的正式文件
+        Files.write(tokens.toPath(), new byte[75756]);    // 完整 tokens
+        Files.write(mdir.resolve("model.int8.onnx.part").toFile().toPath(),
+                new byte[500]);
+        Files.write(mdir.resolve("old-model.tmp").toFile().toPath(),
+                new byte[300]);
+        java.util.List<File> res = ModelDownload.residualFiles(mdir.toFile(),
+                new File[]{model, tokens}, new long[]{243371212L, 75756L});
+        check("残留扫描抓正式名半成品+旧名+.part", res.size() == 3
+                && ModelDownload.residualSize(res) == 1800);
+        check("删残留不动完整 tokens",
+                ModelDownload.deleteResiduals(res) == 1800
+                && tokens.length() == 75756 && !model.exists());
+        // 正式名半成品收编为 .part 续传起点;完整文件不收编
+        Files.write(model.toPath(), new byte[2000]);
+        check("半成品收编 .part", ModelDownload.adoptIncomplete(model, 243371212L)
+                && !model.exists()
+                && ModelDownload.partSize(model) == 2000);
+        Files.write(model.toPath(), new byte[3000]);
+        check("完整文件不收编", !ModelDownload.adoptIncomplete(model, 3000)
+                && model.length() == 3000);
+
         System.out.println("MODELDOWNLOAD ALL OK");
     }
 }

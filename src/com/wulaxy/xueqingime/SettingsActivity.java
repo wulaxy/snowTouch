@@ -325,10 +325,10 @@ public class SettingsActivity extends Activity {
         modelPartStatus = note(voiceSec, "");
         modelPartDeleteButton = button("删除残文件", false, v ->
                 confirm("删除下载残文件?",
-                        "删掉没下完的半成品,已下好的完整模型不动。"
+                        "删掉没下完的半成品和旧残留,已下好的完整模型不动。"
                                 + "之后下载要从头开始。",
                         () -> {
-                            long n = Prefs.deleteModelParts(this);
+                            long n = Prefs.deleteModelResiduals(this);
                             refreshModelStatus();
                             toast(n > 0 ? String.format(Locale.CHINA,
                                     "残文件已删除 · %.0fMB", n / 1048576.0)
@@ -671,7 +671,7 @@ public class SettingsActivity extends Activity {
 
     private void refreshModelStatus() {
         if (modelStatus == null) return;
-        long part = Prefs.modelPartSize(this);
+        long part = Prefs.modelResidualSize(this);
         if (Prefs.modelReady(this)) {
             modelStatus.setText(String.format(Locale.CHINA,
                     "模型已就绪 · %.0fMB", Prefs.modelFile(this).length() / 1048576.0));
@@ -680,8 +680,8 @@ public class SettingsActivity extends Activity {
             modelDeleteButton.setVisibility(View.VISIBLE);
         } else if (part > 0) {
             modelStatus.setText(String.format(Locale.CHINA,
-                    "模型没下完 · 已下载 %.0f/%.0fMB,点继续下载接着下",
-                    part / 1048576.0, Prefs.MODEL_SIZE / 1048576.0));
+                    "模型没下完 · 残留 %.0fMB,点继续下载接着下",
+                    part / 1048576.0));
             modelStatus.setTextColor(WARN);
             modelButton.setText("继续下载");
             modelDeleteButton.setVisibility(
@@ -701,8 +701,8 @@ public class SettingsActivity extends Activity {
                     showPart ? View.VISIBLE : View.GONE);
             if (showPart) {
                 modelPartStatus.setText(String.format(Locale.CHINA,
-                        "下载残文件 · %.0fMB(没下完的半成品,不占语音功能)",
-                        part / 1048576.0));
+                        "下载残文件 · %.0fMB · %d 个(半成品/旧残留)",
+                        part / 1048576.0, Prefs.modelResiduals(this).size()));
                 modelPartStatus.setTextColor(WARN);
             }
             modelPartDeleteButton.setEnabled(!downloading);
@@ -715,9 +715,9 @@ public class SettingsActivity extends Activity {
         if (downloading) return;
         downloading = true;
         boolean force = Prefs.modelReady(this)
-                && Prefs.modelPartSize(this) == 0;
+                && Prefs.modelResidualSize(this) == 0;
         refreshModelStatus();
-        modelStatus.setText(Prefs.modelPartSize(this) > 0
+        modelStatus.setText(Prefs.modelResidualSize(this) > 0
                 ? "继续下载…" : "开始下载…");
         new Thread(() -> {
             try {
@@ -736,7 +736,7 @@ public class SettingsActivity extends Activity {
                 main.post(() -> {
                     downloading = false;
                     refreshModelStatus();
-                    long part = Prefs.modelPartSize(this);
+                    long part = Prefs.modelResidualSize(this);
                     modelStatus.setText("下载失败:" + e.getMessage()
                             + (part > 0 ? String.format(Locale.CHINA,
                                     "。已保留 %.0fMB,点「继续下载」接着下,"

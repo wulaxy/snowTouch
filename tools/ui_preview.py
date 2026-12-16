@@ -1042,9 +1042,9 @@ def settings():
     img.save(f"{OUT}/preview-settings-2.png"); print("preview-settings-2.png",img.size)
     # 语音页:模型没下完+残文件单独一行(断点续传)
     img,y=page(3)
-    note(img,y,["模型没下完 · 已下载 128/232MB,点继续下载接着下"])
+    note(img,y,["模型没下完 · 残留 128MB,点继续下载接着下"])
     buttons(img,y,[("继续下载",True)])
-    note(img,y,["下载残文件 · 128MB(没下完的半成品,不占语音功能)"])
+    note(img,y,["下载残文件 · 128MB · 2 个(半成品/旧残留)"])
     buttons(img,y,[("删除残文件",False)])
     note(img,y,["Paraformer 大版 int8,本地识别,录音不上传。",
                 "下载失败会保留已下部分,下次接着下,不用从头来。"])

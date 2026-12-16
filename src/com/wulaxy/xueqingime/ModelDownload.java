@@ -6,6 +6,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 模型文件下载:断点续传。
@@ -37,6 +39,61 @@ public final class ModelDownload {
         return p.exists() ? p.length() : 0;
     }
 
+    /**
+     * 扫一个目录里的残留文件:除 keep 里大小对上的完整文件外,
+     * 其余文件都算残留(.part、没下满的正式文件、旧版本留下的
+     * 其它名字)。只认两个 .part 会漏掉正式名半成品,真机已踩。
+     */
+    public static List<File> residualFiles(File dir, File[] keep,
+            long[] keepSizes) {
+        List<File> out = new ArrayList<>();
+        File[] files = dir == null ? null : dir.listFiles();
+        if (files == null) return out;
+        for (File f : files) {
+            if (!f.isFile()) continue;
+            boolean complete = false;
+            for (int i = 0; i < keep.length; i++) {
+                if (f.getName().equals(keep[i].getName())
+                        && f.length() == keepSizes[i]) {
+                    complete = true;
+                    break;
+                }
+            }
+            if (!complete) out.add(f);
+        }
+        return out;
+    }
+
+    public static long residualSize(List<File> files) {
+        long n = 0;
+        for (File f : files) n += f.length();
+        return n;
+    }
+
+    /** 删残留文件,返回删掉的字节数。完整文件不在名单里,不动。 */
+    public static long deleteResiduals(List<File> files) {
+        long n = 0;
+        for (File f : files) {
+            long len = f.length();
+            if (f.delete()) n += len;
+        }
+        return n;
+    }
+
+    /**
+     * 正式名文件没下满(旧版本残留):改名成 .part 当续传起点,
+     * 比现有 .part 还短就不抢,留作残文件等删除。
+     */
+    public static boolean adoptIncomplete(File dest, long expectedSize) {
+        if (expectedSize <= 0 || !dest.isFile()) return false;
+        long len = dest.length();
+        if (len <= 0 || len >= expectedSize) return false;
+        File part = partFile(dest);
+        if (part.length() >= len) return false;
+        if (part.exists() && !part.delete()) return false;
+        return dest.renameTo(part);
+    }
+
     /** 删残文件,返回删掉的字节数(没删成/没有为 0)。 */
     public static long deletePart(File dest) {
         File p = partFile(dest);
@@ -53,6 +110,7 @@ public final class ModelDownload {
     public static void download(String url, File dest, String what,
             long expectedSize, boolean force, Progress progress)
             throws IOException {
+        adoptIncomplete(dest, expectedSize);
         if (!force && expectedSize > 0 && dest.length() == expectedSize) {
             if (progress != null) progress.onProgress(what, expectedSize, expectedSize);
             return;

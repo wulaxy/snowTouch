@@ -11,12 +11,12 @@ import java.util.Map;
 
 /**
  * 检查更新:手动点才查 GitHub 最新 Release,不自动弹窗骚扰。
- * 仓库路径还没定,下面 REPO 是占位,定下来改这一处即可。Release 的 tag 形如 v0.0.41,附件放 APK。
+ * Release 的 tag 形如 v0.0.42,附件放 APK。
  * 有新版只在设置「关于」里提示,下载走 ModelDownload 断点续传,
  * 下完由用户点安装,不静默装。
  */
 public final class UpdateCheck {
-    public static final String REPO = "wulaxy/snowTouch"; // 占位,仓库名待定
+    public static final String REPO = "wulaxy/snowTouch";
     public static final String LATEST_API =
             "https://api.github.com/repos/" + REPO + "/releases/latest";
 
