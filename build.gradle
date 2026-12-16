@@ -16,8 +16,8 @@ android {
         minSdk 26
         targetSdk 35
         // 版本只在这里改;AndroidManifest 里不再写 package/version/uses-sdk。
-        versionCode 45
-        versionName '0.0.45'
+        versionCode 46
+        versionName '0.0.46'
         // 原生库只有 arm64-v8a(sherpa),别打包出空的其它 ABI 目录。
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -77,7 +77,14 @@ android {
         // (旧流程 python zipfile DEFLATED + zipalign)。
         // AGP 默认 dex/.so 不压缩会让 APK 大几 MB。
         dex { useLegacyPackaging true }
-        jniLibs { useLegacyPackaging true }
+        jniLibs {
+            useLegacyPackaging true
+            // sherpa 只 loadLibrary("sherpa-onnx-jni"),jni 的
+            // DT_NEEDED 只有 onnxruntime+系统库;c-api/cxx-api
+            // 没人加载也没人依赖,是约 3MB(压缩后)死重,不进包。
+            excludes += ['**/libsherpa-onnx-c-api.so',
+                         '**/libsherpa-onnx-cxx-api.so']
+        }
     }
 
     // 不用 BuildConfig/DataBinding,别生成无用代码。

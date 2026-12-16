@@ -62,8 +62,14 @@ if [ ! -f libs/arm64-v8a/libsherpa-onnx-jni.so ]; then
   [ -s .cache/sherpa.tar.bz2 ] || curl -sS -L -o .cache/sherpa.tar.bz2 \
     https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-android.tar.bz2
   tar --no-same-owner -xjf .cache/sherpa.tar.bz2 -C .cache ./jniLibs/arm64-v8a
-  cp .cache/jniLibs/arm64-v8a/*.so libs/arm64-v8a/
+  # 只拷真正加载的两个:代码只 loadLibrary("sherpa-onnx-jni"),
+  # 它只依赖 onnxruntime;c-api/cxx-api 没人用,不拷不进包。
+  cp .cache/jniLibs/arm64-v8a/libsherpa-onnx-jni.so \
+     .cache/jniLibs/arm64-v8a/libonnxruntime.so libs/arm64-v8a/
 fi
+# 旧构建拷进来的死重顺手清掉(build.gradle 也已 excludes 双保险)
+rm -f libs/arm64-v8a/libsherpa-onnx-c-api.so \
+      libs/arm64-v8a/libsherpa-onnx-cxx-api.so
 
 # --- 简繁词典资产(OpenCC,先于拼音词典:gen_dict 繁体过滤要读它) ---
 if [ ! -s assets/opencc.txt ]; then
@@ -76,7 +82,7 @@ if [ ! -s assets/opencc.txt ]; then
 fi
 
 # --- 拼音词典资产(含单字全表 chars.txt) ---
-if [ ! -s assets/pinyin.txt ] || [ ! -s assets/chars.txt ]; then
+if [ ! -s assets/pinyin.txt ] || [ ! -s assets/chars.txt ] || [ ! -s assets/dict-cats.txt ]; then
   mkdir -p .cache assets
   [ -s .cache/pinyin.txt ] || curl -sS -L -o .cache/pinyin.txt \
     https://raw.githubusercontent.com/mozillazg/pinyin-data/master/pinyin.txt
@@ -93,7 +99,7 @@ if [ ! -s assets/pinyin.txt ] || [ ! -s assets/chars.txt ]; then
   [ -s .cache/tongyong8105.txt ] || curl -sS -L -o .cache/tongyong8105.txt \
     "https://raw.githubusercontent.com/iDvel/The-Table-of-General-Standard-Chinese-Characters/master/1-8105%E7%BA%AF%E6%B1%89%E5%AD%97%EF%BC%88%E6%8C%89%E9%A1%BA%E5%BA%8F%E6%8E%92%E5%88%97%EF%BC%89.txt"
   # 开源词频:essay-simp(LGPL-3.0)主排序 + 字幕口语词频(CC BY-SA 4.0)
-  # 校准 + THUOCL IT(MIT)补词;缺了 gen_dict 会降级并警告
+  # 校准 + THUOCL 全分类(MIT)补词;缺了 gen_dict 会降级并警告
   [ -s .cache/essay-simp/essay-zh-hans.txt ] || git clone --depth 1 \
     https://github.com/rime/rime-essay-simp.git .cache/essay-simp
   [ -s .cache/thuocl/data/THUOCL_IT.txt ] || git clone --depth 1 \

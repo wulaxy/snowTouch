@@ -24,6 +24,7 @@ __pycache__/
 libs/
 assets/pinyin.txt
 assets/chars.txt
+assets/dict-cats.txt
 assets/bigram.txt
 assets/trigram.txt
 assets/opencc.txt

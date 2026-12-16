@@ -531,6 +531,135 @@ public class PinyinSelfTest {
             System.out.println("三元重排/短语直达/衰减/负反馈 OK");
         }
 
+        // 候选排序可调:智能/词频/学习/上下文 + 展开一致
+        {
+            PinyinEngine es = new PinyinEngine(new FileInputStream(args[0]));
+            if (args.length > 2) {
+                es.loadBigrams(new FileInputStream(args[2]));
+            }
+            es.loadChars(new FileInputStream(args[1]));
+            for (int i = 0; i < 5; i++) es.learn("dazi", "大字");
+            es.setSortMode(PinyinEngine.SORT_SMART);
+            checkFirst(es, "dazi", "大字"); // 学习把大字顶到打字前
+            es.setSortMode(PinyinEngine.SORT_FREQ);
+            checkFirst(es, "dazi", "打字"); // 纯词频不吃学习
+            es.setSortMode(PinyinEngine.SORT_LEARN);
+            checkFirst(es, "dazi", "大字");
+            // 上下文:洗+zao 智能/上下文出澡,纯词频出早
+            es.setContext("洗");
+            es.setSortMode(PinyinEngine.SORT_CONTEXT);
+            checkFirst(es, "zao", "澡");
+            es.setSortMode(PinyinEngine.SORT_FREQ);
+            checkFirst(es, "zao", "早");
+            es.setContext("");
+            es.setSortMode(99);
+            if (es.sortMode() != PinyinEngine.SORT_CONTEXT) {
+                throw new AssertionError("排序模式应钳制到上下文");
+            }
+            // 展开一致:长串展开前段与顶栏逐项相同
+            es.setSortMode(PinyinEngine.SORT_SMART);
+            java.util.List<String> cand = texts(es.candidates("weixin", 5));
+            java.util.List<String> exp = texts(
+                    es.expandedCandidates("weixin").subList(0, 5));
+            if (!cand.equals(exp)) {
+                throw new AssertionError("weixin 展开应与候选一致 "
+                        + cand + " vs " + exp);
+            }
+            // 单音节展开词区同权重:学过乐趣后词区靠前,纯词频不靠前
+            for (int i = 0; i < 5; i++) es.learn("le", "乐趣");
+            es.setSortMode(PinyinEngine.SORT_LEARN);
+            int learnIdx = texts(es.expandedCandidates("le")).indexOf("乐趣");
+            es.setSortMode(PinyinEngine.SORT_FREQ);
+            int freqIdx = texts(es.expandedCandidates("le")).indexOf("乐趣");
+            if (learnIdx < 0 || freqIdx < 0 || learnIdx >= freqIdx) {
+                throw new AssertionError("le 展开词区学习应靠前 learn="
+                        + learnIdx + " freq=" + freqIdx);
+            }
+            System.out.println("候选排序四档/展开一致 OK");
+        }
+
+        // 字典排序:条目本身的顺序,不是候选排序设置。
+        // pinyin.txt key 字母序、行内词频分降序;chars.txt key 字母序;
+        // 精准音/纯词频候选里精确词的相对顺序与字典行内一致
+        {
+            java.util.Map<String, java.util.List<String>> dict =
+                    new java.util.HashMap<>();
+            String prevKey = "";
+            int dictEntries = 0;
+            try (java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(
+                            new FileInputStream(args[0]),
+                            java.nio.charset.StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    int tab = line.indexOf('\t');
+                    String key = line.substring(0, tab);
+                    if (key.compareTo(prevKey) <= 0) {
+                        throw new AssertionError("字典 key 应字母序: "
+                                + prevKey + " -> " + key);
+                    }
+                    prevKey = key;
+                    java.util.List<String> texts =
+                            new java.util.ArrayList<>();
+                    double prevScore = Double.MAX_VALUE;
+                    for (String tok : line.substring(tab + 1).split(" ")) {
+                        int colon = tok.lastIndexOf(':');
+                        double score = Double.parseDouble(
+                                tok.substring(colon + 1));
+                        if (score > prevScore) {
+                            throw new AssertionError("字典行内应词频降序: "
+                                    + key + " " + tok);
+                        }
+                        prevScore = score;
+                        texts.add(tok.substring(0, colon));
+                        dictEntries++;
+                    }
+                    dict.put(key, texts);
+                }
+            }
+            prevKey = "";
+            try (java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(
+                            new FileInputStream(args[1]),
+                            java.nio.charset.StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    String key = line.split("\t", -1)[0];
+                    if (key.compareTo(prevKey) <= 0) {
+                        throw new AssertionError("单字表 key 应字母序: "
+                                + prevKey + " -> " + key);
+                    }
+                    prevKey = key;
+                }
+            }
+            PinyinEngine ed = new PinyinEngine(
+                    new FileInputStream(args[0]));
+            ed.setSortMode(PinyinEngine.SORT_FREQ);
+            for (String py : new String[]{"weixin", "dazi", "meiwei",
+                    "jizhi", "baishi"}) {
+                java.util.List<String> dictOrder = dict.get(py);
+                for (java.util.List<PinyinEngine.Cand> cands
+                        : java.util.Arrays.asList(
+                                ed.candidatesPrecise(py, 20),
+                                ed.candidates(py, 20))) {
+                    int last = -1;
+                    for (PinyinEngine.Cand c : cands) {
+                        int idx = dictOrder.indexOf(c.text);
+                        if (idx < 0) continue; // DP 拼凑词不在该行
+                        if (idx < last) {
+                            throw new AssertionError(py
+                                    + " 候选顺序应与字典序一致: "
+                                    + texts(cands) + " 字典 " + dictOrder);
+                        }
+                        last = idx;
+                    }
+                }
+            }
+            System.out.println("字典排序 OK keys=" + dict.size()
+                    + " entries=" + dictEntries
+                    + " weixin=" + dict.get("weixin"));
+        }
+
         System.out.println("PINYIN_SELFTEST_OK");
     }
 }

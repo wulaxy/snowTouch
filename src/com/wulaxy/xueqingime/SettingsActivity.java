@@ -17,7 +17,9 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.Window;
@@ -47,7 +49,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * 设置页:启用 / 键盘 / 输入 / 语音 / 语音纠错 / 剪贴板与同步 / 数据 / 关于。
+ * 设置页:启用 / 键盘 / 输入 / 词典 / 语音 / 语音纠错 / 剪贴板与同步 / 数据 / 关于。
  * 悬浮感靠分组容器:左栏一个小浮岛、右侧每组一个白色圆角容器
  * 浮在浅底上,行在容器内用发丝线分隔(不再每行一个大药丸气泡、
  * 阴影叠阴影);页眉纯文字。每个开关/档位都真实生效,没有摆设项。
@@ -102,6 +104,18 @@ public class SettingsActivity extends Activity {
     private final List<TextView> settingTabs = new ArrayList<>();
     private int settingPage;
     private LinearLayout currentGroup; // 当前页的行分组容器
+    private LinearLayout dictList; // 词典分类行容器(排序后重建)
+    // 词典条目浏览:搜拼音/汉字看条目排序(懒加载,进词典页才读资产)
+    private int dictPageIdx = -1;
+    private EditText dictSearch;
+    private TextView dictBrowseStatus;
+    private LinearLayout dictBrowseList;
+    private final List<TextView> dictSortChips = new ArrayList<>();
+    private int dictSortMode = DictBrowse.SORT_DICT;
+    private List<DictBrowse.Row> dictRows; // 字典序全表,null=还没读
+    private final List<List<DictBrowse.Row>> dictOrdered = new ArrayList<>();
+    private boolean dictBrowseLoading;
+    private final Runnable dictSearchRun = this::refreshDictBrowse;
 
     private String versionName() {
         try {
@@ -280,6 +294,18 @@ public class SettingsActivity extends Activity {
         switchRow(input, "模糊拼音", "zh/z、in/ing 等音近也能出候选",
                 () -> Prefs.fuzzyOn(this), v -> Prefs.setFuzzyOn(this, v));
         divider(input);
+        cycleRowDyn(input, "候选排序",
+                () -> ImeSettings.CAND_SORT_SUBS[
+                        ImeSettings.clampIndex(Prefs.candSortIdx(this),
+                                ImeSettings.CAND_SORT_SUBS.length)],
+                () -> ImeSettings.CAND_SORT_LABELS[Prefs.candSortIdx(this)],
+                () -> {
+                    Prefs.setCandSortIdx(this, ImeSettings.nextIndex(
+                            Prefs.candSortIdx(this),
+                            ImeSettings.CAND_SORT_LABELS.length));
+                    return ImeSettings.CAND_SORT_LABELS[Prefs.candSortIdx(this)];
+                });
+        divider(input);
         cycleRow(input, "上滑/下滑灵敏度", null,
                 () -> ImeSettings.SWIPE_LABELS[Prefs.swipeIdx(this)],
                 () -> {
@@ -306,6 +332,16 @@ public class SettingsActivity extends Activity {
             phrasesField.setText(Prefs.phrasesRaw(this));
             toast("已保存");
         }));
+
+        // ---------- 词典分类:开关 + 优先级排序 ----------
+        LinearLayout dictSec = section(root, "词典");
+        dictList = new LinearLayout(this);
+        dictList.setOrientation(LinearLayout.VERTICAL);
+        currentGroup.addView(dictList);
+        buildDictRows();
+        note(dictSec, "越靠前越优先;关掉只影响这类专有词。");
+        dictPageIdx = settingPages.size() - 1;
+        buildDictBrowse(dictSec);
 
         // ---------- 语音 ----------
         LinearLayout voiceSec = section(root, "语音");
@@ -957,6 +993,263 @@ public class SettingsActivity extends Activity {
      * 一个分类一页:左栏加分类钮,右侧加可滚动页面,点击切换。
      * root 参数保留旧调用形态,不再往长页里堆。
      */
+    /** 词典分类行:序号 + 名称/例子 + 上下移 + 开关,排序后整表重建。 */
+    private void buildDictRows() {
+        if (dictList == null) return;
+        dictList.removeAllViews();
+        LinearLayout savedGroup = currentGroup;
+        currentGroup = dictList;
+        java.util.List<DictCats.Entry> entries =
+                DictCats.parse(Prefs.dictConfig(this));
+        for (int i = 0; i < entries.size(); i++) {
+            DictCats.Entry e = entries.get(i);
+            if (i > 0) divider(dictList);
+            LinearLayout row = rowBase(dictList,
+                    (i + 1) + "  " + DictCats.label(e.id),
+                    DictCats.example(e.id));
+            final String id = e.id;
+            TextView up = text("↑", 14, i == 0 ? 0xFFC9D8EC : SUB);
+            up.setGravity(Gravity.CENTER);
+            up.setPadding(dp(8), dp(10), dp(4), dp(10));
+            up.setOnClickListener(v -> {
+                Prefs.setDictConfig(this,
+                        DictCats.move(Prefs.dictConfig(this), id, -1));
+                buildDictRows();
+            });
+            row.addView(up);
+            TextView down = text("↓", 14,
+                    i == entries.size() - 1 ? 0xFFC9D8EC : SUB);
+            down.setGravity(Gravity.CENTER);
+            down.setPadding(dp(4), dp(10), dp(8), dp(10));
+            down.setOnClickListener(v -> {
+                Prefs.setDictConfig(this,
+                        DictCats.move(Prefs.dictConfig(this), id, 1));
+                buildDictRows();
+            });
+            row.addView(down);
+            Switch sw = new Switch(this);
+            sw.setShowText(false);
+            ColorStateList track = new ColorStateList(
+                    new int[][]{{android.R.attr.state_checked}, {}},
+                    new int[]{BLUE, 0xFFC9D8EC});
+            sw.setTrackTintList(track);
+            sw.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
+            sw.setChecked(e.enabled);
+            sw.setOnCheckedChangeListener((b, checked) ->
+                    Prefs.setDictConfig(this, DictCats.setEnabled(
+                            Prefs.dictConfig(this), id, checked)));
+            row.addView(sw);
+        }
+        currentGroup = savedGroup;
+    }
+
+    /**
+     * 词典条目浏览区:字典排序预览做成真功能。搜拼音(weixin)
+     * 或汉字(微信),看条目在字典里的真实顺序与词频分;三种
+     * 看法——字典序(key 字母序、同音按分降序,文件原序)、
+     * 分数高→低、分数低→高。数据懒加载:第一次进词典页才
+     * 在后台读 assets/pinyin.txt,不拖设置页打开。
+     */
+    private void buildDictBrowse(LinearLayout body) {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(dp(14), dp(11), dp(14), dp(12));
+        applyBubble(wrap, Color.WHITE, 20, 2);
+        TextView title = text("条目浏览", 14.5f, INK);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        title.setPadding(0, 0, 0, 0);
+        title.setPadding(0, 0, 0, dp(8));
+        wrap.addView(title);
+
+        dictSearch = new EditText(this);
+        dictSearch.setHint("搜拼音或汉字,如 weixin / 微信");
+        dictSearch.setHintTextColor(0xFFA9BCD4);
+        dictSearch.setTextColor(INK);
+        dictSearch.setTextSize(13.5f);
+        dictSearch.setSingleLine(true);
+        dictSearch.setBackground(roundedBg(0xFFF2F7FD, 0, 12));
+        dictSearch.setPadding(dp(12), dp(10), dp(12), dp(10));
+        dictSearch.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(
+                    CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(
+                    CharSequence s, int a, int b, int c) {
+                main.removeCallbacks(dictSearchRun);
+                main.postDelayed(dictSearchRun, 150);
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+        wrap.addView(dictSearch, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout chips = new LinearLayout(this);
+        chips.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams chipsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        chipsLp.setMargins(0, dp(8), 0, dp(2));
+        for (int i = 0; i < DictBrowse.SORT_LABELS.length; i++) {
+            final int mode = i;
+            TextView chip = text(DictBrowse.SORT_LABELS[i], 13, SUB);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(6), dp(7), dp(6), dp(7));
+            chip.setOnClickListener(v -> {
+                dictSortMode = mode;
+                paintDictSortChips();
+                refreshDictBrowse();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.setMargins(dp(8), 0, 0, 0);
+            chips.addView(chip, lp);
+            dictSortChips.add(chip);
+        }
+        wrap.addView(chips, chipsLp);
+        paintDictSortChips();
+
+        dictBrowseStatus = text("进这一页才读词典…", 12, SUB);
+        dictBrowseStatus.setPadding(dp(2), dp(6), dp(2), dp(4));
+        wrap.addView(dictBrowseStatus);
+        dictBrowseList = new LinearLayout(this);
+        dictBrowseList.setOrientation(LinearLayout.VERTICAL);
+        wrap.addView(dictBrowseList);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, 0, 0, dp(12));
+        body.addView(wrap, lp);
+    }
+
+    /** 排序看法选中态:S2 蓝字+下划线,无底色(与全局选中态一致)。 */
+    private void paintDictSortChips() {
+        for (int i = 0; i < dictSortChips.size(); i++) {
+            TextView chip = dictSortChips.get(i);
+            boolean sel = i == dictSortMode;
+            chip.setTextColor(sel ? BLUE_DEEP : SUB);
+            chip.setTypeface(sel
+                    ? Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    : Typeface.DEFAULT);
+            int flags = chip.getPaintFlags();
+            chip.setPaintFlags(sel
+                    ? flags | Paint.UNDERLINE_TEXT_FLAG
+                    : flags & ~Paint.UNDERLINE_TEXT_FLAG);
+            // S2 无底色:只有按下瞬间浅蓝反馈,不做药丸底
+            StateListDrawable chipBg = new StateListDrawable();
+            chipBg.addState(new int[]{android.R.attr.state_pressed},
+                    roundedBg(TINT, 0, 12));
+            chipBg.addState(new int[]{}, roundedBg(0x00000000, 0, 12));
+            chip.setBackground(chipBg);
+        }
+    }
+
+    /** 第一次进词典页才后台读条目,读完按当前搜索词刷新。 */
+    private void ensureDictBrowseLoaded() {
+        if (dictRows != null || dictBrowseLoading) return;
+        dictBrowseLoading = true;
+        if (dictBrowseStatus != null) dictBrowseStatus.setText("读词典中…");
+        new Thread(() -> {
+            try {
+                List<DictBrowse.Row> rows;
+                try (InputStream in = getAssets().open("pinyin.txt")) {
+                    rows = DictBrowse.parse(in);
+                }
+                try (InputStream in = getAssets().open("dict-cats.txt")) {
+                    DictBrowse.applyCats(rows, in);
+                } catch (Exception ignored) {
+                    // 没有分类资产也照常浏览,只是不标分类
+                }
+                main.post(() -> {
+                    dictRows = rows;
+                    dictBrowseLoading = false;
+                    refreshDictBrowse();
+                });
+            } catch (Exception e) {
+                main.post(() -> {
+                    dictBrowseLoading = false;
+                    if (dictBrowseStatus != null) {
+                        dictBrowseStatus.setText("词典读不出来:" + e.getMessage());
+                    }
+                });
+            }
+        }, "dict-browse-load").start();
+    }
+
+    /** 当前排序看法下的全表(算一次缓存,字典序就是原表)。 */
+    private List<DictBrowse.Row> dictOrderedRows() {
+        while (dictOrdered.size() <= dictSortMode) dictOrdered.add(null);
+        List<DictBrowse.Row> ordered = dictOrdered.get(dictSortMode);
+        if (ordered == null) {
+            ordered = DictBrowse.sorted(dictRows, dictSortMode);
+            dictOrdered.set(dictSortMode, ordered);
+        }
+        return ordered;
+    }
+
+    /** 按搜索词+排序看法刷新条目列表(最多露 60 条,总数照报)。 */
+    private void refreshDictBrowse() {
+        if (dictBrowseList == null) return;
+        if (dictRows == null) {
+            ensureDictBrowseLoaded();
+            return;
+        }
+        String q = dictSearch == null ? "" : dictSearch.getText().toString();
+        DictBrowse.Result r = DictBrowse.search(dictOrderedRows(), q, 60);
+        // 状态行只报当下有用的:搜索时报命中,没搜时报全表规模
+        if (DictBrowse.normalizeQuery(q).isEmpty()) {
+            dictBrowseStatus.setText(String.format(Locale.CHINA,
+                    "共 %,d 个拼音 · %,d 条",
+                    DictBrowse.keyCount(dictRows), dictRows.size()));
+        } else {
+            dictBrowseStatus.setText(String.format(Locale.CHINA,
+                    "命中 %,d 条%s", r.total,
+                    r.total > r.rows.size()
+                            ? " · 显示前 " + r.rows.size() + " 条" : ""));
+        }
+        dictBrowseList.removeAllViews();
+        if (r.rows.isEmpty()) {
+            TextView empty = text("没找到。换个拼音或汉字试试。", 13, SUB);
+            empty.setPadding(dp(2), dp(8), dp(2), dp(8));
+            dictBrowseList.addView(empty);
+            return;
+        }
+        for (int i = 0; i < r.rows.size(); i++) {
+            DictBrowse.Row row = r.rows.get(i);
+            if (i > 0) {
+                View line = new View(this);
+                line.setBackgroundColor(0xFFE3ECF6);
+                dictBrowseList.addView(line, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        Math.max(1, dp(0.75f))));
+            }
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.HORIZONTAL);
+            item.setGravity(Gravity.CENTER_VERTICAL);
+            item.setPadding(dp(2), dp(7), dp(2), dp(7));
+            TextView key = text(row.key, 13, BLUE_DEEP);
+            key.setSingleLine(true);
+            key.setEllipsize(TextUtils.TruncateAt.END);
+            key.setPadding(0, 0, dp(8), 0);
+            item.addView(key, new LinearLayout.LayoutParams(
+                    dp(96), ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            TextView word = text(row.word, 15, INK);
+            word.setPadding(0, 0, 0, 0);
+            texts.addView(word);
+            String cats = row.catLabels();
+            TextView meta = text(String.format(Locale.CHINA,
+                    "%.2f 分 · 同音第 %d%s", row.score, row.rankInKey,
+                    cats.isEmpty() ? "" : " · " + cats), 11.5f, SUB);
+            meta.setPadding(0, dp(1), 0, 0);
+            texts.addView(meta);
+            item.addView(texts, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            dictBrowseList.addView(item);
+        }
+    }
+
     private LinearLayout section(LinearLayout root, String name) {
         String shortName = name.replace("语音纠错", "纠错")
                 .replace("剪贴板与同步", "同步");
@@ -1008,6 +1301,7 @@ public class SettingsActivity extends Activity {
 
     private void selectSettingPage(int idx) {
         settingPage = idx;
+        if (idx == dictPageIdx) ensureDictBrowseLoaded();
         for (int i = 0; i < settingPages.size(); i++) {
             settingPages.get(i).setVisibility(
                     i == idx ? View.VISIBLE : View.GONE);
@@ -1085,14 +1379,30 @@ public class SettingsActivity extends Activity {
 
     private void cycleRow(LinearLayout body, String title, String sub,
                           Supplier<String> get, Supplier<String> cycle) {
-        LinearLayout row = rowBase(body, title, sub);
+        cycleRowDyn(body, title, sub == null ? null : () -> sub, get, cycle);
+    }
+
+    /** 副标题随档位变的循环行(如候选排序四档各一句说明)。 */
+    private void cycleRowDyn(LinearLayout body, String title,
+                          Supplier<String> sub, Supplier<String> get,
+                          Supplier<String> cycle) {
+        LinearLayout row = rowBase(body, title, sub == null ? null : sub.get());
         TextView value = text(get.get(), 13.5f, BLUE_DEEP);
         value.setPadding(dp(6), 0, dp(2), 0);
         row.addView(value);
         TextView arrow = text(" ›", 15, 0xFFA9BCD4);
         arrow.setPadding(0, 0, 0, 0);
         row.addView(arrow);
-        row.setOnClickListener(v -> value.setText(cycle.get()));
+        row.setOnClickListener(v -> {
+            value.setText(cycle.get());
+            if (sub != null && row.getChildAt(0) instanceof LinearLayout) {
+                LinearLayout texts = (LinearLayout) row.getChildAt(0);
+                if (texts.getChildCount() > 1
+                        && texts.getChildAt(1) instanceof TextView) {
+                    ((TextView) texts.getChildAt(1)).setText(sub.get());
+                }
+            }
+        });
     }
 
     /** 返回右侧状态文字控件。 */

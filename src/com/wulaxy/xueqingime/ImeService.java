@@ -143,8 +143,10 @@ public class ImeService extends InputMethodService {
     private String lastCommitted = ""; // 上一个上屏词,给候选做上下文搭配
     private long lastSpaceAtMs;
 
-    private PinyinEngine engine;
-    private S2T s2t;
+    // 后台线程发布、主线程读,volatile 保证看得见
+    private volatile PinyinEngine engine;
+    private volatile S2T s2t;
+    private volatile boolean s2tLoading;
     private boolean traditional;
     private SyncManager sync;
     private VoiceEngine voice;
@@ -410,6 +412,17 @@ public class ImeService extends InputMethodService {
         new Thread(() -> {
             try {
                 PinyinEngine e = new PinyinEngine(getAssets().open("pinyin.txt"));
+                e.setDictConfig(Prefs.dictConfig(this));
+                e.setPhrases(Prefs.phrases(this));
+                e.setLearned(Prefs.learnOn(this) ? Prefs.userWords(this)
+                        : java.util.Collections.emptyMap());
+                e.setFuzzy(Prefs.fuzzyOn(this));
+                e.setSortMode(Prefs.candSortIdx(this));
+                // 词典本体就绪先发布能打字,三张可选表随后补:
+                // 以前串行等全部解析完,切输入法立刻打字候选为空。
+                // 表在引擎里整表换引用发布,打字中补上也安全
+                engine = e;
+                main.post(this::updateCandidates);
                 try {
                     e.loadBigrams(getAssets().open("bigram.txt"));
                 } catch (Throwable ignored) {
@@ -420,21 +433,33 @@ public class ImeService extends InputMethodService {
                 } catch (Throwable ignored) {
                     // 三元表缺失不挡打字,只是不做整句重排
                 }
-                e.setPhrases(Prefs.phrases(this));
-                e.setLearned(Prefs.learnOn(this) ? Prefs.userWords(this)
-                        : java.util.Collections.emptyMap());
-                e.setFuzzy(Prefs.fuzzyOn(this));
-                engine = e;
+                try {
+                    e.loadDictCats(getAssets().open("dict-cats.txt"));
+                } catch (Throwable ignored) {
+                    // 分类标签缺失不挡打字,分类功能整体不生效
+                }
                 main.post(this::updateCandidates);
             } catch (Throwable t) {
                 CrashLog.write(this, "pinyin-load", t);
             }
         }, "pinyin-load").start();
+        // 简繁词典真懒加载:繁体默认关,以前每次启动都白解析
+        // 1MB opencc 并常驻;开着繁体才在启动时加载
+        if (traditional) ensureS2t();
+    }
+
+    /** 需要简繁转换时才后台加载 opencc,只加载一次。 */
+    private void ensureS2t() {
+        if (s2t != null || s2tLoading) return;
+        s2tLoading = true;
         new Thread(() -> {
             try {
                 s2t = new S2T(getAssets().open("opencc.txt"));
+                main.post(this::updateCandidates);
             } catch (Throwable t) {
                 CrashLog.write(this, "opencc-load", t);
+            } finally {
+                s2tLoading = false;
             }
         }, "opencc-load").start();
     }
@@ -454,6 +479,7 @@ public class ImeService extends InputMethodService {
 
     private void refreshSettings() {
         traditional = Prefs.traditional(this);
+        if (traditional) ensureS2t();
         setVibrateOn = Prefs.vibrateOn(this);
         setVibrateMs = ImeSettings.vibrateMs(Prefs.vibrateIdx(this));
         setKeySound = Prefs.keySoundOn(this);
@@ -469,6 +495,8 @@ public class ImeService extends InputMethodService {
             engine.setLearned(setLearnOn ? Prefs.userWords(this)
                     : java.util.Collections.emptyMap());
             engine.setFuzzy(Prefs.fuzzyOn(this));
+            engine.setSortMode(Prefs.candSortIdx(this));
+            engine.setDictConfig(Prefs.dictConfig(this));
             engine.setPhrases(Prefs.phrases(this));
         }
         refreshTradBtn();
@@ -2942,6 +2970,7 @@ public class ImeService extends InputMethodService {
 
     private void toggleTraditional() {
         traditional = !traditional;
+        if (traditional) ensureS2t();
         Prefs.setTraditional(this, traditional);
         refreshTradBtn();
         setStatus(traditional ? "繁體" : "简体");
@@ -3236,6 +3265,7 @@ public class ImeService extends InputMethodService {
             return;
         }
         if (s2t == null) {
+            ensureS2t();
             setStatus("简繁词典还在加载");
             return;
         }

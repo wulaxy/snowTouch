@@ -85,6 +85,26 @@ public class PinyinCorpusTest {
         {"sanxia","三峡"},{"yikatong","一卡通"},{"wodi","卧底"},
         {"deti","得体"},{"lvxing","旅行"},{"luxing","旅行"},
         {"nvren","女人"},{"nuren","女人"},{"lvyou","旅游"},
+        // 0.0.45 真机:weixin 首选威信、展开第二排才见微信——
+        // essay/jieba/字幕三表都没收微信整词,只有微信支付等
+        // THUOCL 复合词 3.0 保底;现代应用/网络词统一补 3.8 一档
+        {"weixin","微信"},{"zaiweixinli","在微信里"},
+        {"geiwofaweixin","给我发微信"},{"weixinzhifu","微信支付"},
+        {"douyin","抖音"},{"weibo","微博"},{"jingdong","京东"},
+        {"pengyouquan","朋友圈"},{"dianzan","点赞"},
+        // 字典扩充:THUOCL 全分类(地名/人名/成语/食物/动物等)
+        // + 现代应用/品牌/网络词系统补齐;精确词 3.8 一档不许
+        // 被 DP 拼凑压过(短视频/网约车/张一鸣)
+        {"beijing","北京"},{"shenzhen","深圳"},{"maozedong","毛泽东"},
+        {"zhoujielun","周杰伦"},{"yangmi","杨幂"},{"zhangyiming","张一鸣"},
+        {"haidilao","海底捞"},{"mixuebingcheng","蜜雪冰城"},
+        {"damoxing","大模型"},{"yuanyuzhou","元宇宙"},
+        {"zidongjiashi","自动驾驶"},{"xinnengyuan","新能源"},
+        {"duanshipin","短视频"},{"wangyueche","网约车"},
+        {"gongxiangchongdianbao","共享充电宝"},{"wanghong","网红"},
+        {"shualian","刷脸"},{"huabei","花呗"},{"pofang","破防"},
+        {"xiaojiejie","小姐姐"},{"kuaidiyuan","快递员"},
+        {"chongwugou","宠物狗"},{"cainiaoyizhan","菜鸟驿站"},
         // 0.0.28 真机:yasuole 首选曾是呀所了(学习加成被单字拼凑吃满)
         {"yasuole","压缩了"},{"ranhouxiafangjiubuhuibeiyasuole","然后下方就不会被压缩了"},
         {"beiyasuole","被压缩了"},{"yasuowancheng","压缩完成"},
@@ -95,6 +115,20 @@ public class PinyinCorpusTest {
         {"erweima","二维码"},{"yanzhengma","验证码"},
         // 0.0.35 真机:yehaikeyi 完整音节 hai 不许拆 h+ai
         {"yehaikeyi","也还可以"},{"haikeyi","还可以"},
+        // 词典分类:游戏/网络热词/科技整词(以前游戏名打不出来)
+        {"yuanshen","原神"},{"wangzherongyao","王者荣耀"},
+        {"guaiwulieren","怪物猎人"},{"guaiwulierenshuguang","怪物猎人曙光"},
+        {"heishenhuawukong","黑神话悟空"},{"xingqiongtiedao","星穹铁道"},
+        {"juequling","绝区零"},{"mingchao","鸣潮"},
+        {"yongjiewujian","永劫无间"},{"shangfen","上分"},
+        {"paiming","排名"},{"dianjing","电竞"},{"chouka","抽卡"},
+        {"baodi","保底"},{"xianyanbao","显眼包"},
+        {"banwei","班味"},{"huoren","活人"},{"tanping","躺平"},
+        {"bailan","摆烂"},{"neijuan","内卷"},{"moyu","摸鱼"},
+        {"zhinengti","智能体"},{"tishici","提示词"},
+        {"xiangliangshujuku","向量数据库"},{"duomotai","多模态"},
+        {"wenshengtu","文生图"},{"shuziren","数字人"},
+        {"xuni","虚拟"},{"xunizhubo","虚拟主播"},
     };
     static final String[][] ABBREV = {
         {"bb","宝贝"},{"nh","你好"},{"xx","谢谢"},{"ws","我是"},{"wz","我在"},
@@ -116,30 +150,31 @@ public class PinyinCorpusTest {
         {"jtwscsm","今天晚上吃什么"},{"wmqcf","我们去吃饭"},{"wmsb","我们上班"},
         {"wxn","我想你"},{"nxw","你想我"},{"zgsrf","这个输入法"},
         {"wjdky","我觉得可以"},{"nhsj","你好世界"},{"wssrf","我是输入法"},
-        {"dnksj","电脑看手机"},{"wqxzb","我去洗澡"},{"dwyx","等我一下"},
+        {"dnksj","电脑看手机"},{"wqxzb","我去洗澡吧"},{"dwyx","等我一下"},
         {"kwyx","看我一下"},{"swyx","说我一下"},
         // 0.0.35 真机混打:yehaiky 首选曾是也很爱可以(hai 拆 h+ai,
         // 学习污染下正确路径还被原始总分剪枝挤掉)
         {"yehaiky","也还可以"},{"haiky","还可以"},{"yehaik","也还看"},
     };
-    // 扩充首字母整句(2026-12-16 日常聊天串,含歧义串,看相对涨跌)
+    // 扩充首字母整句(2026-12-16 日常聊天串,含歧义串,看相对涨跌;
+    // 2026-12-16 晚审计修掉 10 条首字母与期望对不上的错题)
     static final String[][] ABBREV_SENT2 = {
-        {"wqdng","我去等你"},{"nxqwl","你先去玩了"},{"wyl","我累了"},{"nzsm","你做什么"},
-        {"wmmtsj","我们明天睡觉"},{"nkbky","你可不可以"},{"wjdbsmwt","我觉得不是什么问题"},{"nsms","你说什么"},
-        {"nkygwwyq","你可以跟我一起"},{"wmyqw","我们一起玩"},{"jtwsqcf","今天晚上去吃饭"},{"wzdnl","我知道你了"},
-        {"zdbx","真的不行"},{"wkyl","我可以了"},{"nzbsz","你是不是在"},{"wyxqm","我也想去买"},
-        {"wdnl","我等你了"},{"zhyhm","这样好吗"},{"kym","可以吗"},{"hm","好吗"},
+        {"wqdn","我去等你"},{"nxqwl","你先去玩了"},{"nzsm","你做什么"},
+        {"wmmtsj","我们明天睡觉"},{"nkbky","你可不可以"},{"wjdbssmwt","我觉得不是什么问题"},{"nssm","你说什么"},
+        {"nkygwyq","你可以跟我一起"},{"wmyqw","我们一起玩"},{"jtwsqcf","今天晚上去吃饭"},{"wzdnl","我知道你了"},
+        {"zdbx","真的不行"},{"wkyl","我可以了"},{"nsbsz","你是不是在"},{"wyxqm","我也想去买"},
+        {"wdnl","我等你了"},{"zyhm","这样好吗"},{"kym","可以吗"},{"hm","好吗"},
         {"bsm","不是吗"},{"nxhw","你喜欢我"},{"wxhn","我喜欢你"},{"lpwxn","老婆我想你"},
         {"wxxn","我谢谢你"},{"wzxq","我最想去"},{"zgsrfhy","这个输入法好用"},{"srfhy","输入法好用"},
-        {"xzgy","现在更新"},{"gxlm","更新了吗"},{"xzh","下载好"},{"azlm","安装了吗"},
+        {"xzgx","现在更新"},{"gxlm","更新了吗"},{"xzh","下载好"},{"azlm","安装了吗"},
         {"wkk","我看看"},{"nkk","你看看"},{"wss","我说说"},{"ddw","等等我"},
         {"kwyx","看我一下"},{"dwyx","等我一下"},{"swyx","说我一下"},{"wll","我来了"},
-        {"nll","你来了"},{"wcfl","我吃饭了"},{"wsjl","我睡觉了"},{"wqszl","我去洗澡了"},
+        {"nll","你来了"},{"wcfl","我吃饭了"},{"wsjl","我睡觉了"},{"wqxzl","我去洗澡了"},
         {"whjl","我回家了"},{"wdjl","我到家了"},{"nsjl","你睡觉了"},{"ncfl","你吃饭了"},
         {"jtws","今天晚上"},{"mtzs","明天早上"},{"ztws","昨天晚上"},{"zgs","这个是"},
         {"ngs","那个是"},{"zds","真的是"},{"sys","所以是"},{"hss","还是是"},
         {"yjs","已经是"},{"wsmm","我什么吗"},{"zmm","怎么吗"},{"wsmb","为什么不"},
-        {"bdm","不对吗"},{"dm","对吗"},{"xym","行吗"},{"zym","这样吗"},
+        {"bdm","不对吗"},{"dm","对吗"},{"xm","行吗"},{"zym","这样吗"},
         {"bbwxn","宝贝我想你"},{"srfbhy","输入法不好用"},{"sjmd","手机没电"},{"xzhl","下载好了"},
         {"gxwc","更新完成"},{"jtwscsm","今天晚上吃什么"},{"wmqcf","我们去吃饭"},{"wxn","我想你"},
         {"zgsrf","这个输入法"},{"wjdky","我觉得可以"},{"nhsj","你好世界"},{"dnksj","电脑看手机"},
@@ -252,6 +287,13 @@ public class PinyinCorpusTest {
             System.out.println("trigram ab=" + e.trigramSize());
         }
         if (args.length > 3) e.lmWeight = Double.parseDouble(args[3]);
+        // 词典分类标签(默认全开+优先级加权)与真机一致
+        try {
+            e.loadDictCats(new FileInputStream(
+                    args[0].replace("pinyin.txt", "dict-cats.txt")));
+            System.out.println("dictCats=" + e.dictCatSize());
+        } catch (Exception ignored) {
+        }
         run(e, "全拼连打", FULL, true);
         run(e, "简拼", ABBREV, true);
         run(e, "首字母整句", ABBREV_SENT, true);

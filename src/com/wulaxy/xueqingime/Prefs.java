@@ -238,6 +238,22 @@ public final class Prefs {
     public static boolean learnOn(Context c) { return bool(c, "learn_on", true); }
     public static void setLearnOn(Context c, boolean v) { putBool(c, "learn_on", v); }
 
+    /** 候选排序模式(智能/词频/学习/上下文),默认智能。 */
+    public static int candSortIdx(Context c) {
+        return idx(c, "cand_sort_idx", 0, ImeSettings.CAND_SORT_LABELS.length);
+    }
+    public static void setCandSortIdx(Context c, int v) {
+        putIdx(c, "cand_sort_idx", v);
+    }
+
+    /** 词典分类开关与优先级(编码见 DictCats),默认全开。 */
+    public static String dictConfig(Context c) {
+        return DictCats.normalize(sp(c).getString("dict_config", ""));
+    }
+    public static void setDictConfig(Context c, String v) {
+        sp(c).edit().putString("dict_config", DictCats.normalize(v)).apply();
+    }
+
     /** 模糊拼音默认开:音近/错字候选垫后,精确候选好时不抢首选。 */
     public static boolean fuzzyOn(Context c) { return bool(c, "fuzzy_on", true); }
     public static void setFuzzyOn(Context c, boolean v) { putBool(c, "fuzzy_on", v); }
@@ -328,6 +344,7 @@ public final class Prefs {
     private static final String[] BACKUP_INT_KEYS = {
             "vibrate_idx", "height_idx", "cand_size_idx", "cand_count_idx",
             "swipe_idx", "long_press_idx", "clip_max_idx", "clip_keep_idx",
+            "cand_sort_idx",
             "emoji_sort", "symbol_sort"};
 
     public static String exportBackup(Context c) {
@@ -350,6 +367,7 @@ public final class Prefs {
         settings.put("polish_model", polishModel(c));
         settings.put("polish_prompt", polishPrompt(c));
         settings.put("phrases", phrasesRaw(c));
+        settings.put("dict_config", dictConfig(c));
         // dav_pass 与 polish_key 故意不导出:备份可能被转发,密钥只留本机
         root.put("settings", settings);
         root.put("userWordsRaw", sp.getString("user_words", ""));
@@ -410,7 +428,8 @@ public final class Prefs {
                 }
             }
             for (String k : new String[]{"dav_base", "dav_user",
-                    "polish_base", "polish_model", "polish_prompt", "phrases"}) {
+                    "polish_base", "polish_model", "polish_prompt", "phrases",
+                    "dict_config"}) {
                 if (settings.get(k) instanceof String) {
                     ed.putString(k, (String) settings.get(k));
                 }

@@ -33,6 +33,9 @@ public class SettingsSelfTest {
         eq("标准长按300", ImeSettings.longPressMs(1), 300);
         eq("默认剪贴板上限50", ImeSettings.clipMax(1), 50);
         eq("默认保留不限", ImeSettings.clipKeepDays(0), 0);
+        check("候选排序副标题与档位一一对应",
+                ImeSettings.CAND_SORT_SUBS.length
+                        == ImeSettings.CAND_SORT_LABELS.length);
 
         // 英文自动大写
         check("空输入大写", ImeSettings.shouldCapitalize(null));

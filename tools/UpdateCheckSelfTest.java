@@ -53,8 +53,22 @@ public class UpdateCheckSelfTest {
         }
 
 
+        // 跳转 Location 解析(网页查版主路,不走 API 限流)
+        ok("0.0.45".equals(UpdateCheck.parseTagLocation(
+                "https://github.com/wulaxy/snowTouch/releases/tag/v0.0.45")),
+                "tag location");
+        ok("0.0.45".equals(UpdateCheck.parseTagLocation(
+                "/wulaxy/snowTouch/releases/tag/v0.0.45?x=1")),
+                "tag location relative+query");
+        ok(UpdateCheck.parseTagLocation(null) == null, "tag null");
+        ok(UpdateCheck.parseTagLocation("https://github.com/login") == null,
+                "tag non-release");
+        ok(UpdateCheck.parseTagLocation(
+                "https://github.com/a/b/releases/tag/nightly") == null,
+                "tag non-numeric rejected");
+
         // ---- 本地 mock:fetchLatest 的 HTTP 行为 ----
-        String[] seenHeaders = new String[2];
+        String[] seenHeaders = new String[3];
         com.sun.net.httpserver.HttpServer server =
                 com.sun.net.httpserver.HttpServer.create(
                         new java.net.InetSocketAddress("127.0.0.1", 0), 0);
@@ -66,6 +80,8 @@ public class UpdateCheckSelfTest {
         server.createContext("/", ex -> {
             seenHeaders[0] = ex.getRequestHeaders().getFirst("Accept");
             seenHeaders[1] = ex.getRequestHeaders().getFirst("User-Agent");
+            seenHeaders[2] = ex.getRequestHeaders()
+                    .getFirst("X-GitHub-Api-Version");
             String path = ex.getRequestURI().getPath();
             try {
                 switch (path) {
@@ -86,6 +102,30 @@ public class UpdateCheckSelfTest {
                         ex.getResponseBody().write(body);
                         break;
                     }
+                    case "/releases/latest":
+                        ex.getResponseHeaders().set("Location",
+                                "/wulaxy/snowTouch/releases/tag/v0.0.46");
+                        ex.sendResponseHeaders(302, -1);
+                        break;
+                    case "/releases/download/v0.0.46/snowTouch-0.0.46.apk":
+                        // HEAD 确认附件在:GitHub 真站回 302 到存储
+                        ex.getResponseHeaders().set("Location",
+                                "https://objects.example/x.apk");
+                        ex.sendResponseHeaders(302, -1);
+                        break;
+                    case "/noasset/releases/latest":
+                        ex.getResponseHeaders().set("Location",
+                                "/wulaxy/snowTouch/releases/tag/v0.0.47");
+                        ex.sendResponseHeaders(302, -1);
+                        break;
+                    case "/ratelimited":
+                        ex.getResponseHeaders().set(
+                                "X-RateLimit-Remaining", "0");
+                        ex.sendResponseHeaders(403, -1);
+                        break;
+                    case "/forbidden":
+                        ex.sendResponseHeaders(403, -1);
+                        break;
                     case "/bad": {
                         byte[] body = "not json".getBytes(
                                 java.nio.charset.StandardCharsets.UTF_8);
@@ -110,8 +150,30 @@ public class UpdateCheckSelfTest {
                     "mock fetch apk name");
             ok("application/vnd.github+json".equals(seenHeaders[0]),
                     "Accept 头不变: " + seenHeaders[0]);
-            ok("snowTouch".equals(seenHeaders[1]),
-                    "User-Agent 不变: " + seenHeaders[1]);
+            ok(seenHeaders[1] != null
+                    && seenHeaders[1].startsWith("snowTouch"),
+                    "User-Agent 带 snowTouch: " + seenHeaders[1]);
+            ok("2022-11-28".equals(seenHeaders[2]),
+                    "API 版本头: " + seenHeaders[2]);
+            // 网页跳转主路:不碰 API 也能查到版+附件地址
+            UpdateCheck.Release web = UpdateCheck.fetchLatestFrom(
+                    base + "/releases/latest", base + "/ratelimited");
+            ok("0.0.46".equals(web.version), "web fetch version");
+            ok("snowTouch-0.0.46.apk".equals(web.apkName), "web apk name");
+            ok(web.apkUrl.equals(base
+                    + "/releases/download/v0.0.46/snowTouch-0.0.46.apk"),
+                    "web apk url " + web.apkUrl);
+            // 网页路断了兜底 API;附件 HEAD 404 也兜底 API
+            ok("0.0.41".equals(UpdateCheck.fetchLatestFrom(
+                    base + "/broken/releases/latest",
+                    base + "/latest").version), "web fail -> api");
+            ok("0.0.41".equals(UpdateCheck.fetchLatestFrom(
+                    base + "/noasset/releases/latest",
+                    base + "/latest").version), "asset 404 -> api");
+            ok(throwsWith(base + "/ratelimited", "限流"),
+                    "403 限流说人话");
+            ok(throwsWith(base + "/forbidden", "拒绝"),
+                    "403 非限流说人话");
             ok(throwsWith(base + "/none", "还没有 Release"), "404 说明");
             ok(throwsWith(base + "/err", "HTTP 500"), "500 报错");
             ok(throwsWith(base + "/big", "太大"), "超 2MB 报错");

@@ -23,6 +23,17 @@ public final class ImeSettings {
     // 候选个数
     public static final int[] CAND_COUNTS = {10, 20, 30, 50};
 
+    // 候选排序:智能(词频+学习+上下文)/词频优先/学习优先/上下文优先,
+    // 值与 PinyinEngine.SORT_* 一致
+    public static final String[] CAND_SORT_LABELS =
+            {"智能", "词频优先", "学习优先", "上下文优先"};
+    // 与上面四档一一对应的副标题,设置页随档位显示,不写死讲智能
+    public static final String[] CAND_SORT_SUBS = {
+            "词频+学习+上下文一起排",
+            "只按词频,不带学习和上下文",
+            "选过的词更靠前",
+            "更看重前后搭配"};
+
     // 上滑/下滑手势阈值(dp):灵敏/标准/迟钝,标准=原来的 20
     public static final String[] SWIPE_LABELS = {"灵敏", "标准", "迟钝"};
     public static final int[] SWIPE_DP = {14, 20, 28};

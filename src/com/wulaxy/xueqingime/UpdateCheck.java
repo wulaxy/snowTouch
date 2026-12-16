@@ -13,14 +13,24 @@ import java.util.Map;
 
 /**
  * 检查更新:手动点才查 GitHub 最新 Release,不自动弹窗骚扰。
- * Release 的 tag 形如 v0.0.42,附件放 APK。
+ * Release 的 tag 形如 v0.0.42,附件放 APK(snowTouch-<版本>.apk)。
  * 有新版只在设置「关于」里提示,下载走 ModelDownload 断点续传,
  * 下完由用户点安装,不静默装。
+ *
+ * 查版走网页跳转,不走 api.github.com:未登录 API 按出口 IP 限流
+ * 60 次/小时,手机流量是运营商共享出口,额度早被别人用完,
+ * 真机报过 HTTP 403(UA/Accept 当时都有,不是缺头)。
+ * github.com/<repo>/releases/latest 会 302 跳到 .../tag/v<版本>,
+ * 解析 Location 就拿到最新版,没有 API 额度问题;API 只作兜底。
  */
 public final class UpdateCheck {
     public static final String REPO = "wulaxy/snowTouch";
+    public static final String LATEST_WEB =
+            "https://github.com/" + REPO + "/releases/latest";
     public static final String LATEST_API =
             "https://api.github.com/repos/" + REPO + "/releases/latest";
+    private static final String UA =
+            "snowTouch (Android; +https://github.com/" + REPO + ")";
 
     public static final class Release {
         public String version = "";   // 去掉 v 前缀,如 0.0.41
@@ -34,21 +44,121 @@ public final class UpdateCheck {
 
     // 连接 15s/读 20s,与旧 HttpURLConnection 一致。
     private static final OkHttpClient HTTP = Net.client(15000, 20000);
+    // 网页跳转要自己看 Location,不能让 OkHttp 跟过去。
+    private static final OkHttpClient HTTP_NO_FOLLOW =
+            Net.client(15000, 20000, false);
 
-    /** 查最新 Release;没有 Release(404)抛 IOException 说明。 */
+    /** 查最新 Release:先网页跳转,失败再兜底 API。 */
     public static Release fetchLatest() throws IOException {
-        return fetchLatest(LATEST_API);
+        return fetchLatestFrom(LATEST_WEB, LATEST_API);
     }
 
     /** 同上,地址可指定(自测指向本地 mock)。 */
+    public static Release fetchLatestFrom(String webUrl, String apiUrl)
+            throws IOException {
+        try {
+            return fetchLatestWeb(webUrl);
+        } catch (IOException webFail) {
+            try {
+                return fetchLatest(apiUrl);
+            } catch (IOException apiFail) {
+                // 两条路都断:报 API 的错(信息更具体,如限流),
+                // 网页那条的错挂 suppressed 备查,不拼进文案吓人。
+                apiFail.addSuppressed(webFail);
+                throw apiFail;
+            }
+        }
+    }
+
+    /**
+     * 网页跳转查版:GET releases/latest 不跟跳转,Location 里是
+     * .../releases/tag/v<版本>;附件名按发版约定 snowTouch-<版本>.apk
+     * 拼下载地址,再 HEAD 一下确认附件真在(302 即在),
+     * 不在就抛错让上层走 API 拿真实附件名。大小未知(-1),
+     * 下载时 ModelDownload 用服务器 Content-Length 校验完整性。
+     */
+    public static Release fetchLatestWeb(String webUrl) throws IOException {
+        Request req = Net.request(webUrl)
+                .header("Accept", "text/html")
+                .header("User-Agent", UA)
+                .build();
+        String location;
+        try (Response resp = HTTP_NO_FOLLOW.newCall(req).execute()) {
+            int code = resp.code();
+            if (code == 404) throw new IOException("GitHub 上还没有 Release");
+            if (code < 300 || code >= 400) {
+                throw new IOException("检查更新失败 HTTP " + code);
+            }
+            location = resp.header("Location");
+        }
+        String version = parseTagLocation(location);
+        if (version == null) {
+            throw new IOException("Release 跳转看不懂");
+        }
+        // webUrl 形如 <仓库>/releases/latest,仓库根 = 去掉这段后缀。
+        String suffix = "/releases/latest";
+        String repoBase = webUrl.endsWith(suffix)
+                ? webUrl.substring(0, webUrl.length() - suffix.length())
+                : "https://github.com/" + REPO;
+        Release r = new Release();
+        r.version = version;
+        r.apkName = "snowTouch-" + version + ".apk";
+        r.apkUrl = repoBase + "/releases/download/v" + version
+                + "/" + r.apkName;
+        Request head = Net.request(r.apkUrl)
+                .head()
+                .header("User-Agent", UA)
+                .build();
+        try (Response resp = HTTP_NO_FOLLOW.newCall(head).execute()) {
+            int code = resp.code();
+            if (code >= 400) {
+                throw new IOException("Release 里没找到 " + r.apkName
+                        + "(HTTP " + code + ")");
+            }
+        }
+        return r;
+    }
+
+    /** 从跳转 Location 里抠版本号:.../releases/tag/v0.0.45 -> 0.0.45。 */
+    public static String parseTagLocation(String location) {
+        if (location == null) return null;
+        String marker = "/releases/tag/";
+        int i = location.indexOf(marker);
+        if (i < 0) return null;
+        String tag = location.substring(i + marker.length());
+        int cut = tag.length();
+        for (char c : new char[]{'/', '?', '#'}) {
+            int j = tag.indexOf(c);
+            if (j >= 0 && j < cut) cut = j;
+        }
+        tag = tag.substring(0, cut).trim();
+        if (tag.isEmpty()) return null;
+        String version = stripV(tag);
+        // 只认数字点分版本,防把别的跳转当版本。
+        if (!version.matches("[0-9]+(\\.[0-9]+)*")) return null;
+        return version;
+    }
+
+    /** API 查版(兜底);地址可指定(自测指向本地 mock)。 */
     public static Release fetchLatest(String apiUrl) throws IOException {
         Request req = Net.request(apiUrl)
                 .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "snowTouch")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header("User-Agent", UA)
                 .build();
         try (Response resp = HTTP.newCall(req).execute()) {
             int code = resp.code();
             if (code == 404) throw new IOException("GitHub 上还没有 Release");
+            if (code == 403 || code == 429) {
+                // 未登录 API 按出口 IP 限流,共享出口常爆;说人话。
+                String remaining = resp.header("X-RateLimit-Remaining");
+                if ("0".equals(remaining) || code == 429) {
+                    throw new IOException("GitHub 限流了(HTTP " + code
+                            + "),过会儿再查,或换个网络");
+                }
+                throw new IOException("GitHub 拒绝了请求(HTTP 403)"
+                        + ",过会儿再查,或换个网络");
+            }
             if (code < 200 || code >= 300) {
                 throw new IOException("检查更新失败 HTTP " + code);
             }
