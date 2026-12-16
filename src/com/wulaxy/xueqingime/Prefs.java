@@ -258,6 +258,33 @@ public final class Prefs {
     public static boolean fuzzyOn(Context c) { return bool(c, "fuzzy_on", true); }
     public static void setFuzzyOn(Context c, boolean v) { putBool(c, "fuzzy_on", v); }
 
+    /** 应用内容:开=抬高(应用让位),关=横屏遮盖(全屏 extract)。默认抬高。 */
+    public static boolean appContentLift(Context c) {
+        return bool(c, "app_content_lift", true);
+    }
+    public static void setAppContentLift(Context c, boolean v) {
+        putBool(c, "app_content_lift", v);
+    }
+
+    /** 悬浮键盘开关:窗口收窄悬空,位置靠把手拖动并记住。默认关。 */
+    public static boolean floatingKeyboard(Context c) {
+        return bool(c, "floating_keyboard", false);
+    }
+    public static void setFloatingKeyboard(Context c, boolean v) {
+        putBool(c, "floating_keyboard", v);
+    }
+    public static int floatXDp(Context c) {
+        return sp(c).getInt("float_x_dp", 0);
+    }
+    public static int floatBottomDp(Context c) {
+        return sp(c).getInt("float_bottom_dp",
+                (int) TopBarLogic.FLOAT_DEFAULT_BOTTOM_DP);
+    }
+    public static void setFloatPosDp(Context c, int xDp, int bottomDp) {
+        sp(c).edit().putInt("float_x_dp", xDp)
+                .putInt("float_bottom_dp", bottomDp).apply();
+    }
+
     /** 自动同步开关:关了只停自动拉/推,设置页手动同步照常。 */
     public static boolean autoSync(Context c) { return bool(c, "auto_sync", true); }
     public static void setAutoSync(Context c, boolean v) { putBool(c, "auto_sync", v); }
@@ -284,7 +311,7 @@ public final class Prefs {
         sp(c).edit().remove("recent_emoji").apply();
     }
 
-    // ---------- 0.0.17 云端语音纠错(Key 只存本机,不进备份) ----------
+    // ---------- 0.0.17 云端语音纠错(Key 随完全体备份走) ----------
 
     public static boolean polishOn(Context c) { return bool(c, "polish_on", false); }
     public static void setPolishOn(Context c, boolean v) { putBool(c, "polish_on", v); }
@@ -332,25 +359,32 @@ public final class Prefs {
         sp(c).edit().putString("phrases", raw == null ? "" : raw.trim()).apply();
     }
 
-    // ---------- 总体备份导出/导入(本地文件 + WebDAV backup.json) ----------
-    // 语义(小宝定):备份 = 总体设置(设置/学习/短语/表情符号统计)
-    // + 手动选的云端剪贴板条目。本地条目永远不进备份,一个字不出门;
-    // 固定/常用键是条目原文,只带云端条目的,不借道带出本地条目。
-    // WebDAV 密码与纠错 Key 不进备份,只留本机。
+    // ---------- 完全体备份导出/导入(本地文件 + WebDAV backup.json) ----------
+    // 语义(小宝定,推翻旧的只备份云端条目):备份是完全体——
+    // 设置/学习/短语/表情符号统计/最近表情 + 剪贴板本地与云端
+    // 全部条目(文字+图片元数据+固定+常用+墓碑)+ 纠错大模型
+    // 完整配置(地址/模型/API Key/提示词)+ 坚果云账号与应用密码。
+    // 日常同步不受影响:仍只有手动选的云端条目进 clipboard.json。
+    // 安全:backup.json/导出文件含本地剪贴板原文与两个密钥,
+    // 谁拿到谁能看、能用;上传/导出/恢复前设置页都有确认提示。
+    // 图片文件本体不进 JSON:坚果云备份时另传 images/(本地图也传),
+    // 恢复时缺文件自动下载;导出文件只有图片元数据。
 
     private static final String[] BACKUP_BOOL_KEYS = {
             "traditional", "vibrate_on", "key_sound", "auto_cap",
-            "double_space_period", "learn_on", "fuzzy_on", "auto_sync", "polish_on"};
+            "double_space_period", "learn_on", "fuzzy_on", "auto_sync", "polish_on",
+            "app_content_lift", "floating_keyboard"};
     private static final String[] BACKUP_INT_KEYS = {
             "vibrate_idx", "height_idx", "cand_size_idx", "cand_count_idx",
             "swipe_idx", "long_press_idx", "clip_max_idx", "clip_keep_idx",
-            "cand_sort_idx",
+            "cand_sort_idx", "float_x_dp", "float_bottom_dp",
             "emoji_sort", "symbol_sort"};
 
     public static String exportBackup(Context c) {
         java.util.Map<String, Object> root = new java.util.LinkedHashMap<>();
         root.put("app", "xueqing-ime");
-        root.put("backupVersion", 2);
+        root.put("backupVersion", 3);
+        root.put("full", true);
         root.put("exportedAt", System.currentTimeMillis());
         root.put("device", deviceName());
         java.util.Map<String, Object> settings = new java.util.LinkedHashMap<>();
@@ -363,41 +397,30 @@ public final class Prefs {
         }
         settings.put("dav_base", webdavBase(c));
         settings.put("dav_user", webdavUser(c));
+        settings.put("dav_pass", webdavPassword(c));
         settings.put("polish_base", polishBase(c));
         settings.put("polish_model", polishModel(c));
+        settings.put("polish_key", polishKey(c));
         settings.put("polish_prompt", polishPrompt(c));
         settings.put("phrases", phrasesRaw(c));
         settings.put("dict_config", dictConfig(c));
-        // dav_pass 与 polish_key 故意不导出:备份可能被转发,密钥只留本机
         root.put("settings", settings);
         root.put("userWordsRaw", sp.getString("user_words", ""));
         root.put("recentEmoji", sp.getString("recent_emoji", ""));
         root.put("emojiStats", sp.getString("emoji_stats", ""));
         root.put("symbolStats", sp.getString("symbol_stats", ""));
-        // 剪贴板只备份手动选的云端条目(syncOnly),本地条目不进备份;
-        // 云端图片只带元数据,文件在坚果云 images/ 里,恢复后同步拉回
+        // 剪贴板完全体:本地+云端全部文字/图片元数据/墓碑(syncOnly=false),
+        // cloud 标记原样保留,恢复后本地还是本地、云端还是云端;
+        // 图片文件本体坚果云备份时另传 images/,导出文件不含本体
         List<ClipboardData.Entry> clips = clipboard(c);
         List<ClipboardData.ImageEntry> images = clipImages(c);
         root.put("clipboardJson", ClipboardData.toJson(
                 clips, deviceName(), userWords(c), images,
-                tombstones(c), true));
-        java.util.Set<String> cloudKeys = new java.util.HashSet<>();
-        for (ClipboardData.Entry e : clips) {
-            if (e.cloud) cloudKeys.add(e.text);
-        }
-        for (ClipboardData.ImageEntry e : images) {
-            if (e.cloud) cloudKeys.add(e.pinKey());
-        }
-        java.util.List<Object> pinned = new java.util.ArrayList<>();
-        for (String k : pinnedClips(c)) {
-            if (cloudKeys.contains(k)) pinned.add(k);
-        }
-        root.put("clipPinnedCloud", pinned);
+                tombstones(c), false));
+        root.put("clipPinned", new java.util.ArrayList<>(pinnedClips(c)));
         java.util.Map<String, Object> use = new java.util.LinkedHashMap<>();
-        for (Map.Entry<String, Integer> e : clipUseCounts(c).entrySet()) {
-            if (cloudKeys.contains(e.getKey())) use.put(e.getKey(), e.getValue());
-        }
-        root.put("clipUseCloud", use);
+        use.putAll(clipUseCounts(c));
+        root.put("clipUse", use);
         return Json.stringify(root);
     }
 
@@ -434,12 +457,34 @@ public final class Prefs {
                     ed.putString(k, (String) settings.get(k));
                 }
             }
-            // polish_key/dav_pass 不导入:备份里没有,本机已填的也不动
-        }
-        if (root.get("recentEmoji") instanceof String) {
-            ed.putString("recent_emoji", (String) root.get("recentEmoji"));
+            // 完全体备份含纠错 API Key 与坚果云应用密码,恢复即覆盖;
+            // 旧备份(v2)没有这两个字段、或字段为空时不动本机已填的,
+            // 免得恢复一份没填 Key 时的旧备份把现用 Key 抹掉
+            for (String k : new String[]{"polish_key", "dav_pass"}) {
+                Object v = settings.get(k);
+                if (v instanceof String && !((String) v).isEmpty()) {
+                    ed.putString(k, (String) v);
+                }
+            }
         }
         ed.apply();
+        if (root.get("recentEmoji") instanceof String) {
+            // 最近表情合并:备份的在前,本机独有的接后面,不整表覆盖
+            java.util.List<String> mergedRecent = new java.util.ArrayList<>();
+            for (String e : ((String) root.get("recentEmoji")).split(" ")) {
+                if (!e.isEmpty() && !mergedRecent.contains(e)) {
+                    mergedRecent.add(e);
+                }
+            }
+            for (String e : recentEmoji(c)) {
+                if (!mergedRecent.contains(e)) mergedRecent.add(e);
+            }
+            while (mergedRecent.size() > 32) {
+                mergedRecent.remove(mergedRecent.size() - 1);
+            }
+            sp(c).edit().putString("recent_emoji",
+                    String.join(" ", mergedRecent)).apply();
+        }
         // 学习/统计按条合并取大,不整表覆盖丢本机新学的
         if (root.get("userWordsRaw") instanceof String) {
             Map<String, Integer> incoming = new HashMap<>();
@@ -462,11 +507,14 @@ public final class Prefs {
                     SortOrder.parse((String) root.get("symbolStats"))));
         }
         int clips = 0;
+        int localClips = 0;
         if (root.get("clipboardJson") instanceof String) {
             String clipJson = (String) root.get("clipboardJson");
             List<ClipboardData.Tombstone> tombs = ClipboardData.mergeTombstones(
                     tombstones(c), ClipboardData.tombstonesFromJson(clipJson));
-            // 备份里只有云端条目;本地条目不被覆盖,墓碑照常压旧副本
+            // 完全体备份含本地+云端,按条合并进本机(不整表替换):
+            // 同文云端状态取 cloudTs 新的,墓碑压旧云端副本,
+            // 本机独有条目保留;旧 v2 备份只有云端条目,同样能恢复
             List<ClipboardData.Entry> merged =
                     ClipboardData.mergeWithTombstones(clipboard(c),
                             ClipboardData.fromJson(clipJson),
@@ -475,21 +523,27 @@ public final class Prefs {
                     ClipboardData.mergeImagesWithTombstones(clipImages(c),
                             ClipboardData.imagesFromJson(clipJson), tombs);
             saveClipAll(c, merged, mergedImages, tombs);
-            for (ClipboardData.Entry e : merged) if (e.cloud) clips++;
+            for (ClipboardData.Entry e : merged) {
+                if (e.cloud) clips++; else localClips++;
+            }
             saveUserWords(c, ClipboardData.mergeUserWords(userWords(c),
                     ClipboardData.userWordsFromJson(clipJson)));
         }
-        if (root.get("clipPinnedCloud") instanceof java.util.List) {
+        Object pinnedObj = root.get("clipPinned") != null
+                ? root.get("clipPinned") : root.get("clipPinnedCloud");
+        if (pinnedObj instanceof java.util.List) {
             java.util.Set<String> pinned = pinnedClips(c);
-            for (Object o : (java.util.List<Object>) root.get("clipPinnedCloud")) {
+            for (Object o : (java.util.List<Object>) pinnedObj) {
                 if (o instanceof String) pinned.add((String) o);
             }
             sp(c).edit().putStringSet("clip_pinned", pinned).apply();
         }
-        if (root.get("clipUseCloud") instanceof java.util.Map) {
+        Object useObj = root.get("clipUse") != null
+                ? root.get("clipUse") : root.get("clipUseCloud");
+        if (useObj instanceof java.util.Map) {
             Map<String, Integer> counts = clipUseCounts(c);
             for (Map.Entry<String, Object> e
-                    : ((java.util.Map<String, Object>) root.get("clipUseCloud"))
+                    : ((java.util.Map<String, Object>) useObj)
                             .entrySet()) {
                 if (e.getValue() instanceof Number) {
                     counts.merge(e.getKey(),
@@ -500,9 +554,16 @@ public final class Prefs {
             out.putAll(counts);
             sp(c).edit().putString("clip_use", Json.stringify(out)).apply();
         }
-        return "设置、学习、短语、表情统计已恢复,云端剪贴板 " + clips
-                + " 条(本地条目没动)。WebDAV 密码和纠错 API Key "
-                + "没在备份里,需要重新填。";
+        boolean hasKey = settingsObj instanceof java.util.Map
+                && ((java.util.Map<?, ?>) settingsObj).get("polish_key")
+                        instanceof String
+                && !((String) ((java.util.Map<?, ?>) settingsObj)
+                        .get("polish_key")).isEmpty();
+        return "完全体恢复完成:设置、学习、短语、表情统计已恢复,"
+                + "剪贴板本地 " + localClips + " 条+云端 " + clips
+                + " 条按条合并;" + (hasKey
+                        ? "纠错 API Key 已随备份恢复。"
+                        : "这份备份没有纠错 API Key,本机已填的没动。");
     }
 
     /** 选词学习: "拼音\t词" -> 次数, 本机存一份, 同步时并入 userWords。 */

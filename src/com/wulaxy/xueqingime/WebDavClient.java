@@ -21,7 +21,7 @@ public class WebDavClient {
     public static final String DEFAULT_BASE = "https://dav.jianguoyun.com/dav/";
     public static final String FOLDER = "xueqing-ime";
     public static final String FILE = "clipboard.json";
-    /** 总体设置备份(设置/学习/短语+手动选的云端剪贴板条目)。 */
+    /** 完全体备份(全部设置/学习/短语+本地与云端剪贴板+纠错 Key)。 */
     public static final String BACKUP_FILE = "backup.json";
 
     private final String base;

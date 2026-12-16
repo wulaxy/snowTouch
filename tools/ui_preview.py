@@ -95,6 +95,24 @@ def icon(d, kind, cx, cy, u=1.0, color=ICON):
         rr(d, (cx-3*u, cy-10*u, cx+3*u, cy-5.5*u), 1.6*u, fill=TOP, outline=color, width=1.7*u)
         d.line([(cx-3.4*u)*S,(cy+0.5*u)*S,(cx+3.4*u)*S,(cy+0.5*u)*S], fill=color, width=wdt)
         d.line([(cx-3.4*u)*S,(cy+4.5*u)*S,(cx+1.5*u)*S,(cy+4.5*u)*S], fill=color, width=wdt)
+    elif kind == "lift":
+        # 应用窗 + 上箭头
+        rr(d, (cx-8.5*u, cy-1*u, cx+8.5*u, cy+9*u), 2*u,
+           outline=color, width=1.7*u)
+        d.line([(cx)*S,(cy+5.5*u)*S,(cx)*S,(cy-8.5*u)*S], fill=color, width=wdt)
+        d.line([(cx-3.8*u)*S,(cy-4.8*u)*S,(cx)*S,(cy-8.8*u)*S,
+                (cx+3.8*u)*S,(cy-4.8*u)*S], fill=color, width=wdt, joint="curve")
+    elif kind == "float":
+        # 小键盘窗悬空:后窗错位 + 前窗键点
+        rr(d, (cx-4*u, cy-9.5*u, cx+9.5*u, cy+1*u), 2.4*u,
+           outline=color, width=1.7*u)
+        rr(d, (cx-9.5*u, cy-2.5*u, cx+5.5*u, cy+9*u), 2.4*u,
+           fill=TOP, outline=color, width=1.7*u)
+        for r in range(2):
+            for c in range(3):
+                px, py = cx+(-6+c*4)*u, cy+(1.5+r*4)*u
+                d.ellipse([(px-1.05*u)*S,(py-1.05*u)*S,
+                           (px+1.05*u)*S,(py+1.05*u)*S], fill=color)
     elif kind == "gear":
         import math
         for i in range(8):
@@ -253,15 +271,15 @@ def topbar(d, mode="cand", raised=False, menu=None, trad_on=False):
         for w in ["好的", "谢谢", "收到", "马上到", "等一下", "没问题",
                   "辛苦了", "早安", "晚安", "哈哈", "可以的", "我看看"]:
             wd = 14 + len(w)*14
-            if x > 369: break
+            if x > W-43: break
             text(d, (x+wd/2, 21), w, 14, INK, "mm")
             x += wd + 4
         for i, e in enumerate("👍 🥰 😊 😄 😁 🤣 😍 😘 😎 🤔".split()):
             cx = 68 + 18 + i*36
-            if cx - 18 > 369: break
+            if cx - 18 > W-43: break
             paste_emoji_top(d, e, cx, 62)
         # 右侧把手列盖住滑出界的部分,像真机横滑裁剪
-        d.rectangle([370*S, 0, W*S, TOP_H*S], fill=TOP)
+        d.rectangle([(W-42)*S, 0, W*S, TOP_H*S], fill=TOP)
     elif mode in ("emoji", "symbols"):
         # 上排排序(常用/时间/自定义/默认),下排才是分类;
         # 常用/最近是排序不是分类。表情上排搜索框+排序,
@@ -326,43 +344,63 @@ def topbar(d, mode="cand", raised=False, menu=None, trad_on=False):
     elif mode.startswith("translate"):
         # 双行可输入:上中下英,点哪行焦点在哪行(选中无底+蓝下划线+光标),
         # 另一行译文+行尾上屏胶囊;右侧框上语言/⇄/下语言三段,
-        # 上下各自点按弹窗选,中间 ⇄ 互换
+        # 上下各自点按弹窗选,中间 ⇄ 互换。
+        # translate_typing=组词中:输入行保留原文不动,另一行
+        # 一排拼音候选(同表情搜索上栏搜索框/下栏候选),
+        # 两行全变候选会把原文顶没
         bottom_input = mode == "translate_bottom"
-        rows = [(21, "今天天气很好", "打字即译"),
-                (62, "The weather is nice today", "译文")]
-        for i, (cy, txt, ph) in enumerate(rows):
-            is_input = (i == 1) == bottom_input
-            if mode == "translate_blank":
-                txt = ph
-            if is_input:
-                text(d, (78, cy), txt, 15, INK, "lm")
-                sel_line(d, 78+18, cy+12, 36)
-                # 光标竖线贴文本尾
-                tw = d.textlength(txt, font=font(15)) / S
-                cx = 78 + tw + 3
-                d.line([cx*S, (cy-9)*S, cx*S, (cy+9)*S],
-                       fill=BLUE, width=int(2*S))
-                if mode != "translate_blank":
-                    text(d, (W-103, cy), "×", 15, MUTED, "mm")
-            else:
-                text(d, (78, cy), txt, 14.5,
-                     MUTED if mode == "translate_blank" else DEEP, "lm")
-                if mode != "translate_blank":
-                    rr(d, (W-139, cy-13, W-93, cy+13), 13, fill=BLUE)
-                    text(d, (W-116, cy), "上屏", 12.5, WHITE, "mm")
-        # 语言框在调整/四宫格左侧并排,无底色;输入行语言蓝+下划线
-        text(d, (W-63, 20), "中", 13, MUTED if bottom_input else DEEP, "mm")
-        if not bottom_input: sel_line(d, W-63, 31, 16)
-        text(d, (W-63, 40.5), "⇄", 14, DEEP, "mm")
-        text(d, (W-63, 61), "英", 13, DEEP if bottom_input else MUTED, "mm")
-        if bottom_input: sel_line(d, W-63, 72, 16)
+        if mode == "translate_typing":
+            comp_end = comp_strip(d, "henhao", "|", "")
+            text(d, (78, 21), "今天天气", 15, INK, "lm")
+            sel_line(d, 78+18, 33, 36)
+            tw = d.textlength("今天天气", font=font(15)) / S
+            cx = 78 + tw + 3
+            d.line([cx*S, 12*S, cx*S, 30*S], fill=BLUE, width=int(2*S))
+            text(d, (W-103, 21), "×", 15, MUTED, "mm")
+            x = 68
+            for i, w in enumerate(["很好", "很号", "很耗", "很蒿"]):
+                x = cand_chip(d, x, 62, w, i == 0)
+            text(d, (W-63, 20), "中", 13, DEEP, "mm")
+            sel_line(d, W-63, 31, 16)
+            text(d, (W-63, 40.5), "⇄", 14, DEEP, "mm")
+            text(d, (W-63, 61), "英", 13, MUTED, "mm")
+        else:
+            rows = [(21, "今天天气很好", "打字即译"),
+                    (62, "The weather is nice today", "译文")]
+            for i, (cy, txt, ph) in enumerate(rows):
+                is_input = (i == 1) == bottom_input
+                if mode == "translate_blank":
+                    txt = ph
+                if is_input:
+                    text(d, (78, cy), txt, 15, INK, "lm")
+                    sel_line(d, 78+18, cy+12, 36)
+                    # 光标竖线贴文本尾
+                    tw = d.textlength(txt, font=font(15)) / S
+                    cx = 78 + tw + 3
+                    d.line([cx*S, (cy-9)*S, cx*S, (cy+9)*S],
+                           fill=BLUE, width=int(2*S))
+                    if mode != "translate_blank":
+                        text(d, (W-103, cy), "×", 15, MUTED, "mm")
+                else:
+                    text(d, (78, cy), txt, 14.5,
+                         MUTED if mode == "translate_blank" else DEEP, "lm")
+                    if mode != "translate_blank":
+                        rr(d, (W-139, cy-13, W-93, cy+13), 13, fill=BLUE)
+                        text(d, (W-116, cy), "上屏", 12.5, WHITE, "mm")
+            # 语言框在调整/四宫格左侧并排,无底色;输入行语言蓝+下划线
+            text(d, (W-63, 20), "中", 13, MUTED if bottom_input else DEEP, "mm")
+            if not bottom_input: sel_line(d, W-63, 31, 16)
+            text(d, (W-63, 40.5), "⇄", 14, DEEP, "mm")
+            text(d, (W-63, 61), "英", 13, DEEP if bottom_input else MUTED, "mm")
+            if bottom_input: sel_line(d, W-63, 72, 16)
     # 调整键+四宫格常驻:翻译态也在最右(点击回默认/拖动/快甩)
     handle(d, raised is True)
     if mode == "voice":
         icon(d, "menu_voice", W-22, 62, 0.85)  # 语音态:四宫格右下星星
     else:
         # 组词=向下箭头展开;表情/符号=半圆弧回退;其余普通
-        mk = menu or ("menu_expand" if mode.startswith("cand") else "menu")
+        mk = menu or ("menu_expand" if mode.startswith("cand")
+                      or mode == "translate_typing" else "menu")
         icon(d, mk, W-22, 62, 0.85)
     # 顶部一套格子线:左右竖线贯通两行(y8-73),两行之间
     # 横线从左区贯通中间到最右列(翻译时语言框处断开),
@@ -795,7 +833,9 @@ def translate():
     # 译文);右侧框上语言/⇄/下语言,无翻译栏总高不变
     H = TOP_H + 219 + 16
     for mode, fname in (("translate", "preview-translate.png"),
-                        ("translate_bottom", "preview-translate-bottom.png")):
+                        ("translate_bottom", "preview-translate-bottom.png"),
+                        ("translate_typing",
+                         "preview-translate-typing.png")):
         img = Image.new("RGB", (W*S, H*S), BG); d = ImageDraw.Draw(img)
         topbar(d, mode)
         draw_keys(d, TOP_H + 4, 0)
@@ -881,11 +921,12 @@ def function(clipboard=False):
                  ("gear", "同步设置", "坚果云账号", None, MUTED)]
         cols, rows_n = 3, 1
     else:
+        # 中列两开关替表情/符号瓷砖(入口底行左下还在),设置保留
         tiles = [("edit", "编辑", None, None, None),
-                 ("emoji", "表情", None, None, None),
+                 ("lift", "应用内容", "抬高", TINT, DEEP),
                  ("translate", "翻译模式", None, None, None),
                  ("clip", "剪贴板", None, None, None),
-                 ("trad", "符号", None, None, None),
+                 ("float", "悬浮键盘", "关", None, MUTED),
                  ("gear", "设置", None, None, None)]
         cols, rows_n = 3, 2
     pad, gap = 10, 8
@@ -1062,7 +1103,8 @@ def raised_emoji():
 
 
 def emoji_search():
-    # 表情搜索融入上栏:顶栏第一行搜索框、第二行常用搜索词;
+    # 表情搜索顶栏两栏:上栏恒搜索框(组词不消失),下栏打字
+    # 候选栏(拼音候选,首选蓝字下划线;没组词空着不放常用词);
     # 结果贴键盘区上方一体排版,无单独搜索行/提示行,总高不变
     H = TOP_H + 219 + 16
     img = Image.new("RGB", (W*S, H*S), BG); d = ImageDraw.Draw(img)
@@ -1071,20 +1113,25 @@ def emoji_search():
     rr(d, (74, 5, 364, 37), 16, fill=WHITE, outline=LINE, width=0.75)
     d.ellipse([82*S,15*S,94*S,27*S], outline=MUTED, width=int(1.6*S))
     d.line([93*S,26*S,98*S,31*S], fill=MUTED, width=int(1.6*S))
-    text(d, (104, 21), "开心", 14, INK, "lm")
+    text(d, (104, 21), "搜索表情", 14, MUTED, "lm")
     text(d, (348, 21), "×", 16, MUTED, "mm")
-    x = 74
-    for kw in ["开心","爱心","大拇指","猫","吃","生日","笑","哭"]:
-        w = 26 + len(kw)*13
-        text(d, (x+w/2, 62), kw, 13, DEEP if kw=="开心" else MUTED, "mm")
-        if kw == "开心": sel_line(d, x+w/2, 73, len(kw)*13)
-        x += w + 2
+    # 下栏候选:打 kaixin 时的智能序,空格选首选进查询串
+    x = 70
+    for i, kw in enumerate(["开心","开新","开信","开行","开欣","开性"]):
+        w = 50
+        text(d, (x+w/2, 62), kw, 15, DEEP if i == 0 else INK, "mm")
+        if i == 0: sel_line(d, x+w/2, 74, len(kw)*15)
+        x += w
         if x > 360: break
     for vx in (66, W-43):
         d.line([vx*S,8*S,vx*S,73*S], fill=TOP_LINE, width=TOP_LINE_W)
     d.line([67*S,42*S,(W-44)*S,42*S], fill=TOP_LINE, width=TOP_LINE_W)
     d.line([(W-42)*S,42*S,(W-2)*S,42*S], fill=TOP_LINE, width=TOP_LINE_W)
     d.line([2*S,TOP_H*S,(W-2)*S,TOP_H*S], fill=TOP_LINE, width=TOP_LINE_W)
+    # 组词拼音条横在两栏中间替代分隔线(淡蓝+黄光标)
+    d.rectangle([2*S,33*S,60*S,51*S], fill=TOP)
+    text(d, (6, 42), "kaixin", 12.5, COMP, "lm")
+    d.line([46*S,36*S,46*S,48*S], fill=COMP_CURSOR, width=int(2*S))
     results_h = round(219*0.35)
     hot = "😊 😄 😁 🥰 😍 😘 😎 🤔 😴 😭 😱 🙏 👏 💪 ❤️ 🔥".split()
     for r in range(2):
@@ -1210,6 +1257,33 @@ def selected_s2():
     img.save(f"{OUT}/preview-selected-s2.png")
     print("preview-selected-s2.png", img.size)
 
+def landscape():
+    # 横屏:不用全屏 extract,应用在键盘上方让位可见;默认总高
+    # 封顶屏高 68%(800x366 屏:键盘 249dp,应用露 117dp),
+    # 顶栏两行不变,键行从 48dp 压到约 36dp
+    global W
+    SW, SH = 800, 366
+    kb_h = round(SH * 0.68)          # 249
+    body = kb_h - TOP_H - 1 - 16     # 151
+    img = Image.new("RGB", (SW*S, SH*S), (248, 250, 253))
+    d = ImageDraw.Draw(img)
+    # 应用区:输入框+内容,证明应用拿到输入法高度让位、没被盖
+    rr(d, (24, 18, SW-24, 58), 12, fill=WHITE, outline=LINE, width=1)
+    text(d, (50, 38), "在这里输入…", 15, MUTED, "lm")
+    d.line([40*S, 28*S, 40*S, 48*S], fill=BLUE, width=int(2*S))
+    text(d, (24, 82), "应用内容(横屏可见,不再被全屏 extract 盖住)",
+         13, MUTED, "lm")
+    old_w = W; W = SW
+    kb = Image.new("RGB", (SW*S, kb_h*S), BG); kd = ImageDraw.Draw(kb)
+    topbar(kd, "idle")
+    draw_keys(kd, TOP_H + 4, 0, pitch=(body-7)/4)
+    gy = kb_h-9
+    rr(kd, (SW*0.38, gy, SW*0.62, gy+4), 2, fill=(140,155,175))
+    W = old_w
+    img.paste(kb, (0, (SH-kb_h)*S))
+    img.save(f"{OUT}/preview-landscape.png")
+    print("landscape", img.size)
+
 if __name__ == "__main__":
     menu_states(); grid_icons()
     keyboard(0)
@@ -1224,4 +1298,4 @@ if __name__ == "__main__":
     function(); function(clipboard=True); settings()
     emoji_search(); emoji_kaomoji()
     raised_emoji()
-    handle_preview(); cursor_swipe(); selected_s2()
+    handle_preview(); cursor_swipe(); selected_s2(); landscape()

@@ -205,8 +205,8 @@ public class VoiceEngine {
             SpeechSegment seg = v.front();
             v.pop();
             if (seg != null && seg.samples != null && seg.samples.length > 0) {
-                starts.add(seg.start);
-                ends.add(seg.start + seg.samples.length);
+                starts.add((int) seg.start);
+                ends.add((int) seg.start + seg.samples.length);
             }
         }
     }

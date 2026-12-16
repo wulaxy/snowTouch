@@ -87,8 +87,18 @@ public final class ClipImages {
     /** 云端下载的图片字节落盘(已校验大小)。 */
     public static boolean saveBytes(Context c, ClipboardData.ImageEntry e,
                                    byte[] data) {
-        if (data == null || data.length == 0
-                || data.length > ClipboardData.IMAGE_CLOUD_MAX_BYTES) {
+        return saveBytes(c, e, data, ClipboardData.IMAGE_CLOUD_MAX_BYTES);
+    }
+
+    /** 完全体备份恢复的图片落盘:本地图上限 20MB,不吃云端同步的 5MB。 */
+    public static boolean saveBytesForBackup(Context c,
+            ClipboardData.ImageEntry e, byte[] data) {
+        return saveBytes(c, e, data, ClipboardData.IMAGE_LOCAL_MAX_BYTES);
+    }
+
+    private static boolean saveBytes(Context c, ClipboardData.ImageEntry e,
+                                     byte[] data, long maxBytes) {
+        if (data == null || data.length == 0 || data.length > maxBytes) {
             return false;
         }
         File dest = file(c, e);
@@ -104,8 +114,19 @@ public final class ClipImages {
     }
 
     public static byte[] readBytes(Context c, ClipboardData.ImageEntry e) {
+        return readBytes(c, e, ClipboardData.IMAGE_CLOUD_MAX_BYTES);
+    }
+
+    /** 完全体备份读本地图片文件:上限 20MB,云端同步仍走 5MB 的 readBytes。 */
+    public static byte[] readBytesForBackup(Context c,
+                                            ClipboardData.ImageEntry e) {
+        return readBytes(c, e, ClipboardData.IMAGE_LOCAL_MAX_BYTES);
+    }
+
+    private static byte[] readBytes(Context c, ClipboardData.ImageEntry e,
+                                    long maxBytes) {
         File f = file(c, e);
-        if (!f.exists() || f.length() > ClipboardData.IMAGE_CLOUD_MAX_BYTES) {
+        if (!f.exists() || f.length() > maxBytes) {
             return null;
         }
         try (InputStream in = new FileInputStream(f)) {

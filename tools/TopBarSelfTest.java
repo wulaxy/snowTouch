@@ -208,15 +208,31 @@ public class TopBarSelfTest {
         check(defP.size() == 12, "default phrases 12");
 
         // 翻译顶栏布局(0.0.28):无组词第一行原文第二行译文,
-        // 右侧框语言切换;组词时两行回候选;非翻译右侧把手+展开
+        // 右侧框语言切换;组词时输入行保留原文、另一行一排候选
+        // (同表情搜索,两行全变候选会把原文顶没);
+        // 非翻译右侧把手+展开
         check(TopBarLogic.translateShowsSource(true, false),
                 "translate row1 source");
         check(TopBarLogic.translateShowsResult(true, false),
                 "translate row2 result");
         check(!TopBarLogic.translateShowsSource(true, true),
-                "composing rows back to candidates");
+                "composing source row is input row only");
         check(!TopBarLogic.translateShowsResult(true, true),
-                "composing row2 candidates");
+                "composing result row yields to candidates");
+        check(TopBarLogic.translateShowsInputRow(true),
+                "translate input row stays while composing");
+        check(!TopBarLogic.translateShowsInputRow(false),
+                "normal no translate input row");
+        check(TopBarLogic.translateShowsCandidates(true, true),
+                "translate candidates composing");
+        check(!TopBarLogic.translateShowsCandidates(true, false),
+                "translate idle no candidates row");
+        check(!TopBarLogic.translateShowsCandidates(false, true),
+                "normal composing not translate row");
+        check(TopBarLogic.translateCandidateRow(0) == 1,
+                "input top candidates bottom");
+        check(TopBarLogic.translateCandidateRow(1) == 0,
+                "input bottom candidates top");
         check(!TopBarLogic.translateShowsSource(false, false),
                 "normal no source row");
         check(TopBarLogic.translateShowsLangBox(true),
@@ -233,6 +249,84 @@ public class TopBarSelfTest {
                 "translate right two columns");
         check(TopBarLogic.rowContentAvailDp(412, 0, true) == 262,
                 "translate middle narrows one column");
+
+        // 表情搜索顶栏:上栏恒搜索框(组词不消失),下栏打字
+        // 候选栏(组词才有候选,没组词空着不放常用词)
+        check(TopBarLogic.emojiSearchShowsSearchBar(true),
+                "emoji search top bar search idle");
+        check(TopBarLogic.emojiSearchShowsCandidates(true, true),
+                "emoji search bottom candidates composing");
+        check(!TopBarLogic.emojiSearchShowsCandidates(true, false),
+                "emoji search bottom empty idle no common words");
+        check(!TopBarLogic.emojiSearchShowsSearchBar(false),
+                "no emoji search no search bar");
+        check(!TopBarLogic.emojiSearchShowsCandidates(false, true),
+                "normal composing not emoji search row");
+
+        // 横屏适配+应用内容开关:抬高不用全屏 extract(系统默认
+        // 横屏铺满盖应用,应用拿不到输入法高度),遮盖只横屏进;
+        // 竖屏恒抬高,悬浮开着恒不进;总高封顶 68%,竖屏不变
+        check(!TopBarLogic.useFullscreenExtract(true, false, true),
+                "lift landscape no extract");
+        check(TopBarLogic.useFullscreenExtract(false, false, true),
+                "cover landscape extract");
+        check(!TopBarLogic.useFullscreenExtract(false, false, false),
+                "cover portrait still lift");
+        check(!TopBarLogic.useFullscreenExtract(false, true, true),
+                "floating never extract");
+        check(!TopBarLogic.useFullscreenExtract(true, true, true),
+                "lift+floating no extract");
+        // 悬浮键盘:竖屏宽 88%,横屏 60% 封顶 560,位置钳制不出屏
+        check(Math.abs(TopBarLogic.floatingWidthDp(412, 915)
+                        - 412 * 0.88f) < 0.6f,
+                "floating portrait width 88%");
+        check(Math.abs(TopBarLogic.floatingWidthDp(800, 366)
+                        - 480f) < 0.6f,
+                "floating landscape width 60%");
+        check(TopBarLogic.floatingWidthDp(1200, 500) == 560f,
+                "floating landscape width capped");
+        check(TopBarLogic.clampFloatXDp(999, 412, 915)
+                        <= (412 - TopBarLogic.floatingWidthDp(412, 915)) / 2,
+                "floating x clamped in screen");
+        check(TopBarLogic.clampFloatXDp(-999, 412, 915)
+                        >= -(412 - TopBarLogic.floatingWidthDp(412, 915)) / 2,
+                "floating x clamped left");
+        check(TopBarLogic.clampFloatXDp(10, 412, 915) == 10f,
+                "floating x inside unchanged");
+        check(TopBarLogic.clampFloatBottomDp(9999, 915, 317)
+                        <= 915 - 317 - 8 + 0.6f,
+                "floating bottom clamped top");
+        check(TopBarLogic.clampFloatBottomDp(-50, 915, 317) == 8f,
+                "floating bottom floor");
+        check(TopBarLogic.clampFloatBottomDp(28, 915, 317) == 28f,
+                "floating default bottom unchanged");
+        check(TopBarLogic.isLandscape(800, 366), "landscape 800x366");
+        check(!TopBarLogic.isLandscape(412, 915), "portrait not landscape");
+        check(!TopBarLogic.isLandscape(600, 600), "square not landscape");
+        float landBody = TopBarLogic.defaultBodyDp(1, 800, 366);
+        check(Math.abs(TopBarLogic.totalHeightDp(landBody)
+                        - 366 * 0.68f) < 0.6f,
+                "landscape total capped 68% " + landBody);
+        check(landBody < TopBarLogic.panelHeightDp(1),
+                "landscape body shorter than portrait");
+        check((landBody - 7) / 4 > 34,
+                "landscape key row still tappable " + landBody);
+        check(TopBarLogic.defaultBodyDp(1, 412, 915)
+                        == TopBarLogic.panelHeightDp(1),
+                "portrait default unchanged");
+        check(TopBarLogic.defaultBodyDp(3, 800, 366) == landBody,
+                "tall setting capped in landscape");
+        check(TopBarLogic.defaultBodyDp(0, 800, 460)
+                        == TopBarLogic.panelHeightDp(0),
+                "short setting under cap unchanged");
+        check(TopBarLogic.defaultBodyDp(1, 800, 300)
+                        >= TopBarLogic.LANDSCAPE_MIN_BODY_DP,
+                "very short landscape floor");
+        check(TopBarLogic.maxBodyDp(landBody, 366) >= landBody
+                        && TopBarLogic.totalHeightDp(
+                                TopBarLogic.maxBodyDp(landBody, 366))
+                                <= 366 * 0.7f + 0.6f,
+                "landscape drag max within 70%");
 
         System.out.println("TOPBAR_SELFTEST_OK");
     }

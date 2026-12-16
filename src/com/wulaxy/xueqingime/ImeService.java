@@ -5,6 +5,7 @@ import android.Manifest;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -13,8 +14,10 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.graphics.Outline;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.inputmethodservice.InputMethodService;
@@ -37,6 +40,9 @@ import android.view.VelocityTracker;
 import android.view.ViewConfiguration;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
+import android.view.Window;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.widget.FrameLayout;
@@ -205,6 +211,11 @@ public class ImeService extends InputMethodService {
     private final StringBuilder clipQuery = new StringBuilder();
     private TextView clipSearchView;
     private TextView clipSearchClear;
+    private TextView funcAppContentBtn;        // 四宫格应用内容:抬高/遮盖
+    private TextView funcFloatingBtn;          // 四宫格悬浮键盘:开/关
+    private View rootView;                     // 输入法根视图(悬浮圆角)
+    private float floatXDp = Float.NaN;        // 悬浮位置(拖动中实时值)
+    private float floatBottomDp = Float.NaN;
     private TextView funcSyncStatus;           // 剪贴板四宫格同步状态/反馈
     private TextView funcAutoSyncBtn;          // 剪贴板四宫格自动同步开关
     private boolean funcClipboardContext;      // 四宫格上下文:剪贴板态只同步三行
@@ -240,8 +251,9 @@ public class ImeService extends InputMethodService {
     private LinearLayout symbolTopActions;// 符号顶栏第二行:分类选择框
     private CategoryPickerView emojiCatPicker;  // 表情分类选择框(中间固定框)
     private CategoryPickerView symbolCatPicker; // 符号分类选择框(中间固定框)
-    // 表情搜索:搜索框进上栏第一行,常用搜索词占第二行,
-    // 结果贴下栏键盘区上方,退出回表情面板
+    // 表情搜索:搜索框恒占上栏第一行(组词不消失),下栏第二行
+    // 是打字候选栏(拼音候选,没组词空着不放常用词),
+    // 结果贴键盘区上方,退出回表情面板
     private LinearLayout emojiSearchBar;
     private LinearLayout emojiSearchResults;
     private EmojiGridView emojiSearchGrid;
@@ -512,6 +524,39 @@ public class ImeService extends InputMethodService {
                 || variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD;
     }
 
+    /**
+     * 应用内容开关:抬高(默认)不进全屏 extract,横竖屏都按
+     * 普通输入法报高度/insets,应用在键盘上方缩放让位;
+     * 遮盖只在横屏进 fullscreen extract 铺满盖住应用。
+     * 悬浮键盘开着恒不进 extract。横屏高度另在
+     * defaultBodyDp 按屏高封顶。
+     */
+    @Override
+    public boolean onEvaluateFullscreenMode() {
+        boolean landscape = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_LANDSCAPE;
+        return TopBarLogic.useFullscreenExtract(
+                Prefs.appContentLift(this),
+                Prefs.floatingKeyboard(this), landscape);
+    }
+
+    @Override
+    public void onWindowShown() {
+        super.onWindowShown();
+        applyFloatingWindow(); // 系统每次显示可能重置窗口属性
+    }
+
+    /** 旋转时重算高度:横屏封顶、竖屏恢复,不等下次打开键盘。 */
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        updateFullscreenMode();
+        bodyDp = defaultBodyDp();
+        if (clipSavedBodyDp > 0) clipSavedBodyDp = bodyDp;
+        applyBodyHeight();
+        applyFloatingWindow(); // 旋转后悬浮宽/位置按新屏钳制
+    }
+
     @Override
     public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
@@ -521,6 +566,8 @@ public class ImeService extends InputMethodService {
         closePanels();
         if (keysBox != null) buildKeys(); // 高度等设置改完回来即生效
         applyBodyHeight();
+        applyFloatingWindow();
+        refreshFuncSwitches();
         refreshHandle();
         invalidatePolish();
         exitTranslateMode();
@@ -990,8 +1037,9 @@ public class ImeService extends InputMethodService {
         if (bodyDp < 0) bodyDp = defaultBodyDp();
         root.addView(bodyBox, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(bodyDp)));
-        // 表情搜索栏融入顶栏第一行(覆盖候选行,组词时让给候选),
-        // 不再在 body 里单独占一行;结果区贴键盘区上方一体排版
+        // 表情搜索栏融入顶栏第一行(覆盖第一候选行,组词时也不
+        // 消失,候选走第二行),不再在 body 里单独占一行;
+        // 结果区贴键盘区上方一体排版
         emojiSearchBar = buildEmojiSearchBar();
         emojiSearchBar.setVisibility(View.GONE);
         topBar.addView(emojiSearchBar, new FrameLayout.LayoutParams(
@@ -1048,12 +1096,92 @@ public class ImeService extends InputMethodService {
         buildKeys();
         applyBodyHeight();
         refreshHandle();
+        rootView = root;
+        applyFloatingWindow();
         updateCandidates();
         return root;
     }
 
+    /**
+     * 悬浮键盘窗口:开=收窄居中、离底悬空、圆角透明窗边,
+     * 应用在两侧下方露出来;关=恢复整宽贴底方角。位置存
+     * Prefs(把手拖动改),每次应用都按当前屏钳制不出屏。
+     */
+    private void applyFloatingWindow() {
+        boolean floating = Prefs.floatingKeyboard(this);
+        if (rootView != null) {
+            if (floating) {
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(BG);
+                bg.setCornerRadius(dp(18));
+                rootView.setBackground(bg);
+                rootView.setClipToOutline(true);
+                rootView.setOutlineProvider(new ViewOutlineProvider() {
+                    @Override
+                    public void getOutline(View view, Outline outline) {
+                        outline.setRoundRect(0, 0, view.getWidth(),
+                                view.getHeight(), dp(18));
+                    }
+                });
+                rootView.setElevation(dp(12));
+            } else {
+                rootView.setBackgroundColor(BG);
+                rootView.setClipToOutline(false);
+                rootView.setOutlineProvider(null);
+                rootView.setElevation(0);
+            }
+        }
+        if (getWindow() == null) return;
+        Window window = getWindow().getWindow();
+        if (window == null) return;
+        window.setBackgroundDrawable(
+                new ColorDrawable(Color.TRANSPARENT));
+        WindowManager.LayoutParams lp = window.getAttributes();
+        android.util.DisplayMetrics dm =
+                getResources().getDisplayMetrics();
+        float screenWDp = dm.widthPixels / dm.density;
+        float screenHDp = dm.heightPixels / dm.density;
+        if (floating) {
+            if (Float.isNaN(floatXDp)) floatXDp = Prefs.floatXDp(this);
+            if (Float.isNaN(floatBottomDp)) {
+                floatBottomDp = Prefs.floatBottomDp(this);
+            }
+            float xDp = TopBarLogic.clampFloatXDp(
+                    floatXDp, screenWDp, screenHDp);
+            float totalDp = TopBarLogic.totalHeightDp(
+                    bodyDp < 0 ? defaultBodyDp() : bodyDp);
+            float bottomDp = TopBarLogic.clampFloatBottomDp(
+                    floatBottomDp, screenHDp, totalDp);
+            floatXDp = xDp;
+            floatBottomDp = bottomDp;
+            lp.width = dp(TopBarLogic.floatingWidthDp(
+                    screenWDp, screenHDp));
+            lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
+            lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            lp.x = dp(xDp);
+            lp.y = dp(bottomDp);
+        } else {
+            lp.width = WindowManager.LayoutParams.MATCH_PARENT;
+            lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
+            lp.gravity = Gravity.BOTTOM;
+            lp.x = 0;
+            lp.y = 0;
+        }
+        window.setAttributes(lp);
+    }
+
+    private float screenHeightDp() {
+        android.util.DisplayMetrics dm =
+                getResources().getDisplayMetrics();
+        return dm.heightPixels / dm.density;
+    }
+
     private float defaultBodyDp() {
-        return TopBarLogic.panelHeightDp(setHeightIdx);
+        android.util.DisplayMetrics dm =
+                getResources().getDisplayMetrics();
+        return TopBarLogic.defaultBodyDp(setHeightIdx,
+                dm.widthPixels / dm.density,
+                dm.heightPixels / dm.density);
     }
 
     /**
@@ -1177,7 +1305,9 @@ public class ImeService extends InputMethodService {
         }
         applyingState = true;
         try {
-            bodyDp = s.bodyDp;
+            // 快照可能是旋转前存的竖屏高,横屏恢复也封顶
+            bodyDp = Math.min(s.bodyDp, TopBarLogic.maxBodyDp(
+                    defaultBodyDp(), screenHeightDp()));
             applyBodyHeight();
             // 翻译子状态
             if (s.translate && !translateMode.isActive()) {
@@ -1241,12 +1371,14 @@ public class ImeService extends InputMethodService {
 
     private View buildHandleButton() {
         FrameLayout f = new FrameLayout(this);
-        f.setContentDescription("点击回到默认高度,上下拖动调整高度");
+        f.setContentDescription("点击回到默认高度,上下拖动调整高度;悬浮时拖动移动键盘,点击回默认位置");
         handleIcon = new IconView(IconView.HANDLE, 0xFF42597A);
         FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(dp(24), dp(24));
         ip.gravity = Gravity.CENTER;
         f.addView(handleIcon, ip);
+        final float[] downX = new float[1];
         final float[] downY = new float[1];
+        final float[] startFloat = new float[2]; // 悬浮拖动起始 x/离底
         final long[] downTime = new long[1];
         final float[] startBody = new float[1];
         final float[] maxAbsDy = new float[1];
@@ -1258,7 +1390,13 @@ public class ImeService extends InputMethodService {
             float density = getResources().getDisplayMetrics().density;
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    downX[0] = e.getRawX();
                     downY[0] = e.getRawY();
+                    startFloat[0] = Float.isNaN(floatXDp)
+                            ? Prefs.floatXDp(ImeService.this) : floatXDp;
+                    startFloat[1] = Float.isNaN(floatBottomDp)
+                            ? Prefs.floatBottomDp(ImeService.this)
+                            : floatBottomDp;
                     downTime[0] = e.getEventTime();
                     startBody[0] = bodyDp < 0 ? defaultBodyDp() : bodyDp;
                     maxAbsDy[0] = 0;
@@ -1276,9 +1414,30 @@ public class ImeService extends InputMethodService {
                     maxAbsDy[0] = Math.max(maxAbsDy[0], Math.abs(dyDp));
                     sampleTimes.add(e.getEventTime());
                     sampleY.add(dyDp);
-                    if (!TopBarLogic.isHandleTap(maxAbsDy[0])) {
-                        float screenDp = getResources().getDisplayMetrics()
-                                .heightPixels / density;
+                    float dxDp = (e.getRawX() - downX[0]) / density;
+                    if (Prefs.floatingKeyboard(ImeService.this)) {
+                        // 悬浮时把手拖位置(不调高):横移改 x、
+                        // 上拖离底变大;钳制在 applyFloatingWindow
+                        if (!TopBarLogic.isHandleTap(
+                                Math.max(maxAbsDy[0], Math.abs(dxDp)))) {
+                            floatXDp = startFloat[0] + dxDp;
+                            floatBottomDp = startFloat[1] - dyDp;
+                            applyFloatingWindow();
+                            Object[] arr = handleSamples(
+                                    sampleTimes, sampleY);
+                            long[] times = (long[]) arr[0];
+                            float[] ys = (float[]) arr[1];
+                            float vel = TopBarLogic
+                                    .recentVelocityDpPerSec(times, ys,
+                                            e.getEventTime(), 80);
+                            setHandleCloseArmed(TopBarLogic
+                                    .nearHandleCloseZone(dyDp,
+                                            e.getEventTime() - downTime[0],
+                                            TopBarLogic.handleDwellMs(
+                                                    times, ys), vel));
+                        }
+                    } else if (!TopBarLogic.isHandleTap(maxAbsDy[0])) {
+                        float screenDp = screenHeightDp();
                         bodyDp = TopBarLogic.dragBodyDp(startBody[0], dyDp,
                                 TopBarLogic.minBodyDp(defaultBodyDp()),
                                 TopBarLogic.maxBodyDp(
@@ -1310,19 +1469,41 @@ public class ImeService extends InputMethodService {
                             maxAbsDy[0], dyDp,
                             e.getEventTime() - downTime[0],
                             TopBarLogic.handleDwellMs(times, ys), endVel);
+                    // 悬浮横拖松手不是点击,不能回默认位置
+                    float dxDp = (e.getRawX() - downX[0]) / density;
+                    if (intent == TopBarLogic.HANDLE_INTENT_TAP
+                            && Prefs.floatingKeyboard(ImeService.this)
+                            && !TopBarLogic.isHandleTap(Math.abs(dxDp))) {
+                        intent = TopBarLogic.HANDLE_INTENT_RESIZE;
+                    }
                     handleCloseArmed = false;
                     vibrate();
                     if (intent == TopBarLogic.HANDLE_INTENT_TAP) {
                         // 点击调整键:回到默认高度(板块不动);
-                        // 回退上一步走返回键
-                        bodyDp = defaultBodyDp();
-                        applyBodyHeight();
+                        // 悬浮时回默认位置;回退上一步走返回键
+                        if (Prefs.floatingKeyboard(ImeService.this)) {
+                            floatXDp = 0;
+                            floatBottomDp =
+                                    TopBarLogic.FLOAT_DEFAULT_BOTTOM_DP;
+                            Prefs.setFloatPosDp(ImeService.this, 0,
+                                    (int) floatBottomDp);
+                            applyFloatingWindow();
+                        } else {
+                            bodyDp = defaultBodyDp();
+                            applyBodyHeight();
+                        }
                         updateCandidates();
                     } else if (intent
                             == TopBarLogic.HANDLE_INTENT_CLOSE_FLING) {
                         bodyDp = defaultBodyDp();
                         applyBodyHeight();
                         requestHideSelf(0);
+                    } else if (Prefs.floatingKeyboard(ImeService.this)) {
+                        // 悬浮拖动结束:位置记住,下次打开还在原地
+                        Prefs.setFloatPosDp(ImeService.this,
+                                Math.round(floatXDp),
+                                Math.round(floatBottomDp));
+                        updateCandidates();
                     } else {
                         // 调整高度:停在拖到的高度,拖前状态压栈
                         refreshHandle();
@@ -1338,7 +1519,10 @@ public class ImeService extends InputMethodService {
                     v.setPressed(false);
                     handleCloseArmed = false;
                     bodyDp = startBody[0];
+                    floatXDp = startFloat[0];
+                    floatBottomDp = startFloat[1];
                     applyBodyHeight();
+                    applyFloatingWindow();
                     updateCandidates();
                     return true;
                 default:
@@ -2149,7 +2333,11 @@ public class ImeService extends InputMethodService {
         composition.setLength(0);
         // 搜索时整体抬高:卡片上半+键盘下半都不挤,退出恢复
         clipSavedBodyDp = bodyDp < 0 ? defaultBodyDp() : bodyDp;
-        bodyDp = Math.max(clipSavedBodyDp, defaultBodyDp() + 130f);
+        // 抬高也封顶总高 70%:横屏 +130 会把应用又盖没
+        bodyDp = Math.min(
+                Math.max(clipSavedBodyDp, defaultBodyDp() + 130f),
+                TopBarLogic.maxBodyDp(defaultBodyDp(),
+                        screenHeightDp()));
         applyBodyHeight();
         if (stackView != null) stackView.post(this::applyClipPanelHeight);
         applyClipPanelHeight();
@@ -2589,8 +2777,9 @@ public class ImeService extends InputMethodService {
     /**
      * 面板顶栏两行统一(剪贴板/表情/符号同排版):第一行搜索框
      * (有搜索才有)+排序/类型页签,第二行分类/排序;候选与状态让位,
-     * 关掉恢复。搜索组词时两行让给候选选词,选完自动回来;
-     * 表情搜索第二行是常用搜索词。左侧四键与右侧把手/四宫格不动。
+     * 关掉恢复。剪贴板搜索组词时两行让给候选选词,选完自动
+     * 回来;表情搜索上栏恒是搜索框、下栏是打字候选栏。
+     * 左侧四键与右侧把手/四宫格不动。
      */
     private void refreshPanelChrome(boolean clipOpen) {
         if (clipTopTabs == null || clipTopActions == null) return;
@@ -2629,18 +2818,21 @@ public class ImeService extends InputMethodService {
                     ? View.VISIBLE : View.GONE);
         }
         if (emojiSearchBar != null) {
+            // 上栏恒是搜索框:组词时也不消失让位
             emojiSearchBar.setVisibility(
-                    emojiSearchMode && composition.length() == 0
+                    TopBarLogic.emojiSearchShowsSearchBar(emojiSearchMode)
                             ? View.VISIBLE : View.GONE);
         }
         boolean overlay = clipOpen || emojiOpen || symbolOpen
                 || emojiSearchMode;
         if (candScroll != null) {
-            candScroll.setVisibility(!overlay || composing
+            // 表情搜索第一行被搜索框占,候选只走第二行
+            candScroll.setVisibility(!overlay
+                    || (composing && !emojiSearchMode)
                     ? View.VISIBLE : View.INVISIBLE);
         }
         if (candScroll2 != null) {
-            // 表情搜索第二行常用搜索词走候选行2,不藏
+            // 表情搜索下栏是打字候选栏,不藏(没组词时空着)
             candScroll2.setVisibility(!overlay || composing || emojiSearchMode
                     ? View.VISIBLE : View.INVISIBLE);
         }
@@ -2796,19 +2988,39 @@ public class ImeService extends InputMethodService {
 
         generalFuncGrid = new LinearLayout(this);
         generalFuncGrid.setOrientation(LinearLayout.VERTICAL);
+        // 中列两格是开关:应用内容(抬高/遮盖)与悬浮键盘(开/关),
+        // 替掉表情/符号瓷砖——两入口底行左下本来就有,不丢;
+        // 设置保留。点开关不离面板,状态当场变(S2 蓝字下划线)。
         LinearLayout grow1 = funcGridRow();
         grow1.addView(funcTile(IconView.EDIT, "编辑", null,
                 v -> { pushNav(); showPanel(editPanel); }));
-        grow1.addView(funcTile(IconView.EMOJI, "表情", null,
-                v -> { pushNav(); showPanel(emojiPanel); }));
+        funcAppContentBtn = new TextView(this);
+        funcAppContentBtn.setTextSize(12.5f);
+        grow1.addView(funcTile(IconView.APP_LIFT, "应用内容",
+                funcAppContentBtn, v -> {
+                    vibrate();
+                    Prefs.setAppContentLift(this,
+                            !Prefs.appContentLift(this));
+                    refreshFuncSwitches();
+                    updateFullscreenMode();
+                }));
         grow1.addView(funcTile(IconView.TRANSLATE, "翻译模式", null,
                 v -> { pushNav(); enterTranslateMode(); }));
         generalFuncGrid.addView(grow1);
         LinearLayout grow2 = funcGridRow();
         grow2.addView(funcTile(IconView.CLIPBOARD, "剪贴板", null,
                 v -> { pushNav(); toggleClipboardPanel(); }));
-        grow2.addView(funcTile(IconView.SYMBOL, "符号", null,
-                v -> { pushNav(); showPanel(symbolPanel); }));
+        funcFloatingBtn = new TextView(this);
+        funcFloatingBtn.setTextSize(12.5f);
+        grow2.addView(funcTile(IconView.FLOATING, "悬浮键盘",
+                funcFloatingBtn, v -> {
+                    vibrate();
+                    Prefs.setFloatingKeyboard(this,
+                            !Prefs.floatingKeyboard(this));
+                    refreshFuncSwitches();
+                    updateFullscreenMode();
+                    applyFloatingWindow();
+                }));
         grow2.addView(funcTile(IconView.SETTINGS, "设置", null,
                 v -> openSettings()));
         generalFuncGrid.addView(grow2);
@@ -2860,6 +3072,7 @@ public class ImeService extends InputMethodService {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         refreshTradBtn();
         refreshFuncContext();
+        refreshFuncSwitches();
         return panel;
     }
 
@@ -2924,6 +3137,22 @@ public class ImeService extends InputMethodService {
         if (clipFuncGrid != null) {
             clipFuncGrid.setVisibility(funcClipboardContext
                     ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    /** 四宫格两开关状态:抬高/开=S2 蓝字下划线,遮盖/关=灰字。 */
+    private void refreshFuncSwitches() {
+        if (funcAppContentBtn != null) {
+            boolean lift = Prefs.appContentLift(this);
+            funcAppContentBtn.setText(lift ? "抬高" : "遮盖");
+            styleSelectedText(funcAppContentBtn, lift,
+                    BLUE_DEEP, MUTED);
+        }
+        if (funcFloatingBtn != null) {
+            boolean on = Prefs.floatingKeyboard(this);
+            funcFloatingBtn.setText(on ? "开" : "关");
+            styleSelectedText(funcFloatingBtn, on,
+                    BLUE_DEEP, MUTED);
         }
     }
 
@@ -4449,32 +4678,7 @@ public class ImeService extends InputMethodService {
             // 无组词:特殊态预览占第二行中段(左侧四键照常);
             // 空闲两行混排短语/表情,不显示剪贴板胶囊、不放标点条
             if (emojiSearchMode) {
-                // 第二行放常用搜索词,点按直接搜,不放提示句
-                for (String kw : new String[]{"开心", "爱心", "大拇指",
-                        "猫", "吃", "生日", "笑", "哭"}) {
-                    TextView chip = new TextView(this);
-                    chip.setText(kw);
-                    chip.setTextSize(13);
-                    chip.setGravity(Gravity.CENTER);
-                    chip.setSingleLine(true);
-                    chip.setIncludeFontPadding(false);
-                    chip.setPadding(dp(13), 0, dp(13), 0);
-                    styleSelectedText(chip, kw.contentEquals(emojiQuery),
-                            BLUE_DEEP, MUTED);
-                    LinearLayout.LayoutParams cp =
-                            new LinearLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
-                    cp.setMargins(dp(1), 0, dp(1), 0);
-                    chip.setLayoutParams(cp);
-                    chip.setOnClickListener(v -> {
-                        vibrate();
-                        emojiQuery.setLength(0);
-                        emojiQuery.append(kw);
-                        refreshEmojiSearch();
-                        updateCandidates();
-                    });
-                    candidateRow2.addView(chip);
-                }
+                // 下栏是打字候选栏:没组词就空着,不放常用搜索词
             } else if (voiceText != null) {
                 // 语音四行紧凑拼齐:上排原文两行,下排优化结果两行;
                 // 优化入口是右下四宫格位置的无字图标
@@ -4489,8 +4693,35 @@ public class ImeService extends InputMethodService {
             }
             return;
         }
-        // 组词(0.0.27 两排自适应;翻译模式组词时两行临时回候选,
-        // 选词进原文后恢复原文/译文):第一行按热度排(热词+个人
+        if (TopBarLogic.emojiSearchShowsCandidates(
+                emojiSearchMode, true)) {
+            // 表情搜索组词:上栏搜索框不动,下栏一排拼音候选
+            // (智能序,首选蓝字下划线在最前,空格选它进查询串;
+            // 点候选同样进查询串过滤,不上屏)
+            for (int i = 0; i < candidates.size(); i++) {
+                candidateRow2.addView(
+                        candidateView(candidates.get(i), i == 0));
+            }
+            return;
+        }
+        if (TopBarLogic.translateShowsCandidates(
+                translateMode.isActive(), true)) {
+            // 翻译组词:输入行保留原文不动(同表情搜索上栏搜索框),
+            // 另一行一排拼音候选(智能序,首选蓝字下划线在最前,
+            // 空格/点选进原文缓冲,不上屏);选完恢复原文/译文双行。
+            // 两行全变候选会把原文顶没,打字时看不见在翻什么。
+            int inputRow = translateMode.inputRow();
+            addTranslateRow(inputRow,
+                    inputRow == 0 ? candidateRow : candidateRow2);
+            LinearLayout candRow = TopBarLogic.translateCandidateRow(
+                    inputRow) == 0 ? candidateRow : candidateRow2;
+            for (int i = 0; i < candidates.size(); i++) {
+                candRow.addView(
+                        candidateView(candidates.get(i), i == 0));
+            }
+            return;
+        }
+        // 组词(0.0.27 两排自适应):第一行按热度排(热词+个人
         // 使用次数+上下文;首字母/混打时是整句,空格上首选整句),
         // 第二行按打法分工——全拼精准音、混打精准音段、首字母/
         // 简拼次优整句+首段词(分段选后剩余继续组词),与上排
@@ -6528,7 +6759,8 @@ public class ImeService extends InputMethodService {
                 CHEVRON_DOWN = 5, CHEVRON_RIGHT = 6, EDIT = 7, TRANSLATE = 8,
                 SYMBOL = 9, SEARCH = 10, BACK = 11, CHEVRON_UP = 12,
                 HANDLE = 13, OPTIMIZE = 14, MENU_BACK = 15,
-                MENU_EXPAND = 16, TRAD = 17, MENU_VOICE = 18; // ∧○∨/优化/四宫格返回/展开/繁简
+                MENU_EXPAND = 16, TRAD = 17, MENU_VOICE = 18,
+                APP_LIFT = 19, FLOATING = 20; // ∧○∨/优化/四宫格返回/展开/繁简
         private int type;
         private int color;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -6728,6 +6960,40 @@ public class ImeService extends InputMethodService {
                     Paint.FontMetrics fm = paint.getFontMetrics();
                     canvas.drawText("#", cx,
                             cy - (fm.ascent + fm.descent) / 2f, paint);
+                    break;
+                case APP_LIFT: // 应用窗 + 上箭头(内容抬高让位)
+                    canvas.drawRoundRect(new RectF(cx - 8.5f * u,
+                            cy - 1 * u, cx + 8.5f * u, cy + 9 * u),
+                            2 * u, 2 * u, paint);
+                    p.moveTo(cx, cy + 5.5f * u);
+                    p.lineTo(cx, cy - 8.5f * u);
+                    p.moveTo(cx - 3.8f * u, cy - 4.8f * u);
+                    p.lineTo(cx, cy - 8.8f * u);
+                    p.lineTo(cx + 3.8f * u, cy - 4.8f * u);
+                    canvas.drawPath(p, paint);
+                    break;
+                case FLOATING: // 小键盘窗悬空:后窗错位 + 前窗键点
+                    canvas.drawRoundRect(new RectF(cx - 4 * u,
+                            cy - 9.5f * u, cx + 9.5f * u, cy + 1 * u),
+                            2.4f * u, 2.4f * u, paint);
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setColor(TOPBAR);
+                    canvas.drawRoundRect(new RectF(cx - 9.5f * u,
+                            cy - 2.5f * u, cx + 5.5f * u, cy + 9 * u),
+                            2.4f * u, 2.4f * u, paint);
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setColor(color);
+                    canvas.drawRoundRect(new RectF(cx - 9.5f * u,
+                            cy - 2.5f * u, cx + 5.5f * u, cy + 9 * u),
+                            2.4f * u, 2.4f * u, paint);
+                    paint.setStyle(Paint.Style.FILL);
+                    for (int r = 0; r < 2; r++) {
+                        for (int c = 0; c < 3; c++) {
+                            canvas.drawCircle(cx + (-6 + c * 4) * u,
+                                    cy + (1.5f + r * 4) * u, 1.05f * u,
+                                    paint);
+                        }
+                    }
                     break;
                 case SEARCH: // 放大镜
                     canvas.drawCircle(cx - 2.5f * u, cy - 2.5f * u, 6.5f * u, paint);

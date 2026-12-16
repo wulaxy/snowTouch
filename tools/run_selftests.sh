@@ -69,7 +69,6 @@ for f in tools/*Test.java; do
     V12SelfTest)       args="assets/opencc.txt" ;;
     VoiceCorrectSelfTest) args="assets/pinyin.txt" ;;
     DictCatsSelfTest)  args="assets/pinyin.txt assets/dict-cats.txt" ;;
-    DictBrowseSelfTest) args="assets/pinyin.txt assets/dict-cats.txt" ;;
     *)                 args="" ;;
   esac
   echo "=== $name ==="

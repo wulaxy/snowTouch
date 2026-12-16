@@ -35,8 +35,9 @@ public class Vad {
     }
 
     public SpeechSegment front() {
-        Object[] segment = front(ptr);
-        return new SpeechSegment((Integer) segment[0], (float[]) segment[1]);
+        // native 直接构造并返回 SpeechSegment(构造签名 (J[F)V),
+        // 不是 Object[];声明错了会在 native 里 NoSuchMethodError。
+        return front(ptr);
     }
 
     public void clear() {
@@ -75,7 +76,7 @@ public class Vad {
     private native boolean empty(long ptr);
     private native void pop(long ptr);
     private native void clear(long ptr);
-    private native Object[] front(long ptr);
+    private native SpeechSegment front(long ptr);
     private native boolean isSpeechDetected(long ptr);
     private native void reset(long ptr);
     private native void flush(long ptr);

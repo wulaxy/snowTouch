@@ -281,6 +281,83 @@ public final class TopBarLogic {
         return 4 * ImeSettings.keyHeightDp(heightIdx) + 27;
     }
 
+    // ---------- 横屏适配 ----------
+    // 竖屏默认总高 317dp(顶栏81+body219+边距)放到横屏
+    // (屏高约 360-430dp)占屏 75-88%,应用只剩一条缝,看着
+    // 就像没被当输入法、直接盖在应用上。横屏默认总高封顶
+    // 屏高 68%:366dp 屏总高约 249dp(body 约 151,每行键
+    // 约 36dp,横屏键宽不怕矮),应用还露三成;拖动上限仍
+    // 70%,想再高自己拖。竖屏/方形屏不变。
+    public static final float LANDSCAPE_MAX_TOTAL_RATIO = 0.68f;
+    /** 横屏 body 下限:屏再矮也不把键压没(总高约 218dp)。 */
+    public static final float LANDSCAPE_MIN_BODY_DP = 120f;
+
+    public static boolean isLandscape(float screenWDp, float screenHDp) {
+        return screenWDp > screenHDp && screenHDp > 0;
+    }
+
+    /**
+     * 默认 body 高:竖屏用设置档位原值;横屏按屏高封顶,
+     * 高度档位在封顶内仍生效(特高档横屏也只到封顶)。
+     */
+    public static float defaultBodyDp(int heightIdx,
+                                      float screenWDp, float screenHDp) {
+        float portrait = panelHeightDp(heightIdx);
+        if (!isLandscape(screenWDp, screenHDp)) return portrait;
+        float cap = screenHDp * LANDSCAPE_MAX_TOTAL_RATIO
+                - TOPBAR_DP - 1 - BOTTOM_PAD_DP;
+        return Math.max(LANDSCAPE_MIN_BODY_DP,
+                Math.min(portrait, cap));
+    }
+
+    /**
+     * 应用内容开关(四宫格「应用内容」):抬高=不用全屏 extract,
+     * 系统按普通输入法报高度与 insets,应用在键盘上方缩放
+     * 让位(竖屏一直这样);遮盖=横屏进 fullscreen extract,
+     * 输入法窗口铺满全屏、顶部塞抽取编辑框,应用不被上移。
+     * 竖屏恒抬高不进 extract;悬浮键盘开着也恒不进——悬浮
+     * 本就是小窗盖在应用上,再铺满全屏就自相矛盾了。
+     */
+    public static boolean useFullscreenExtract(boolean liftAppContent,
+                                               boolean floating,
+                                               boolean landscape) {
+        return landscape && !liftAppContent && !floating;
+    }
+
+    // ---------- 悬浮键盘 ----------
+    // 窗口收窄居中、离底悬空、圆角,应用在两侧/下方露出来,
+    // 点窗外是应用自己的。竖屏宽 88%(412dp 屏约 363dp,键
+    // 还够大),横屏宽 60% 封顶 560dp(800dp 屏约 480dp)。
+    // 位置靠 ∧○∨ 把手拖动(悬浮时把手改拖位置,不再调高),
+    // 点把手回默认位(居中、离底 28dp),快甩关闭不变。
+    public static final float FLOAT_DEFAULT_BOTTOM_DP = 28f;
+
+    public static float floatingWidthDp(float screenWDp,
+                                        float screenHDp) {
+        if (screenWDp <= 0) return 320f;
+        if (isLandscape(screenWDp, screenHDp)) {
+            return Math.min(screenWDp * 0.60f, 560f);
+        }
+        return Math.min(screenWDp * 0.88f, screenWDp - 24f);
+    }
+
+    /** 悬浮横向偏移钳制:窗边不许出屏(留 4dp)。 */
+    public static float clampFloatXDp(float xDp, float screenWDp,
+                                      float screenHDp) {
+        float max = Math.max(0f,
+                (screenWDp - floatingWidthDp(screenWDp, screenHDp)) / 2f
+                        - 4f);
+        return Math.max(-max, Math.min(max, xDp));
+    }
+
+    /** 悬浮离底钳制:不沉底下、不把顶栏顶出屏(留 8dp)。 */
+    public static float clampFloatBottomDp(float bottomDp,
+                                           float screenHDp,
+                                           float totalHeightDp) {
+        float max = Math.max(8f, screenHDp - totalHeightDp - 8f);
+        return Math.max(8f, Math.min(max, bottomDp));
+    }
+
     /** 某页 body 内固定栏占高(只有搜索栏;翻译复用顶栏占 0)。 */
     public static int pageBarDp(int page) {
         if (page == PAGE_EMOJI_SEARCH) return SEARCH_BAR_DP;
@@ -361,7 +438,10 @@ public final class TopBarLogic {
     // 中间两行各一种语言都可点选输入(输入行选中态,另一行译文,
     // 译文行尾上屏胶囊)。右侧两列并排:语言框(上/下点选该行
     // 语言、中间 ⇄ 互换)在左,∧○∨ 调整键+四宫格在最右常驻
-    // 不让位,中间双行只收窄一列不重叠。组词时两行临时回候选。
+    // 不让位,中间双行只收窄一列不重叠。组词时输入行保留原文,
+    // 另一行临时放一排拼音候选(同表情搜索:上栏搜索框不动、
+    // 下栏候选;翻译输入行可在上也可在下,候选走另一行),
+    // 两行全变候选会把原文/译文顶没,打字时看不见在翻什么。
     /** 右侧语言切换框宽 dp(与把手/四宫格同宽,整高 81)。 */
     public static final int TRANSLATE_LANG_W_DP = RIGHT_BTN_W_DP;
     /** 翻译时右侧总宽:语言框 + 调整/四宫格列。 */
@@ -380,6 +460,22 @@ public final class TopBarLogic {
         return active && !composing;
     }
 
+    /** 翻译模式:输入行恒显示原文,组词时也不被候选顶没。 */
+    public static boolean translateShowsInputRow(boolean active) {
+        return active;
+    }
+
+    /** 翻译模式组词:非输入行显示一排拼音候选。 */
+    public static boolean translateShowsCandidates(boolean active,
+                                                   boolean composing) {
+        return active && composing;
+    }
+
+    /** 翻译组词时候选所在行:输入行的另一行(0↔1)。 */
+    public static int translateCandidateRow(int inputRow) {
+        return inputRow == 0 ? 1 : 0;
+    }
+
     /** 翻译模式:语言框与把手/四宫格并排同显,不互相让位。 */
     public static boolean translateShowsLangBox(boolean translateActive) {
         return translateActive;
@@ -388,6 +484,22 @@ public final class TopBarLogic {
     /** 调整键/四宫格常驻:翻译态也显示。 */
     public static boolean rightControlsVisible(boolean translateActive) {
         return true;
+    }
+
+    // ---------- 表情搜索顶栏两栏 ----------
+    // 上栏恒是搜索框(组词时也不让位消失),下栏是打字候选栏:
+    // 组词时露拼音候选(智能首选在最前,空格选它进查询串),
+    // 没组词时下栏空着,不放常用搜索词。
+
+    /** 表情搜索:上栏显示搜索框,组词与否都显示。 */
+    public static boolean emojiSearchShowsSearchBar(boolean active) {
+        return active;
+    }
+
+    /** 表情搜索:下栏显示拼音候选(仅组词时有候选内容)。 */
+    public static boolean emojiSearchShowsCandidates(boolean active,
+                                                     boolean composing) {
+        return active && composing;
     }
 
     // ---------- 空闲两行混排(0.0.25) ----------

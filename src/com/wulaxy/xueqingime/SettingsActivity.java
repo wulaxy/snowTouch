@@ -17,9 +17,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.text.Editable;
 import android.text.InputType;
-import android.text.TextWatcher;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.Window;
@@ -105,18 +103,6 @@ public class SettingsActivity extends Activity {
     private int settingPage;
     private LinearLayout currentGroup; // 当前页的行分组容器
     private LinearLayout dictList; // 词典分类行容器(排序后重建)
-    // 词典条目浏览:搜拼音/汉字看条目排序(懒加载,进词典页才读资产)
-    private int dictPageIdx = -1;
-    private EditText dictSearch;
-    private TextView dictBrowseStatus;
-    private LinearLayout dictBrowseList;
-    private final List<TextView> dictSortChips = new ArrayList<>();
-    private int dictSortMode = DictBrowse.SORT_DICT;
-    private List<DictBrowse.Row> dictRows; // 字典序全表,null=还没读
-    private final List<List<DictBrowse.Row>> dictOrdered = new ArrayList<>();
-    private boolean dictBrowseLoading;
-    private final Runnable dictSearchRun = this::refreshDictBrowse;
-
     private String versionName() {
         try {
             String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
@@ -337,11 +323,15 @@ public class SettingsActivity extends Activity {
         LinearLayout dictSec = section(root, "词典");
         dictList = new LinearLayout(this);
         dictList.setOrientation(LinearLayout.VERTICAL);
+        // section() 的分组容器默认 GONE,靠 rowBase 露面;但
+        // buildDictRows 把 currentGroup 换成 dictList,rowBase 只
+        // 把 dictList 本身设 VISIBLE,父容器仍 GONE——0.0.46
+        // 真机词典页只有条目浏览、分类行整组看不见就是这个。
+        // 分类是本页第一组,必须显式把父容器露出来。
+        currentGroup.setVisibility(View.VISIBLE);
         currentGroup.addView(dictList);
         buildDictRows();
         note(dictSec, "越靠前越优先;关掉只影响这类专有词。");
-        dictPageIdx = settingPages.size() - 1;
-        buildDictBrowse(dictSec);
 
         // ---------- 语音 ----------
         LinearLayout voiceSec = section(root, "语音");
@@ -389,7 +379,7 @@ public class SettingsActivity extends Activity {
                 });
         polishBase = field(polishSec, "服务地址", Prefs.polishBase(this), false);
         polishModel = field(polishSec, "模型", Prefs.polishModel(this), false);
-        polishKey = field(polishSec, "API Key · 只存本机,不进备份",
+        polishKey = field(polishSec, "API Key · 随完全体备份到坚果云",
                 Prefs.polishKey(this), true);
         polishPrompt = promptField(polishSec, "提示词 · 清空用默认",
                 Prefs.polishPrompt(this), VoicePolish.DEFAULT_PROMPT, 3);
@@ -423,7 +413,7 @@ public class SettingsActivity extends Activity {
 
         // ---------- 剪贴板与同步 ----------
         LinearLayout syncSec = section(root, "剪贴板与同步");
-        switchRow(syncSec, "自动同步", "只同步手动上传的云端条目,本地不同步",
+        switchRow(syncSec, "自动同步", "日常同步只同步手动上传的云端条目;完全体备份另算",
                 () -> Prefs.autoSync(this), v -> Prefs.setAutoSync(this, v));
         divider(syncSec);
         cycleRow(syncSec, "历史条数上限", null,
@@ -447,7 +437,7 @@ public class SettingsActivity extends Activity {
                 });
         davBase = field(syncSec, "WebDAV 地址", Prefs.webdavBase(this), false);
         davUser = field(syncSec, "坚果云账号", Prefs.webdavUser(this), false);
-        davPass = field(syncSec, "应用密码 · 不是登录密码,只存本机",
+        davPass = field(syncSec, "应用密码 · 不是登录密码,随完全体备份",
                 Prefs.webdavPassword(this), true);
         buttonRow(syncSec,
                 button("保存", true, v -> {
@@ -507,13 +497,23 @@ public class SettingsActivity extends Activity {
                             toast("已清空");
                         }));
         divider(data);
-        actionRow(data, "导出备份", v -> {
-            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-            i.addCategory(Intent.CATEGORY_OPENABLE);
-            i.setType("application/json");
-            i.putExtra(Intent.EXTRA_TITLE, "xueqing-ime-backup.json");
-            startActivityForResult(i, REQ_EXPORT);
-        });
+        actionRow(data, "导出完全体备份", v ->
+                confirm("导出完全体备份?",
+                        "备份文件含全部设置、学习、短语、剪贴板本地+云端"
+                                + "条目、纠错 API Key 和坚果云应用密码。"
+                                + "谁拿到这个文件谁能看能用,不要发给别人、"
+                                + "不要传网盘公开链接。图片文件本体不在"
+                                + "导出文件里(坚果云备份才含)。",
+                        () -> {
+                            saveDav();
+                            savePolish();
+                            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                            i.addCategory(Intent.CATEGORY_OPENABLE);
+                            i.setType("application/json");
+                            i.putExtra(Intent.EXTRA_TITLE,
+                                    "xueqing-ime-backup.json");
+                            startActivityForResult(i, REQ_EXPORT);
+                        }));
         divider(data);
         actionRow(data, "导入备份", v -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -550,22 +550,48 @@ public class SettingsActivity extends Activity {
                     toast("已清空");
                 }));
         divider(data);
-        actionRow(data, "备份到坚果云", v -> {
+        actionRow(data, "完全体备份到坚果云", v -> {
             saveDav();
+            savePolish();
             if (!Prefs.webdavConfigured(this)) {
                 toast("先在同步页填坚果云账号和应用密码");
                 return;
             }
-            toast("备份中…");
-            new Thread(() -> {
-                try {
-                    Prefs.webdav(this).uploadFile(WebDavClient.BACKUP_FILE,
-                            Prefs.exportBackup(this), null);
-                    main.post(() -> toast("已备份到坚果云"));
-                } catch (Exception e) {
-                    main.post(() -> toast("备份失败:" + e.getMessage()));
-                }
-            }).start();
+            confirm("完全体备份到坚果云?",
+                    "这次备份含全部设置、学习、短语、剪贴板本地+云端"
+                            + "条目和图片、纠错 API Key、坚果云应用密码,"
+                            + "都明文存在你自己的坚果云 xueqing-ime/ 里。"
+                            + "坚果云账号或应用密码泄露,对方就能看到这些。"
+                            + "日常同步不受影响,仍只同步手动选的云端条目。",
+                    () -> {
+                        toast("备份中…");
+                        new Thread(() -> {
+                            try {
+                                WebDavClient dav = Prefs.webdav(this);
+                                // 图片文件本体先传(本地图也传,上限 20MB),
+                                // backup.json 最后传,不指向缺失文件
+                                int imgs = 0;
+                                for (ClipboardData.ImageEntry e
+                                        : Prefs.clipImages(this)) {
+                                    byte[] imgData = ClipImages
+                                            .readBytesForBackup(this, e);
+                                    if (imgData != null) {
+                                        dav.uploadImage(e.fileName(), imgData,
+                                                e.mime);
+                                        imgs++;
+                                    }
+                                }
+                                dav.uploadFile(WebDavClient.BACKUP_FILE,
+                                        Prefs.exportBackup(this), null);
+                                int doneImgs = imgs;
+                                main.post(() -> toast("已完全体备份到坚果云"
+                                        + "(图片 " + doneImgs + " 张)"));
+                            } catch (Exception e) {
+                                main.post(() -> toast("备份失败:"
+                                        + e.getMessage()));
+                            }
+                        }).start();
+                    });
         });
         divider(data);
         actionRow(data, "从坚果云恢复", v -> {
@@ -574,29 +600,49 @@ public class SettingsActivity extends Activity {
                 toast("先在同步页填坚果云账号和应用密码");
                 return;
             }
-            confirm("从坚果云恢复?",
-                    "设置会被备份覆盖,学习和云端剪贴板按条合并,本地条目不动。",
+            confirm("从坚果云完全体恢复?",
+                    "设置、纠错配置(含 API Key)、坚果云账号密码会被"
+                            + "备份覆盖;学习、统计、剪贴板本地+云端条目"
+                            + "按条合并(本机独有的保留,同文取新的状态),"
+                            + "缺失的剪贴板图片自动下载。",
                     () -> new Thread(() -> {
                         try {
-                            WebDavClient.RemoteFile f = Prefs.webdav(this)
+                            WebDavClient dav = Prefs.webdav(this);
+                            WebDavClient.RemoteFile f = dav
                                     .downloadFile(WebDavClient.BACKUP_FILE);
                             if (f == null) {
                                 main.post(() -> toast("坚果云里还没有备份"));
                                 return;
                             }
                             String msg = Prefs.importBackup(this, f.body);
+                            int imgs = 0;
+                            for (ClipboardData.ImageEntry e
+                                    : Prefs.clipImages(this)) {
+                                if (ClipImages.file(this, e).exists()) {
+                                    continue;
+                                }
+                                byte[] imgData = dav.downloadImage(e.fileName(),
+                                        ClipboardData.IMAGE_LOCAL_MAX_BYTES);
+                                if (imgData != null && ClipImages
+                                        .saveBytesForBackup(this, e, imgData)) {
+                                    imgs++;
+                                }
+                            }
+                            String done = msg + (imgs > 0
+                                    ? "图片补回 " + imgs + " 张。" : "");
                             main.post(() -> {
-                                toast(msg);
-                                refreshClipList();
-                                refreshHeaderStatus();
+                                toast(done);
+                                recreate(); // 设置已变,整页按新值重画
                             });
                         } catch (Exception e) {
                             main.post(() -> toast("恢复失败:" + e.getMessage()));
                         }
                     }).start());
         });
-        note(data, "总体备份含设置、学习、短语、表情统计和手动选的云端"
-                + "剪贴板条目;本地条目不进备份。密码和 API Key 不含。");
+        note(data, "完全体备份含全部设置、学习、短语、表情统计、"
+                + "剪贴板本地+云端条目、纠错 API Key 和坚果云应用密码,"
+                + "明文存你自己的坚果云;账号泄露对方全能看到。"
+                + "日常同步仍只同步手动选的云端条目。");
 
         // ---------- 关于 ----------
         LinearLayout about = section(root, "关于");
@@ -674,7 +720,16 @@ public class SettingsActivity extends Activity {
                 }
             }).start();
         } else if (requestCode == REQ_IMPORT) {
-            new Thread(() -> {
+            confirm("导入完全体备份?",
+                    "设置、纠错配置(含 API Key)、坚果云账号密码会被"
+                            + "备份覆盖;学习、统计、剪贴板本地+云端条目"
+                            + "按条合并,本机独有的保留。",
+                    () -> importBackupFile(uri));
+        }
+    }
+
+    private void importBackupFile(Uri uri) {
+        new Thread(() -> {
                 try (InputStream in = getContentResolver().openInputStream(uri)) {
                     if (in == null) throw new IllegalStateException("打不开文件");
                     ByteArrayOutputStream buf = new ByteArrayOutputStream();
@@ -691,7 +746,6 @@ public class SettingsActivity extends Activity {
                     main.post(() -> toast("导入失败:" + e.getMessage()));
                 }
             }).start();
-        }
     }
 
     private void confirm(String title, String msg, Runnable ok) {
@@ -1043,213 +1097,6 @@ public class SettingsActivity extends Activity {
         currentGroup = savedGroup;
     }
 
-    /**
-     * 词典条目浏览区:字典排序预览做成真功能。搜拼音(weixin)
-     * 或汉字(微信),看条目在字典里的真实顺序与词频分;三种
-     * 看法——字典序(key 字母序、同音按分降序,文件原序)、
-     * 分数高→低、分数低→高。数据懒加载:第一次进词典页才
-     * 在后台读 assets/pinyin.txt,不拖设置页打开。
-     */
-    private void buildDictBrowse(LinearLayout body) {
-        LinearLayout wrap = new LinearLayout(this);
-        wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setPadding(dp(14), dp(11), dp(14), dp(12));
-        applyBubble(wrap, Color.WHITE, 20, 2);
-        TextView title = text("条目浏览", 14.5f, INK);
-        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        title.setPadding(0, 0, 0, 0);
-        title.setPadding(0, 0, 0, dp(8));
-        wrap.addView(title);
-
-        dictSearch = new EditText(this);
-        dictSearch.setHint("搜拼音或汉字,如 weixin / 微信");
-        dictSearch.setHintTextColor(0xFFA9BCD4);
-        dictSearch.setTextColor(INK);
-        dictSearch.setTextSize(13.5f);
-        dictSearch.setSingleLine(true);
-        dictSearch.setBackground(roundedBg(0xFFF2F7FD, 0, 12));
-        dictSearch.setPadding(dp(12), dp(10), dp(12), dp(10));
-        dictSearch.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(
-                    CharSequence s, int a, int b, int c) {}
-            @Override public void onTextChanged(
-                    CharSequence s, int a, int b, int c) {
-                main.removeCallbacks(dictSearchRun);
-                main.postDelayed(dictSearchRun, 150);
-            }
-            @Override public void afterTextChanged(Editable s) {}
-        });
-        wrap.addView(dictSearch, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        LinearLayout chips = new LinearLayout(this);
-        chips.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams chipsLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        chipsLp.setMargins(0, dp(8), 0, dp(2));
-        for (int i = 0; i < DictBrowse.SORT_LABELS.length; i++) {
-            final int mode = i;
-            TextView chip = text(DictBrowse.SORT_LABELS[i], 13, SUB);
-            chip.setGravity(Gravity.CENTER);
-            chip.setPadding(dp(6), dp(7), dp(6), dp(7));
-            chip.setOnClickListener(v -> {
-                dictSortMode = mode;
-                paintDictSortChips();
-                refreshDictBrowse();
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.setMargins(dp(8), 0, 0, 0);
-            chips.addView(chip, lp);
-            dictSortChips.add(chip);
-        }
-        wrap.addView(chips, chipsLp);
-        paintDictSortChips();
-
-        dictBrowseStatus = text("进这一页才读词典…", 12, SUB);
-        dictBrowseStatus.setPadding(dp(2), dp(6), dp(2), dp(4));
-        wrap.addView(dictBrowseStatus);
-        dictBrowseList = new LinearLayout(this);
-        dictBrowseList.setOrientation(LinearLayout.VERTICAL);
-        wrap.addView(dictBrowseList);
-
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, 0, 0, dp(12));
-        body.addView(wrap, lp);
-    }
-
-    /** 排序看法选中态:S2 蓝字+下划线,无底色(与全局选中态一致)。 */
-    private void paintDictSortChips() {
-        for (int i = 0; i < dictSortChips.size(); i++) {
-            TextView chip = dictSortChips.get(i);
-            boolean sel = i == dictSortMode;
-            chip.setTextColor(sel ? BLUE_DEEP : SUB);
-            chip.setTypeface(sel
-                    ? Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    : Typeface.DEFAULT);
-            int flags = chip.getPaintFlags();
-            chip.setPaintFlags(sel
-                    ? flags | Paint.UNDERLINE_TEXT_FLAG
-                    : flags & ~Paint.UNDERLINE_TEXT_FLAG);
-            // S2 无底色:只有按下瞬间浅蓝反馈,不做药丸底
-            StateListDrawable chipBg = new StateListDrawable();
-            chipBg.addState(new int[]{android.R.attr.state_pressed},
-                    roundedBg(TINT, 0, 12));
-            chipBg.addState(new int[]{}, roundedBg(0x00000000, 0, 12));
-            chip.setBackground(chipBg);
-        }
-    }
-
-    /** 第一次进词典页才后台读条目,读完按当前搜索词刷新。 */
-    private void ensureDictBrowseLoaded() {
-        if (dictRows != null || dictBrowseLoading) return;
-        dictBrowseLoading = true;
-        if (dictBrowseStatus != null) dictBrowseStatus.setText("读词典中…");
-        new Thread(() -> {
-            try {
-                List<DictBrowse.Row> rows;
-                try (InputStream in = getAssets().open("pinyin.txt")) {
-                    rows = DictBrowse.parse(in);
-                }
-                try (InputStream in = getAssets().open("dict-cats.txt")) {
-                    DictBrowse.applyCats(rows, in);
-                } catch (Exception ignored) {
-                    // 没有分类资产也照常浏览,只是不标分类
-                }
-                main.post(() -> {
-                    dictRows = rows;
-                    dictBrowseLoading = false;
-                    refreshDictBrowse();
-                });
-            } catch (Exception e) {
-                main.post(() -> {
-                    dictBrowseLoading = false;
-                    if (dictBrowseStatus != null) {
-                        dictBrowseStatus.setText("词典读不出来:" + e.getMessage());
-                    }
-                });
-            }
-        }, "dict-browse-load").start();
-    }
-
-    /** 当前排序看法下的全表(算一次缓存,字典序就是原表)。 */
-    private List<DictBrowse.Row> dictOrderedRows() {
-        while (dictOrdered.size() <= dictSortMode) dictOrdered.add(null);
-        List<DictBrowse.Row> ordered = dictOrdered.get(dictSortMode);
-        if (ordered == null) {
-            ordered = DictBrowse.sorted(dictRows, dictSortMode);
-            dictOrdered.set(dictSortMode, ordered);
-        }
-        return ordered;
-    }
-
-    /** 按搜索词+排序看法刷新条目列表(最多露 60 条,总数照报)。 */
-    private void refreshDictBrowse() {
-        if (dictBrowseList == null) return;
-        if (dictRows == null) {
-            ensureDictBrowseLoaded();
-            return;
-        }
-        String q = dictSearch == null ? "" : dictSearch.getText().toString();
-        DictBrowse.Result r = DictBrowse.search(dictOrderedRows(), q, 60);
-        // 状态行只报当下有用的:搜索时报命中,没搜时报全表规模
-        if (DictBrowse.normalizeQuery(q).isEmpty()) {
-            dictBrowseStatus.setText(String.format(Locale.CHINA,
-                    "共 %,d 个拼音 · %,d 条",
-                    DictBrowse.keyCount(dictRows), dictRows.size()));
-        } else {
-            dictBrowseStatus.setText(String.format(Locale.CHINA,
-                    "命中 %,d 条%s", r.total,
-                    r.total > r.rows.size()
-                            ? " · 显示前 " + r.rows.size() + " 条" : ""));
-        }
-        dictBrowseList.removeAllViews();
-        if (r.rows.isEmpty()) {
-            TextView empty = text("没找到。换个拼音或汉字试试。", 13, SUB);
-            empty.setPadding(dp(2), dp(8), dp(2), dp(8));
-            dictBrowseList.addView(empty);
-            return;
-        }
-        for (int i = 0; i < r.rows.size(); i++) {
-            DictBrowse.Row row = r.rows.get(i);
-            if (i > 0) {
-                View line = new View(this);
-                line.setBackgroundColor(0xFFE3ECF6);
-                dictBrowseList.addView(line, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        Math.max(1, dp(0.75f))));
-            }
-            LinearLayout item = new LinearLayout(this);
-            item.setOrientation(LinearLayout.HORIZONTAL);
-            item.setGravity(Gravity.CENTER_VERTICAL);
-            item.setPadding(dp(2), dp(7), dp(2), dp(7));
-            TextView key = text(row.key, 13, BLUE_DEEP);
-            key.setSingleLine(true);
-            key.setEllipsize(TextUtils.TruncateAt.END);
-            key.setPadding(0, 0, dp(8), 0);
-            item.addView(key, new LinearLayout.LayoutParams(
-                    dp(96), ViewGroup.LayoutParams.WRAP_CONTENT));
-            LinearLayout texts = new LinearLayout(this);
-            texts.setOrientation(LinearLayout.VERTICAL);
-            TextView word = text(row.word, 15, INK);
-            word.setPadding(0, 0, 0, 0);
-            texts.addView(word);
-            String cats = row.catLabels();
-            TextView meta = text(String.format(Locale.CHINA,
-                    "%.2f 分 · 同音第 %d%s", row.score, row.rankInKey,
-                    cats.isEmpty() ? "" : " · " + cats), 11.5f, SUB);
-            meta.setPadding(0, dp(1), 0, 0);
-            texts.addView(meta);
-            item.addView(texts, new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            dictBrowseList.addView(item);
-        }
-    }
-
     private LinearLayout section(LinearLayout root, String name) {
         String shortName = name.replace("语音纠错", "纠错")
                 .replace("剪贴板与同步", "同步");
@@ -1301,10 +1148,12 @@ public class SettingsActivity extends Activity {
 
     private void selectSettingPage(int idx) {
         settingPage = idx;
-        if (idx == dictPageIdx) ensureDictBrowseLoaded();
         for (int i = 0; i < settingPages.size(); i++) {
             settingPages.get(i).setVisibility(
                     i == idx ? View.VISIBLE : View.GONE);
+            // 切页回顶部:上次滚下去的位置不能把本页第一组
+            // (如词典分类)顶出屏幕外,看起来像没了。
+            if (i == idx) settingPages.get(i).scrollTo(0, 0);
             TextView tab = settingTabs.get(i);
             boolean sel = i == idx;
             tab.setTextColor(sel ? BLUE_DEEP : SUB);
