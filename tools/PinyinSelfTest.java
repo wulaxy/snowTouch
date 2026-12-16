@@ -433,7 +433,10 @@ public class PinyinSelfTest {
                             + bad + ",实际 " + leAll.subList(0, 20));
                 }
             }
-            if (leAll.indexOf("乐器") < leAll.indexOf("嘞")) {
+            // 乐器读 yueqi,词级读音校验后不在 le 展开里;词区
+            // 位置改用乐趣(lequ)验
+            if (leAll.contains("乐器")
+                    || leAll.indexOf("乐趣") < leAll.indexOf("嘞")) {
                 throw new AssertionError("le 词区应在二级单字之后,实际 "
                         + leAll.subList(0, 14));
             }

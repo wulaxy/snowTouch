@@ -96,6 +96,26 @@ public final class SortOrder {
         return out;
     }
 
+    /** 多设备/备份合并:次数取大、最近/固定取新,不互相覆盖。 */
+    public static Map<String, Stat> merge(Map<String, Stat> a,
+                                          Map<String, Stat> b) {
+        Map<String, Stat> out = new LinkedHashMap<>();
+        for (Map<String, Stat> m : new Map[]{a, b}) {
+            if (m == null) continue;
+            for (Map.Entry<String, Stat> e : m.entrySet()) {
+                Stat s = out.get(e.getKey());
+                if (s == null) {
+                    s = new Stat();
+                    out.put(e.getKey(), s);
+                }
+                s.count = Math.max(s.count, e.getValue().count);
+                s.last = Math.max(s.last, e.getValue().last);
+                s.pin = Math.max(s.pin, e.getValue().pin);
+            }
+        }
+        return out;
+    }
+
     public static String format(Map<String, Stat> stats) {
         Map<String, Object> root = new LinkedHashMap<>();
         for (Map.Entry<String, Stat> e : stats.entrySet()) {

@@ -8,11 +8,15 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 剪贴板数据:文字条目 {text,ts,device,cloud} + 图片条目 + 墓碑。
- * 同步规则(小宝定):只有 cloud=true 的条目进坚果云 WebDAV,
- * 本地条目默认不同步,手动「上传云端」才变 cloud。
- * 移出云端/删除云端条目写墓碑,同步时远端旧副本不再带回来;
- * 本地副本(cloud=false)不受墓碑影响。纯 Java 可自测。
+ * 剪贴板数据:文字条目 + 图片条目 + 墓碑,纯 Java 可自测。
+ * 同步/备份规则(小宝定):只有手动「上传云端」选中的 cloud 条目
+ * 进坚果云 WebDAV、进总体备份;本地条目永远不出门、不进备份。
+ * ts=复制时刻(排序用);cloudTs=云端状态最后变更时刻(上传/移出),
+ * 墓碑只跟 cloudTs 比:重新复制只刷 ts,不把已删云端条目带回来,
+ * 重新手动上传才复活。synced=false 表示已选云端/已删但还没推上
+ * 远端(待上传/待同步删除),推成功才置 true,多设备状态一致。
+ * 删除/移出云端写墓碑:其他设备同步后云端副本消失,本地已有
+ * 副本的降回本地保留(不删本地),没副本的不再被远端带回来。
  */
 public final class ClipboardData {
     public static final int MAX = 50;
@@ -29,20 +33,35 @@ public final class ClipboardData {
         public final long ts;
         public final String device;
         public final boolean cloud;
+        public final long cloudTs;
+        public final boolean synced;
 
         public Entry(String text, long ts, String device) {
             this(text, ts, device, false);
         }
 
         public Entry(String text, long ts, String device, boolean cloud) {
+            this(text, ts, device, cloud, cloud ? ts : 0, cloud);
+        }
+
+        public Entry(String text, long ts, String device, boolean cloud,
+                     long cloudTs, boolean synced) {
             this.text = text;
             this.ts = ts;
             this.device = device == null ? "" : device;
             this.cloud = cloud;
+            this.cloudTs = cloudTs;
+            this.synced = cloud && synced;
         }
 
-        public Entry withCloud(boolean c, long newTs) {
-            return new Entry(text, newTs, device, c);
+        /** 手动上传/移出:云端状态变更,待推远端(synced=false)。 */
+        public Entry withCloud(boolean c, long now) {
+            return new Entry(text, c ? Math.max(ts, now) : ts, device, c,
+                    now, false);
+        }
+
+        public Entry withSynced(boolean s) {
+            return new Entry(text, ts, device, cloud, cloudTs, s);
         }
     }
 
@@ -56,9 +75,18 @@ public final class ClipboardData {
         public final int width;
         public final int height;
         public final long bytes;
+        public final long cloudTs;
+        public final boolean synced;
 
         public ImageEntry(String id, String mime, long ts, String device,
                           boolean cloud, int width, int height, long bytes) {
+            this(id, mime, ts, device, cloud, width, height, bytes,
+                    cloud ? ts : 0, cloud);
+        }
+
+        public ImageEntry(String id, String mime, long ts, String device,
+                          boolean cloud, int width, int height, long bytes,
+                          long cloudTs, boolean synced) {
             this.id = id == null ? "" : id;
             this.mime = mime == null || mime.isEmpty() ? "image/png" : mime;
             this.ts = ts;
@@ -67,10 +95,18 @@ public final class ClipboardData {
             this.width = width;
             this.height = height;
             this.bytes = bytes;
+            this.cloudTs = cloudTs;
+            this.synced = cloud && synced;
         }
 
-        public ImageEntry withCloud(boolean c, long newTs) {
-            return new ImageEntry(id, mime, newTs, device, c, width, height, bytes);
+        public ImageEntry withCloud(boolean c, long now) {
+            return new ImageEntry(id, mime, c ? Math.max(ts, now) : ts,
+                    device, c, width, height, bytes, now, false);
+        }
+
+        public ImageEntry withSynced(boolean s) {
+            return new ImageEntry(id, mime, ts, device, cloud, width,
+                    height, bytes, cloudTs, s);
         }
 
         public String fileName() {
@@ -87,10 +123,21 @@ public final class ClipboardData {
     public static final class Tombstone {
         public final String key;
         public final long ts;
+        /** false=删除还没推上远端,其他设备还不知道。 */
+        public final boolean synced;
 
         public Tombstone(String key, long ts) {
+            this(key, ts, true);
+        }
+
+        public Tombstone(String key, long ts, boolean synced) {
             this.key = key == null ? "" : key;
             this.ts = ts;
+            this.synced = synced;
+        }
+
+        public Tombstone withSynced(boolean s) {
+            return new Tombstone(key, ts, s);
         }
     }
 
@@ -139,9 +186,21 @@ public final class ClipboardData {
                 if (old == null) {
                     byText.put(e.text, e);
                 } else {
+                    // 复制时间取新;云端状态取 cloudTs 新的那份
+                    // (移出/删除后的旧云端副本压不过来,反之亦然)
                     Entry newer = e.ts > old.ts ? e : old;
+                    Entry state = e.cloudTs > old.cloudTs ? e : old;
+                    boolean cloud = e.cloudTs == old.cloudTs
+                            ? (old.cloud || e.cloud) : state.cloud;
+                    // 已同步只认推上过当前 cloudTs 版本的副本:
+                    // 墓碑后重新上传 cloudTs 更新,旧副本的 synced 不算
+                    long stateTs = Math.max(old.cloudTs, e.cloudTs);
+                    boolean synced = cloud && ((old.cloud && old.synced
+                            && old.cloudTs >= stateTs)
+                            || (e.cloud && e.synced && e.cloudTs >= stateTs));
                     byText.put(e.text, new Entry(newer.text, newer.ts,
-                            newer.device, old.cloud || e.cloud));
+                            newer.device, cloud,
+                            Math.max(old.cloudTs, e.cloudTs), synced));
                 }
             }
         }
@@ -153,9 +212,9 @@ public final class ClipboardData {
     }
 
     /**
-     * 同步合并:墓碑压过云端旧副本。条目被墓碑盖住(ts<=墓碑)时,
-     * 本地有副本就降回本地条目保留,没有就丢弃,不再被远端带回来。
-     * 重新上传会把 ts 刷新到墓碑之后,不受影响。
+     * 同步合并:墓碑压过云端旧副本。删除/移出同步到其他设备后,
+     * 云端副本消失;本地已有副本的降回本地保留,没有的不带回来。
+     * 重新手动上传(cloudTs 刷新到墓碑之后)才复活。
      */
     public static List<Entry> mergeWithTombstones(List<Entry> local,
             List<Entry> remote, List<Tombstone> tombs, int max) {
@@ -168,10 +227,13 @@ public final class ClipboardData {
         List<Entry> out = new ArrayList<>();
         for (Entry e : merged) {
             Long t = tomb.get(e.text);
-            if (t != null && e.ts <= t) {
-                if (localTexts.contains(e.text) && !e.cloud) out.add(e);
-                else if (localTexts.contains(e.text)) {
-                    out.add(e.withCloud(false, e.ts)); // 移出云端:本地副本留
+            // 墓碑只压云端状态(cloudTs),重新复制刷 ts 不复活;
+            // 墓碑后重新手动上传(cloudTs 更新)才复活。
+            if (t != null && e.cloud && e.cloudTs <= t) {
+                // 本地已有副本:降回本地保留,不删本地;没有就不带回来
+                if (localTexts.contains(e.text)) {
+                    out.add(new Entry(e.text, e.ts, e.device, false,
+                            t, false));
                 }
                 continue;
             }
@@ -211,11 +273,19 @@ public final class ClipboardData {
                     byId.put(e.id, e);
                 } else {
                     ImageEntry newer = e.ts > old.ts ? e : old;
+                    ImageEntry state = e.cloudTs > old.cloudTs ? e : old;
+                    boolean cloud = e.cloudTs == old.cloudTs
+                            ? (old.cloud || e.cloud) : state.cloud;
+                    long stateTs = Math.max(old.cloudTs, e.cloudTs);
+                    boolean synced = cloud && ((old.cloud && old.synced
+                            && old.cloudTs >= stateTs)
+                            || (e.cloud && e.synced && e.cloudTs >= stateTs));
                     byId.put(e.id, new ImageEntry(newer.id, newer.mime,
-                            newer.ts, newer.device, old.cloud || e.cloud,
+                            newer.ts, newer.device, cloud,
                             Math.max(old.width, e.width),
                             Math.max(old.height, e.height),
-                            Math.max(old.bytes, e.bytes)));
+                            Math.max(old.bytes, e.bytes),
+                            Math.max(old.cloudTs, e.cloudTs), synced));
                 }
             }
         }
@@ -236,8 +306,11 @@ public final class ClipboardData {
         for (ImageEntry e : mergeImages(local, remote)) {
             Long t = tomb.get("img:" + e.fileName());
             if (t == null) t = tomb.get("img:" + e.id);
-            if (t != null && e.ts <= t) {
-                if (localIds.contains(e.id)) out.add(e.withCloud(false, e.ts));
+            if (t != null && e.cloud && e.cloudTs <= t) {
+                if (localIds.contains(e.id)) {
+                    out.add(new ImageEntry(e.id, e.mime, e.ts, e.device,
+                            false, e.width, e.height, e.bytes, t, false));
+                }
                 continue;
             }
             out.add(e);
@@ -278,12 +351,19 @@ public final class ClipboardData {
 
     public static List<Tombstone> mergeTombstones(List<Tombstone> a,
                                                   List<Tombstone> b) {
-        Map<String, Long> map = tombMap(a);
-        tombMap(b).forEach((k, v) -> map.merge(k, v, Math::max));
-        List<Tombstone> out = new ArrayList<>();
-        for (Map.Entry<String, Long> e : map.entrySet()) {
-            out.add(new Tombstone(e.getKey(), e.getValue()));
+        Map<String, Tombstone> map = new HashMap<>();
+        for (List<Tombstone> list : new List[]{a, b}) {
+            if (list == null) continue;
+            for (Tombstone t : list) {
+                if (t == null || t.key.isEmpty()) continue;
+                Tombstone old = map.get(t.key);
+                if (old == null || t.ts > old.ts) map.put(t.key, t);
+                else if (t.ts == old.ts && t.synced && !old.synced) {
+                    map.put(t.key, t);
+                }
+            }
         }
+        List<Tombstone> out = new ArrayList<>(map.values());
         out.sort(Comparator.comparingLong((Tombstone t) -> t.ts).reversed());
         if (out.size() > TOMB_MAX) out = new ArrayList<>(out.subList(0, TOMB_MAX));
         return out;
@@ -309,7 +389,7 @@ public final class ClipboardData {
                                 List<ImageEntry> images,
                                 List<Tombstone> tombs, boolean syncOnly) {
         Map<String, Object> root = new LinkedHashMap<>();
-        root.put("version", 2);
+        root.put("version", 3);
         root.put("device", device);
         root.put("updated", System.currentTimeMillis());
         List<Object> arr = new ArrayList<>();
@@ -321,6 +401,8 @@ public final class ClipboardData {
                 m.put("ts", e.ts);
                 m.put("device", e.device);
                 m.put("cloud", e.cloud);
+                m.put("cloudTs", e.cloudTs);
+                m.put("synced", e.synced);
                 arr.add(m);
             }
         }
@@ -338,6 +420,8 @@ public final class ClipboardData {
                 m.put("w", e.width);
                 m.put("h", e.height);
                 m.put("bytes", e.bytes);
+                m.put("cloudTs", e.cloudTs);
+                m.put("synced", e.synced);
                 imgs.add(m);
             }
         }
@@ -348,6 +432,7 @@ public final class ClipboardData {
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("key", t.key);
                 m.put("ts", t.ts);
+                m.put("synced", t.synced);
                 tb.add(m);
             }
         }
@@ -400,7 +485,12 @@ public final class ClipboardData {
             String dev = m.get("device") instanceof String ? (String) m.get("device") : "";
             boolean cloud = !(m.get("cloud") instanceof Boolean)
                     || (Boolean) m.get("cloud");
-            out.add(new Entry((String) text, ts, dev, cloud));
+            long cloudTs = m.get("cloudTs") instanceof Number
+                    ? ((Number) m.get("cloudTs")).longValue()
+                    : (cloud ? ts : 0);
+            boolean synced = !(m.get("synced") instanceof Boolean)
+                    || (Boolean) m.get("synced");
+            out.add(new Entry((String) text, ts, dev, cloud, cloudTs, synced));
         }
         return merge(out, null, Integer.MAX_VALUE);
     }
@@ -425,7 +515,13 @@ public final class ClipboardData {
             int h = m.get("h") instanceof Number ? ((Number) m.get("h")).intValue() : 0;
             long bytes = m.get("bytes") instanceof Number
                     ? ((Number) m.get("bytes")).longValue() : 0;
-            out.add(new ImageEntry((String) id, mime, ts, dev, cloud, w, h, bytes));
+            long cloudTs = m.get("cloudTs") instanceof Number
+                    ? ((Number) m.get("cloudTs")).longValue()
+                    : (cloud ? ts : 0);
+            boolean synced = !(m.get("synced") instanceof Boolean)
+                    || (Boolean) m.get("synced");
+            out.add(new ImageEntry((String) id, mime, ts, dev, cloud, w, h,
+                    bytes, cloudTs, synced));
         }
         return mergeImages(out, null);
     }
@@ -443,7 +539,9 @@ public final class ClipboardData {
             Object key = m.get("key");
             if (!(key instanceof String) || ((String) key).isEmpty()) continue;
             long ts = m.get("ts") instanceof Number ? ((Number) m.get("ts")).longValue() : 0;
-            out.add(new Tombstone((String) key, ts));
+            boolean synced = !(m.get("synced") instanceof Boolean)
+                    || (Boolean) m.get("synced");
+            out.add(new Tombstone((String) key, ts, synced));
         }
         return mergeTombstones(out, null);
     }
@@ -463,6 +561,48 @@ public final class ClipboardData {
             if (!(py instanceof String) || !(word instanceof String)) continue;
             int n = count instanceof Number ? ((Number) count).intValue() : 1;
             out.merge(py + "\t" + word, n, Math::max);
+        }
+        return out;
+    }
+
+    /** 待推远端的变更数:已选云端未推上 + 删除墓碑未推上。 */
+    public static int pendingCount(List<Entry> entries,
+            List<ImageEntry> images, List<Tombstone> tombs) {
+        int n = 0;
+        if (entries != null) {
+            for (Entry e : entries) if (e.cloud && !e.synced) n++;
+        }
+        if (images != null) {
+            for (ImageEntry e : images) if (e.cloud && !e.synced) n++;
+        }
+        if (tombs != null) {
+            for (Tombstone t : tombs) if (!t.synced) n++;
+        }
+        return n;
+    }
+
+    public static List<Entry> markSynced(List<Entry> entries) {
+        List<Entry> out = new ArrayList<>();
+        if (entries != null) {
+            for (Entry e : entries) out.add(e.cloud ? e.withSynced(true) : e);
+        }
+        return out;
+    }
+
+    public static List<ImageEntry> markImagesSynced(List<ImageEntry> images) {
+        List<ImageEntry> out = new ArrayList<>();
+        if (images != null) {
+            for (ImageEntry e : images) {
+                out.add(e.cloud ? e.withSynced(true) : e);
+            }
+        }
+        return out;
+    }
+
+    public static List<Tombstone> markTombsSynced(List<Tombstone> tombs) {
+        List<Tombstone> out = new ArrayList<>();
+        if (tombs != null) {
+            for (Tombstone t : tombs) out.add(t.withSynced(true));
         }
         return out;
     }

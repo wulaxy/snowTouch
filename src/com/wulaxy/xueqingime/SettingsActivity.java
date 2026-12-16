@@ -436,7 +436,10 @@ public class SettingsActivity extends Activity {
                     }));
                 }));
         davStatus = statusText(syncSec);
-        note(syncSec, "复制只记本地。剪贴板里长按条目选「上传云端」才同步,图片超过 5MB 不能上传。应用密码在坚果云网页版 → 账户信息 → 安全选项 → 第三方应用管理里生成。");
+        note(syncSec, "复制只记本地,长按条目选「上传云端」才同步到其他设备;"
+                + "删除/移出云端也会同步,其他设备本地副本保留。"
+                + "图片超过 5MB 不能上传。应用密码在坚果云网页版 → "
+                + "账户信息 → 安全选项 → 第三方应用管理里生成。");
         TextView clipHead = text("剪贴板历史", 12.5f, SUB);
         clipHead.setPadding(dp(6), dp(8), dp(6), dp(8));
         syncSec.addView(clipHead);
@@ -510,7 +513,54 @@ public class SettingsActivity extends Activity {
                     refreshCrash();
                     toast("已清空");
                 }));
-        note(data, "备份含设置、学习词库、最近表情、剪贴板,不含密码和 API Key。");
+        divider(data);
+        actionRow(data, "备份到坚果云", v -> {
+            saveDav();
+            if (!Prefs.webdavConfigured(this)) {
+                toast("先在同步页填坚果云账号和应用密码");
+                return;
+            }
+            toast("备份中…");
+            new Thread(() -> {
+                try {
+                    Prefs.webdav(this).uploadFile(WebDavClient.BACKUP_FILE,
+                            Prefs.exportBackup(this), null);
+                    main.post(() -> toast("已备份到坚果云"));
+                } catch (Exception e) {
+                    main.post(() -> toast("备份失败:" + e.getMessage()));
+                }
+            }).start();
+        });
+        divider(data);
+        actionRow(data, "从坚果云恢复", v -> {
+            saveDav();
+            if (!Prefs.webdavConfigured(this)) {
+                toast("先在同步页填坚果云账号和应用密码");
+                return;
+            }
+            confirm("从坚果云恢复?",
+                    "设置会被备份覆盖,学习和云端剪贴板按条合并,本地条目不动。",
+                    () -> new Thread(() -> {
+                        try {
+                            WebDavClient.RemoteFile f = Prefs.webdav(this)
+                                    .downloadFile(WebDavClient.BACKUP_FILE);
+                            if (f == null) {
+                                main.post(() -> toast("坚果云里还没有备份"));
+                                return;
+                            }
+                            String msg = Prefs.importBackup(this, f.body);
+                            main.post(() -> {
+                                toast(msg);
+                                refreshClipList();
+                                refreshHeaderStatus();
+                            });
+                        } catch (Exception e) {
+                            main.post(() -> toast("恢复失败:" + e.getMessage()));
+                        }
+                    }).start());
+        });
+        note(data, "总体备份含设置、学习、短语、表情统计和手动选的云端"
+                + "剪贴板条目;本地条目不进备份。密码和 API Key 不含。");
 
         // ---------- 关于 ----------
         LinearLayout about = section(root, "关于");

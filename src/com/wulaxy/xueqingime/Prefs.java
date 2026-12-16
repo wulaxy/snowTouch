@@ -166,7 +166,9 @@ public final class Prefs {
 
     public static void addTombstone(Context c, String key) {
         List<ClipboardData.Tombstone> tombs = tombstones(c);
-        tombs.add(new ClipboardData.Tombstone(key, System.currentTimeMillis()));
+        // 删除/移出先记待同步墓碑,推上远端后才算其他设备知道
+        tombs.add(new ClipboardData.Tombstone(key,
+                System.currentTimeMillis(), false));
         saveClipAll(c, clipboard(c), clipImages(c), tombs);
     }
 
@@ -314,20 +316,26 @@ public final class Prefs {
         sp(c).edit().putString("phrases", raw == null ? "" : raw.trim()).apply();
     }
 
-    // ---------- 备份导出/导入(本地 JSON 文件,不含 WebDAV 密码与纠错 Key) ----------
+    // ---------- 总体备份导出/导入(本地文件 + WebDAV backup.json) ----------
+    // 语义(小宝定):备份 = 总体设置(设置/学习/短语/表情符号统计)
+    // + 手动选的云端剪贴板条目。本地条目永远不进备份,一个字不出门;
+    // 固定/常用键是条目原文,只带云端条目的,不借道带出本地条目。
+    // WebDAV 密码与纠错 Key 不进备份,只留本机。
 
     private static final String[] BACKUP_BOOL_KEYS = {
             "traditional", "vibrate_on", "key_sound", "auto_cap",
             "double_space_period", "learn_on", "fuzzy_on", "auto_sync", "polish_on"};
     private static final String[] BACKUP_INT_KEYS = {
             "vibrate_idx", "height_idx", "cand_size_idx", "cand_count_idx",
-            "swipe_idx", "long_press_idx", "clip_max_idx", "clip_keep_idx"};
+            "swipe_idx", "long_press_idx", "clip_max_idx", "clip_keep_idx",
+            "emoji_sort", "symbol_sort"};
 
     public static String exportBackup(Context c) {
         java.util.Map<String, Object> root = new java.util.LinkedHashMap<>();
         root.put("app", "xueqing-ime");
-        root.put("backupVersion", 1);
+        root.put("backupVersion", 2);
         root.put("exportedAt", System.currentTimeMillis());
+        root.put("device", deviceName());
         java.util.Map<String, Object> settings = new java.util.LinkedHashMap<>();
         SharedPreferences sp = sp(c);
         for (String k : BACKUP_BOOL_KEYS) {
@@ -342,14 +350,36 @@ public final class Prefs {
         settings.put("polish_model", polishModel(c));
         settings.put("polish_prompt", polishPrompt(c));
         settings.put("phrases", phrasesRaw(c));
-        // dav_pass 与 polish_key 故意不导出:备份文件可能被转发,密钥只留本机
+        // dav_pass 与 polish_key 故意不导出:备份可能被转发,密钥只留本机
         root.put("settings", settings);
         root.put("userWordsRaw", sp.getString("user_words", ""));
         root.put("recentEmoji", sp.getString("recent_emoji", ""));
-        // 备份含本地+云端文字;图片文件不在备份里,元数据也不带,免得导入后悬空
+        root.put("emojiStats", sp.getString("emoji_stats", ""));
+        root.put("symbolStats", sp.getString("symbol_stats", ""));
+        // 剪贴板只备份手动选的云端条目(syncOnly),本地条目不进备份;
+        // 云端图片只带元数据,文件在坚果云 images/ 里,恢复后同步拉回
+        List<ClipboardData.Entry> clips = clipboard(c);
+        List<ClipboardData.ImageEntry> images = clipImages(c);
         root.put("clipboardJson", ClipboardData.toJson(
-                clipboard(c), deviceName(), userWords(c), null,
-                tombstones(c), false));
+                clips, deviceName(), userWords(c), images,
+                tombstones(c), true));
+        java.util.Set<String> cloudKeys = new java.util.HashSet<>();
+        for (ClipboardData.Entry e : clips) {
+            if (e.cloud) cloudKeys.add(e.text);
+        }
+        for (ClipboardData.ImageEntry e : images) {
+            if (e.cloud) cloudKeys.add(e.pinKey());
+        }
+        java.util.List<Object> pinned = new java.util.ArrayList<>();
+        for (String k : pinnedClips(c)) {
+            if (cloudKeys.contains(k)) pinned.add(k);
+        }
+        root.put("clipPinnedCloud", pinned);
+        java.util.Map<String, Object> use = new java.util.LinkedHashMap<>();
+        for (Map.Entry<String, Integer> e : clipUseCounts(c).entrySet()) {
+            if (cloudKeys.contains(e.getKey())) use.put(e.getKey(), e.getValue());
+        }
+        root.put("clipUseCloud", use);
         return Json.stringify(root);
     }
 
@@ -379,50 +409,81 @@ public final class Prefs {
                     ed.putInt(k, ((Number) settings.get(k)).intValue());
                 }
             }
-            if (settings.get("dav_base") instanceof String) {
-                ed.putString("dav_base", (String) settings.get("dav_base"));
+            for (String k : new String[]{"dav_base", "dav_user",
+                    "polish_base", "polish_model", "polish_prompt", "phrases"}) {
+                if (settings.get(k) instanceof String) {
+                    ed.putString(k, (String) settings.get(k));
+                }
             }
-            if (settings.get("dav_user") instanceof String) {
-                ed.putString("dav_user", (String) settings.get("dav_user"));
-            }
-            if (settings.get("polish_base") instanceof String) {
-                ed.putString("polish_base", (String) settings.get("polish_base"));
-            }
-            if (settings.get("polish_model") instanceof String) {
-                ed.putString("polish_model", (String) settings.get("polish_model"));
-            }
-            if (settings.get("polish_prompt") instanceof String) {
-                ed.putString("polish_prompt", (String) settings.get("polish_prompt"));
-            }
-            if (settings.get("phrases") instanceof String) {
-                ed.putString("phrases", (String) settings.get("phrases"));
-            }
-            // polish_key 不导入:备份里本来就没有,本机已填的也不动
-        }
-        if (root.get("userWordsRaw") instanceof String) {
-            ed.putString("user_words", (String) root.get("userWordsRaw"));
+            // polish_key/dav_pass 不导入:备份里没有,本机已填的也不动
         }
         if (root.get("recentEmoji") instanceof String) {
             ed.putString("recent_emoji", (String) root.get("recentEmoji"));
         }
         ed.apply();
+        // 学习/统计按条合并取大,不整表覆盖丢本机新学的
+        if (root.get("userWordsRaw") instanceof String) {
+            Map<String, Integer> incoming = new HashMap<>();
+            for (String line : ((String) root.get("userWordsRaw")).split("\n")) {
+                String[] parts = line.split("\t");
+                if (parts.length != 3) continue;
+                try {
+                    incoming.put(parts[0] + "\t" + parts[1],
+                            Integer.parseInt(parts[2]));
+                } catch (NumberFormatException ignored) {}
+            }
+            saveUserWords(c, ClipboardData.mergeUserWords(userWords(c), incoming));
+        }
+        if (root.get("emojiStats") instanceof String) {
+            saveStats(c, "emoji_stats", SortOrder.merge(emojiStats(c),
+                    SortOrder.parse((String) root.get("emojiStats"))));
+        }
+        if (root.get("symbolStats") instanceof String) {
+            saveStats(c, "symbol_stats", SortOrder.merge(symbolStats(c),
+                    SortOrder.parse((String) root.get("symbolStats"))));
+        }
         int clips = 0;
         if (root.get("clipboardJson") instanceof String) {
+            String clipJson = (String) root.get("clipboardJson");
             List<ClipboardData.Tombstone> tombs = ClipboardData.mergeTombstones(
-                    tombstones(c), ClipboardData.tombstonesFromJson(
-                            (String) root.get("clipboardJson")));
+                    tombstones(c), ClipboardData.tombstonesFromJson(clipJson));
+            // 备份里只有云端条目;本地条目不被覆盖,墓碑照常压旧副本
             List<ClipboardData.Entry> merged =
                     ClipboardData.mergeWithTombstones(clipboard(c),
-                            ClipboardData.fromJson(
-                                    (String) root.get("clipboardJson")),
+                            ClipboardData.fromJson(clipJson),
                             tombs, clipMax(c));
-            saveClipAll(c, merged, clipImages(c), tombs);
-            clips = merged.size();
+            List<ClipboardData.ImageEntry> mergedImages =
+                    ClipboardData.mergeImagesWithTombstones(clipImages(c),
+                            ClipboardData.imagesFromJson(clipJson), tombs);
+            saveClipAll(c, merged, mergedImages, tombs);
+            for (ClipboardData.Entry e : merged) if (e.cloud) clips++;
             saveUserWords(c, ClipboardData.mergeUserWords(userWords(c),
-                    ClipboardData.userWordsFromJson((String) root.get("clipboardJson"))));
+                    ClipboardData.userWordsFromJson(clipJson)));
         }
-        return "设置、学习词库、最近表情已导入,剪贴板合并后 " + clips
-                + " 条。WebDAV 密码和纠错 API Key 没在备份里,需要重新填。";
+        if (root.get("clipPinnedCloud") instanceof java.util.List) {
+            java.util.Set<String> pinned = pinnedClips(c);
+            for (Object o : (java.util.List<Object>) root.get("clipPinnedCloud")) {
+                if (o instanceof String) pinned.add((String) o);
+            }
+            sp(c).edit().putStringSet("clip_pinned", pinned).apply();
+        }
+        if (root.get("clipUseCloud") instanceof java.util.Map) {
+            Map<String, Integer> counts = clipUseCounts(c);
+            for (Map.Entry<String, Object> e
+                    : ((java.util.Map<String, Object>) root.get("clipUseCloud"))
+                            .entrySet()) {
+                if (e.getValue() instanceof Number) {
+                    counts.merge(e.getKey(),
+                            ((Number) e.getValue()).intValue(), Math::max);
+                }
+            }
+            java.util.Map<String, Object> out = new HashMap<>();
+            out.putAll(counts);
+            sp(c).edit().putString("clip_use", Json.stringify(out)).apply();
+        }
+        return "设置、学习、短语、表情统计已恢复,云端剪贴板 " + clips
+                + " 条(本地条目没动)。WebDAV 密码和纠错 API Key "
+                + "没在备份里,需要重新填。";
     }
 
     /** 选词学习: "拼音\t词" -> 次数, 本机存一份, 同步时并入 userWords。 */

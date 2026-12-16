@@ -21,6 +21,8 @@ public class WebDavClient {
     public static final String DEFAULT_BASE = "https://dav.jianguoyun.com/dav/";
     public static final String FOLDER = "xueqing-ime";
     public static final String FILE = "clipboard.json";
+    /** 总体设置备份(设置/学习/短语+手动选的云端剪贴板条目)。 */
+    public static final String BACKUP_FILE = "backup.json";
 
     private final String base;
     private final String auth;
@@ -47,16 +49,37 @@ public class WebDavClient {
         String body = "";
         byte[] bytes = new byte[0];
         String location;
+        String etag;
+    }
+
+    /** 带 ETag 的远端文件;etag 为 null 表示服务端没给,无法条件写。 */
+    public static final class RemoteFile {
+        public final String body;
+        public final String etag;
+        RemoteFile(String body, String etag) {
+            this.body = body;
+            this.etag = etag;
+        }
+    }
+
+    /** 条件写冲突:远端已被其他设备改过,调用方应重拉合并再推。 */
+    public static final class ConflictException extends IOException {
+        ConflictException(String msg) { super(msg); }
     }
 
     private Resp request(String method, String url, byte[] data) throws IOException {
-        return request(method, url, data, "application/json; charset=utf-8");
+        return request(method, url, data, "application/json; charset=utf-8", null);
     }
 
     private Resp request(String method, String url, byte[] data,
                          String contentType) throws IOException {
+        return request(method, url, data, contentType, null);
+    }
+
+    private Resp request(String method, String url, byte[] data,
+                         String contentType, String ifMatch) throws IOException {
         for (int hop = 0; hop <= 3; hop++) {
-            Resp r = requestOnce(method, url, data, contentType);
+            Resp r = requestOnce(method, url, data, contentType, ifMatch);
             if ((r.code == 301 || r.code == 302 || r.code == 307 || r.code == 308)
                     && r.location != null) {
                 HttpUrl cur = HttpUrl.parse(url);
@@ -74,8 +97,11 @@ public class WebDavClient {
     }
 
     private Resp requestOnce(String method, String urlStr, byte[] data,
-                             String contentType) throws IOException {
-        Request.Builder b = Net.request(urlStr)
+                             String contentType, String ifMatch)
+            throws IOException {
+        Request.Builder b = Net.request(urlStr);
+        if (ifMatch != null) b.header("If-Match", ifMatch);
+        b
                 .header("Authorization", auth)
                 .header("User-Agent", "XueqingIME/1.0")
                 // WebDAV 低频且部分服务端 MKCOL 响应无 Content-Length,
@@ -97,6 +123,7 @@ public class WebDavClient {
             Resp r = new Resp();
             r.code = resp.code();
             r.location = resp.header("Location");
+            r.etag = resp.header("ETag");
             ResponseBody body = resp.body();
             // 与手写时代一致:GET 必读 body;其它方法只在服务端明说
             // 长度或分块时读,免得 MKCOL/PUT 的无长度响应挂着等关闭。
@@ -116,25 +143,50 @@ public class WebDavClient {
         return request("MKCOL", base + FOLDER + "/", null).code;
     }
 
-    /** 拉远端内容;文件不存在返回 null。其它错误抛 IOException 带状态码。 */
-    public String download() throws IOException {
-        Resp r = request("GET", fileUrl(), null);
+    public String fileUrl(String name) {
+        return base + FOLDER + "/" + name;
+    }
+
+    /** 拉远端文件;不存在返回 null。 */
+    public RemoteFile downloadFile(String name) throws IOException {
+        Resp r = request("GET", fileUrl(name), null);
         if (r.code == 404) return null;
         if (r.code < 200 || r.code >= 300) {
             throw new IOException("WebDAV 下载失败 HTTP " + r.code);
         }
-        return r.body;
+        return new RemoteFile(r.body, r.etag);
     }
 
-    /** 推内容到远端。返回 HTTP 状态码。 */
-    public int upload(String content) throws IOException {
+    /**
+     * 推文件到远端。etag 非空时带 If-Match 条件写:多设备同时同步
+     * 时后写者拿 412 ConflictException,重拉合并再推,不互相覆盖
+     * 丢条目/墓碑。服务端不给 ETag 时退回无条件写(旧行为)。
+     */
+    public int uploadFile(String name, String content, String etag)
+            throws IOException {
         int mk = ensureFolder();
         if (mk >= 400 && mk != 405) throw new IOException("WebDAV 建文件夹失败 HTTP " + mk);
-        Resp r = request("PUT", fileUrl(), content.getBytes(StandardCharsets.UTF_8));
+        Resp r = request("PUT", fileUrl(name),
+                content.getBytes(StandardCharsets.UTF_8),
+                "application/json; charset=utf-8", etag);
+        if (r.code == 412) {
+            throw new ConflictException("远端已被其他设备更新");
+        }
         if (r.code < 200 || r.code >= 300) {
             throw new IOException("WebDAV 上传失败 HTTP " + r.code);
         }
         return r.code;
+    }
+
+    /** 拉远端内容;文件不存在返回 null。其它错误抛 IOException 带状态码。 */
+    public String download() throws IOException {
+        RemoteFile f = downloadFile(FILE);
+        return f == null ? null : f.body;
+    }
+
+    /** 推内容到远端。返回 HTTP 状态码。 */
+    public int upload(String content) throws IOException {
+        return uploadFile(FILE, content, null);
     }
 
     // ---------- 云端图片文件(xueqing-ime/images/<id>.<ext>) ----------

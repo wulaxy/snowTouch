@@ -398,6 +398,18 @@ public class PinyinEngine {
         boolean prep = prev.endsWith("被") || prev.endsWith("把")
                 || prev.endsWith("让") || prev.endsWith("给");
         if (prep && next.length() >= 2) b += 1.2;
+        // 程度副词后接谓词/名词短语:极致美味/非常感谢/特别喜欢。
+        // 这类书面搭配在 LCCC 对话语料里共现为 0,二元/三元表
+        // 全是表外,词频上机制(3.81)又压极致(2.83),不给语法
+        // 加成整句首选就是机制美味。prev 可能是整句尾巴,按尾词判
+        if (next.length() >= 2 && (prev.endsWith("极致")
+                || prev.endsWith("非常") || prev.endsWith("十分")
+                || prev.endsWith("特别") || prev.endsWith("相当")
+                || prev.endsWith("极其") || prev.endsWith("无比")
+                || prev.endsWith("超级") || prev.endsWith("格外")
+                || prev.endsWith("异常"))) {
+            b = Math.max(b, 1.2);
+        }
         // 语气词跟在实词后面:不会吧/睡了吗/到了,吧/吗/呢/嘛 本身词频输给把/马/哪;
         // 介词后面接语气词不成立(被呀),不给加成
         if (b == 0 && !prep && next.length() == 1

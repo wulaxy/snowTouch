@@ -118,6 +118,69 @@ public class ClipboardSelfTest {
                         new ClipboardData.Tombstone("云端条目", 9000)))
                 .get(0).ts, 9000L);
 
+        // ---- 多设备按条合并/墓碑/待上传 ----
+        // A 手动上传(待上传) -> 推成功 synced;B 拉到是云端已同步
+        ClipboardData.Entry upA = local.withCloud(true, 10000);
+        eq("手动上传待推", upA.synced, false);
+        eq("待上传计数", ClipboardData.pendingCount(
+                Collections.singletonList(upA), null,
+                Collections.singletonList(
+                        new ClipboardData.Tombstone("删", 1, false))), 2);
+        ClipboardData.Entry upSynced = ClipboardData.markSynced(
+                Collections.singletonList(upA)).get(0);
+        eq("推成功已同步", upSynced.synced, true);
+        String wire = ClipboardData.toJson(
+                Collections.singletonList(upSynced), "A", null, null, null, true);
+        eq("B拉到云端", ClipboardData.fromJson(wire).get(0).cloud, true);
+        eq("B拉到已同步", ClipboardData.fromJson(wire).get(0).synced, true);
+        eq("备份/同步不含本地", wire.contains("本地秘密"), true); // 已选云端才含
+        String wireLocal = ClipboardData.toJson(
+                Arrays.asList(local, cloud), "A", null, null, null, true);
+        eq("本地条目不进备份", wireLocal.contains("本地秘密"), false);
+
+        // A 删除云端条目(墓碑待推) -> B 同步:云端消失,本地副本保留
+        ClipboardData.Tombstone delTomb =
+                new ClipboardData.Tombstone("云端条目", 20000, false);
+        List<ClipboardData.Entry> bAfterDel =
+                ClipboardData.mergeWithTombstones(
+                        Collections.singletonList(cloud), // B 已下载的云端副本
+                        Collections.emptyList(), // 远端已无此条
+                        Collections.singletonList(delTomb), 50);
+        eq("删云端后B本地保留", bAfterDel.size(), 1);
+        eq("删云端后B降本地", bAfterDel.get(0).cloud, false);
+        // C 从没下载过:不被带回来
+        eq("删云端后C不复活", ClipboardData.mergeWithTombstones(
+                Collections.emptyList(), Collections.singletonList(cloud),
+                Collections.singletonList(delTomb), 50).size(), 0);
+        // B 重新复制同文只刷 ts,不复活云端;重新手动上传才复活
+        ClipboardData.Entry recopy = new ClipboardData.Entry(
+                "云端条目", 30000, "B", false);
+        List<ClipboardData.Entry> bRecopy =
+                ClipboardData.mergeWithTombstones(
+                        Collections.singletonList(recopy),
+                        Collections.singletonList(cloud),
+                        Collections.singletonList(delTomb), 50);
+        eq("重新复制不复活云端", bRecopy.get(0).cloud, false);
+        eq("重新复制时间刷新", bRecopy.get(0).ts, 30000L);
+        List<ClipboardData.Entry> bReUp =
+                ClipboardData.mergeWithTombstones(
+                        Collections.singletonList(recopy.withCloud(true, 31000)),
+                        Collections.singletonList(cloud),
+                        Collections.singletonList(delTomb), 50);
+        eq("重新手动上传复活", bReUp.get(0).cloud, true);
+        eq("复活后待上传", bReUp.get(0).synced, false);
+        // A 移出云端(cloudTs 新)压过 B 旧云端副本,不靠墓碑也一致
+        ClipboardData.Entry movedOut = cloud.withCloud(false, 40000);
+        eq("移出状态按cloudTs合并", ClipboardData.merge(
+                Collections.singletonList(movedOut),
+                Collections.singletonList(cloud)).get(0).cloud, false);
+        // 墓碑 synced 合并:任一设备推上过就算已同步
+        eq("墓碑已同步合并", ClipboardData.mergeTombstones(
+                Collections.singletonList(delTomb),
+                Collections.singletonList(
+                        new ClipboardData.Tombstone("云端条目", 20000, true)))
+                .get(0).synced, true);
+
         System.out.println(fail == 0 ? "CLIPBOARD ALL PASS" : "FAIL=" + fail);
         if (fail > 0) System.exit(1);
     }

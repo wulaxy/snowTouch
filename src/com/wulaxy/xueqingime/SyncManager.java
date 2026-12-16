@@ -185,73 +185,99 @@ public class SyncManager {
             return;
         }
         io.execute(() -> {
-            try {
-                WebDavClient dav = Prefs.webdav(ctx);
-                String remote = dav.download();
-                List<ClipboardData.Tombstone> tombs =
-                        ClipboardData.mergeTombstones(Prefs.tombstones(ctx),
-                                ClipboardData.tombstonesFromJson(remote));
-                List<ClipboardData.Entry> merged =
-                        ClipboardData.mergeWithTombstones(Prefs.clipboard(ctx),
-                                ClipboardData.fromJson(remote), tombs,
-                                Prefs.clipMax(ctx));
-                List<ClipboardData.ImageEntry> mergedImages =
-                        ClipboardData.mergeImagesWithTombstones(
-                                Prefs.clipImages(ctx),
-                                ClipboardData.imagesFromJson(remote), tombs);
-                mergedImages = ClipboardData.pruneImages(mergedImages,
-                        ClipboardData.IMAGE_MAX, Prefs.clipKeepDays(ctx),
-                        System.currentTimeMillis(), Prefs.pinnedClips(ctx));
-                Prefs.saveClipAll(ctx, merged, mergedImages, tombs);
-                Prefs.saveUserWords(ctx, ClipboardData.mergeUserWords(
-                        Prefs.userWords(ctx),
-                        ClipboardData.userWordsFromJson(remote)));
-                // 云端图片:本地缺文件就下载(超 5MB 的不下),本地有就上传
-                java.util.Set<String> remoteImageIds = new java.util.HashSet<>();
-                for (ClipboardData.ImageEntry e
-                        : ClipboardData.imagesFromJson(remote)) {
-                    remoteImageIds.add(e.id);
-                }
-                for (ClipboardData.ImageEntry e : mergedImages) {
-                    if (!e.cloud) continue;
-                    java.io.File f = ClipImages.file(ctx, e);
-                    if (!f.exists()) {
-                        byte[] data = dav.downloadImage(e.fileName(),
-                                ClipboardData.IMAGE_CLOUD_MAX_BYTES);
-                        if (data != null) ClipImages.saveBytes(ctx, e, data);
-                    } else if (!remoteImageIds.contains(e.id)) {
-                        byte[] data = ClipImages.readBytes(ctx, e);
-                        if (data != null) {
-                            dav.uploadImage(e.fileName(), data, e.mime);
-                        }
+            // 多设备同时同步:ETag 条件写冲突就重拉合并再推(最多 3 次),
+            // 不互相覆盖丢条目/墓碑。服务端不给 ETag 时无条件写。
+            for (int attempt = 0; attempt < 3; attempt++) {
+                try {
+                    String msg = syncOnce();
+                    main.post(() -> {
+                        notifyChanged();
+                        if (cb != null) cb.done(msg);
+                    });
+                    return;
+                } catch (WebDavClient.ConflictException e) {
+                    if (attempt == 2 && cb != null) {
+                        main.post(() -> cb.done(
+                                "同步失败:其他设备也在同步,稍后再试"));
                     }
-                }
-                // 墓碑里的云端图片文件顺手删掉
-                for (ClipboardData.Tombstone t : tombs) {
-                    if (t.key.startsWith("img:") && t.key.contains(".")) {
-                        dav.deleteImage(t.key.substring(4));
+                } catch (Exception e) {
+                    if (cb != null) {
+                        main.post(() -> cb.done("同步失败:" + e.getMessage()));
                     }
-                }
-                ClipImages.cleanup(ctx, Prefs.clipImages(ctx));
-                dav.upload(ClipboardData.toJson(merged, Prefs.deviceName(),
-                        Prefs.userWords(ctx), mergedImages, tombs, true));
-                int cloudCount = 0;
-                for (ClipboardData.Entry e : merged) if (e.cloud) cloudCount++;
-                for (ClipboardData.ImageEntry e : mergedImages) {
-                    if (e.cloud) cloudCount++;
-                }
-                final int cc = cloudCount;
-                main.post(() -> {
-                    applyLatestCloudToSystemClipboard(merged);
-                    notifyChanged();
-                    if (cb != null) cb.done("同步完成,云端共 " + cc + " 条");
-                });
-            } catch (Exception e) {
-                if (cb != null) {
-                    main.post(() -> cb.done("同步失败:" + e.getMessage()));
+                    return;
                 }
             }
         });
+    }
+
+    private String syncOnce() throws Exception {
+        WebDavClient dav = Prefs.webdav(ctx);
+        WebDavClient.RemoteFile remoteFile =
+                dav.downloadFile(WebDavClient.FILE);
+        String remote = remoteFile == null ? null : remoteFile.body;
+        String etag = remoteFile == null ? null : remoteFile.etag;
+        List<ClipboardData.Tombstone> tombs =
+                ClipboardData.mergeTombstones(Prefs.tombstones(ctx),
+                        ClipboardData.tombstonesFromJson(remote));
+        List<ClipboardData.Entry> merged =
+                ClipboardData.mergeWithTombstones(Prefs.clipboard(ctx),
+                        ClipboardData.fromJson(remote), tombs,
+                        Prefs.clipMax(ctx));
+        List<ClipboardData.ImageEntry> mergedImages =
+                ClipboardData.mergeImagesWithTombstones(
+                        Prefs.clipImages(ctx),
+                        ClipboardData.imagesFromJson(remote), tombs);
+        mergedImages = ClipboardData.pruneImages(mergedImages,
+                ClipboardData.IMAGE_MAX, Prefs.clipKeepDays(ctx),
+                System.currentTimeMillis(), Prefs.pinnedClips(ctx));
+        Prefs.saveClipAll(ctx, merged, mergedImages, tombs);
+        Prefs.saveUserWords(ctx, ClipboardData.mergeUserWords(
+                Prefs.userWords(ctx),
+                ClipboardData.userWordsFromJson(remote)));
+        // 云端图片:本地缺文件就下载(超 5MB 的不下),本地有就上传
+        java.util.Set<String> remoteImageIds = new java.util.HashSet<>();
+        for (ClipboardData.ImageEntry e
+                : ClipboardData.imagesFromJson(remote)) {
+            remoteImageIds.add(e.id);
+        }
+        for (ClipboardData.ImageEntry e : mergedImages) {
+            if (!e.cloud) continue;
+            java.io.File f = ClipImages.file(ctx, e);
+            if (!f.exists()) {
+                byte[] data = dav.downloadImage(e.fileName(),
+                        ClipboardData.IMAGE_CLOUD_MAX_BYTES);
+                if (data != null) ClipImages.saveBytes(ctx, e, data);
+            } else if (!remoteImageIds.contains(e.id)) {
+                byte[] data = ClipImages.readBytes(ctx, e);
+                if (data != null) {
+                    dav.uploadImage(e.fileName(), data, e.mime);
+                }
+            }
+        }
+        // 墓碑里的云端图片文件顺手删掉(删除同步到其他设备靠墓碑)
+        for (ClipboardData.Tombstone t : tombs) {
+            if (t.key.startsWith("img:") && t.key.contains(".")) {
+                dav.deleteImage(t.key.substring(4));
+            }
+        }
+        ClipImages.cleanup(ctx, Prefs.clipImages(ctx));
+        dav.uploadFile(WebDavClient.FILE,
+                ClipboardData.toJson(merged, Prefs.deviceName(),
+                        Prefs.userWords(ctx), mergedImages, tombs, true),
+                etag);
+        // 推成功才算已同步:待上传/待同步删除清零,多设备状态一致
+        merged = ClipboardData.markSynced(merged);
+        mergedImages = ClipboardData.markImagesSynced(mergedImages);
+        tombs = ClipboardData.markTombsSynced(tombs);
+        Prefs.saveClipAll(ctx, merged, mergedImages, tombs);
+        int cloudCount = 0;
+        for (ClipboardData.Entry e : merged) if (e.cloud) cloudCount++;
+        for (ClipboardData.ImageEntry e : mergedImages) {
+            if (e.cloud) cloudCount++;
+        }
+        final List<ClipboardData.Entry> done = merged;
+        main.post(() -> applyLatestCloudToSystemClipboard(done));
+        return "同步完成,云端共 " + cloudCount + " 条";
     }
 
     /** 远端最新云端文字写回系统剪贴板方便直接粘贴;本地条目不参与。 */

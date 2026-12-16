@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """生成拼音候选资产 assets/pinyin.txt + 单字全表 assets/chars.txt
-来源: mozillazg/pinyin-data (MIT) 字->拼音; rime/rime-essay-simp
+来源: mozillazg/pinyin-data (MIT) 字->拼音; CC-CEDICT
+(CC BY-SA 4.0) 词级读音校验; rime/rime-essay-simp
 简化字八股文词频 (LGPL-3.0) 主排序 + fxsjy/jieba dict.txt (MIT)
 词频校准兜底 + thunlp/THUOCL IT 领域词 (MIT) 只补词表缺口;
 单字分级用国家《通用规范汉字表》(2013,教育部/国家语委,一级3500常用/
@@ -22,6 +23,19 @@ chars.txt(0.0.28 重做,0.0.30 分段): 每行
 - 分数随资产一起存, 引擎能按分数做前缀补全/分词, 不再按字母序乱排。
 - 单字按字频参与排序(不再一律压到所有词后面)。
 - 多音字变体读音重罚, 避免 不足(buju) 这类变体读音挤占 布局 的首选。
+- 词级读音校验:单字读音笛卡尔积会造出没有(meiwei, 有读 wei)、
+  即使(jizhi, 使读 zhi)这类假读音,高频词靠罚分压不住,整句里
+  抢极致美味的首选。CC-CEDICT 收了的词只生成它标的读音组合
+  (专名读音首字母大写 Yi1/San1,须 lower 后再校验,否则一万多
+  专名整批漏检退回笛卡尔积);没收的词先按已校验子词组合推导
+  (真的假的=真的+假的,全覆盖时只生成推导读音),推导不全时
+  笛卡尔积变体只作重罚兜底(-3.2/处,真读音仍可达但不抢首选)。
+  留出验证(CEDICT 已收词假装没收):组合推导读音命中 97.2%、
+  假读音 0.03/词,笛卡尔积命中 98.9% 但假读音 0.97/词。
+  睡觉/银行/音乐这类真多音词读音在 CEDICT 里有,照常生成。
+- ü 规范化:pinyin-data 的 ǚ/ǜ 去调后变 u,女/绿单字成 nu/lu,
+  与 CEDICT 词级 nv/lv 不一致。带调 ü 先映射 v 再去调,canonical
+  用 v,另生成 u 别名(-0.5)兼容 nu/lu 打法。
 - 词频换开源数据(essay-simp 主 + jieba 兜底),删手调热词表:
   jieba 书面语料把打字/输入法/弹窗这类日常词压得太低,
   essay 是输入法场景词频,口语/科技词量级对得多。
@@ -114,7 +128,11 @@ if os.path.exists(_thuocl_path):
                 THUOCL_IT.add(w)
 
 def plain(py):
-    py = py.replace("ü", "v").replace("Ü", "v")
+    # 带调 ü(ǖǘǚǜ)去调会丢掉 ü 变 u,与 CEDICT 的 v 不一致,先映射
+    for _u in "ǖǘǚǜü":
+        py = py.replace(_u, "v")
+    for _u in "ǕǗǙǛÜ":
+        py = py.replace(_u, "v")
     s = unicodedata.normalize("NFD", py)
     s = "".join(c for c in s if unicodedata.category(c) != "Mn")
     return s.lower()
@@ -253,15 +271,107 @@ def add(key, score, text):
     old = cand[key].get(text)
     if old is None or score > old:
         cand[key][text] = score
+    # ü 别名:canonical v(lvxing/nvren),u 打法(luxing/nuren)也出,
+    # 扣 0.5 不抢 lu/nu 本音词
+    if "v" in key:
+        alias = re.sub(r"(?<=[nl])v", "u", key)
+        if alias != key:
+            old = cand[alias].get(text)
+            if old is None or score - 0.5 > old:
+                cand[alias][text] = score - 0.5
 
+# CC-CEDICT 词级读音:.cache/cedict.txt,格式 繁 简 [pin1 yin1] /释义/
+# 只取简体词的去调读音组合;音节数与字数对不上的(儿化/缩略)不校验
+CEDICT = defaultdict(set)
+_cedict_path = os.path.join(CACHE, "cedict.txt")
+if os.path.exists(_cedict_path):
+    with open(_cedict_path, encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("#"):
+                continue
+            m = re.match(r"\S+ (\S+) \[([^\]]+)\]", line)
+            if not m:
+                continue
+            w, py = m.group(1), m.group(2)
+            # 专名读音首字母大写(Yi1 qian1/San1 xia2),不 lower
+            # 会被 [a-z]+ 校验整批漏掉,退回笛卡尔积造假读音
+            syls = [re.sub(r"[0-9']", "", s).replace("u:", "v").lower()
+                    for s in py.split()]
+            if len(syls) == len(w) and all(
+                    re.fullmatch(r"[a-z]+", s) for s in syls):
+                CEDICT[w].add(tuple(syls))
+else:
+    print("警告: CC-CEDICT 不存在,词级读音校验跳过"
+          "(build.sh 会下载 .cache/cedict.txt)")
+print(f"cedict words={len(CEDICT)}")
+
+def derive(w):
+    """CEDICT 没收的词按已校验子词组合推导读音:DP 切分,子词
+    (len>=2)用 CEDICT 标的读音,单字用主读音;目标依次最大化
+    已校验覆盖字数、最小化多音单字数、最小化段数。返回
+    (读音 key 集合, 已校验覆盖字数)。真的假的=真的+假的 全覆盖;
+    搜索框=搜索+框 部分覆盖。"""
+    n = len(w)
+    dp = [dict() for _ in range(n + 1)]
+    dp[0][(0, 0, 0)] = {()}
+    for i in range(n):
+        for (ac, negamb, negpieces), tuples in list(dp[i].items()):
+            pys = char_py.get(w[i], [])
+            if pys:
+                amb = 1 if len(pys) > 1 else 0
+                ns = (ac, negamb - amb, negpieces - 1)
+                s = dp[i + 1].setdefault(ns, set())
+                for t in tuples:
+                    s.add(t + (pys[0],))
+            for j in range(i + 2, n + 1):
+                piece = w[i:j]
+                if piece in CEDICT:
+                    ns = (ac + (j - i), negamb, negpieces - 1)
+                    s = dp[j].setdefault(ns, set())
+                    for t in tuples:
+                        for syls in CEDICT[piece]:
+                            s.add(t + syls)
+        for k in range(i + 1, n + 1):
+            if len(dp[k]) > 1:
+                best = max(dp[k])
+                dp[k] = {best: set(list(dp[k][best])[:16])}
+    if not dp[n]:
+        return set(), 0
+    best = max(dp[n])
+    return {"".join(t) for t in dp[n][best]}, best[0]
+
+cedict_checked = 0
+derived_full = derived_partial = 0
 for w, base in words:
+    attested = CEDICT.get(w)
+    if attested:
+        cedict_checked += 1
+        for syls in attested:
+            # 读音已校验为真,不扣变体罚分:词频就是词频。旧版
+            # 睡觉(shuijiao)被扣 1.6 只剩 3.2,简拼索引里靠假
+            # 读音 shuijue 的满分混着,校验后反而掉出 sj 列表
+            add("".join(syls), base, w)
+        continue
+    keys, covered_chars = derive(w)
+    for key in keys:
+        add(key, base, w)
+    if covered_chars >= len(w):
+        derived_full += 1
+        continue  # 全覆盖推导可信,不再生成笛卡尔积假读音
+    derived_partial += 1
+    # 推导不全:笛卡尔积变体只作兜底,重罚 -3.2/处(原 -1.6 时
+    # 我的(wodi 3.72)压卧底、的是(deti)压得体)。真次读音词
+    # 仍可达/进展开,但不抢同音真词首选
     combos = [("", 0)]
     for c in w:
         pys = char_py[c][:2]
         combos = [(pre + p, v + (0 if i == 0 else 1))
                   for pre, v in combos for i, p in enumerate(pys)][:8]
     for key, variants in combos:
-        add(key, base - 1.6 * variants, w)
+        if variants and key not in keys:
+            add(key, base - 3.2 * variants, w)
+print(f"cedict checked={cedict_checked}/{len(words)} "
+      f"derived_full={derived_full} derived_partial={derived_partial}")
 
 for ch, pys in char_py.items():
     freq = char_freq.get(ch, 0)
@@ -306,6 +416,12 @@ for ch, pys in char_py.items():
         old = char_cand[p].get(ch)
         if old is None or s > old:
             char_cand[p][ch] = s
+        # ü 字展开页 lu/nu 下也露(绿/女),canonical 仍是 lv/nv
+        if re.match(r"[nl]v", p):
+            alias = p[0] + "u" + p[2:]
+            old = char_cand[alias].get(ch)
+            if old is None or s - 0.5 > old:
+                char_cand[alias][ch] = s - 0.5
 total_chars = 0
 level_entries = defaultdict(int)
 with open(CHARS_OUT, "w", encoding="utf-8") as f:

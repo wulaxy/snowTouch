@@ -82,6 +82,13 @@ if [ ! -s assets/pinyin.txt ] || [ ! -s assets/chars.txt ]; then
     https://raw.githubusercontent.com/mozillazg/pinyin-data/master/pinyin.txt
   [ -s .cache/jieba-dict.txt ] || curl -sS -L -o .cache/jieba-dict.txt \
     https://raw.githubusercontent.com/fxsjy/jieba/master/jieba/dict.txt
+  # CC-CEDICT(CC BY-SA 4.0)词级读音校验:防单字读音笛卡尔积
+  # 造出没有(meiwei)这类假读音;只在生成期用,不进包
+  if [ ! -s .cache/cedict.txt ]; then
+    curl -sS -L -o .cache/cedict.zip \
+      https://www.mdbg.net/chinese/export/cedict/cedict_1_0_ts_utf-8_mdbg.zip
+    python3 -c "import zipfile;z=zipfile.ZipFile('.cache/cedict.zip');open('.cache/cedict.txt','wb').write(z.read(z.namelist()[0]))"
+  fi
   # 通用规范汉字表8105字顺序表(国家字表,一级3500/二级3000/三级1605)
   [ -s .cache/tongyong8105.txt ] || curl -sS -L -o .cache/tongyong8105.txt \
     "https://raw.githubusercontent.com/iDvel/The-Table-of-General-Standard-Chinese-Characters/master/1-8105%E7%BA%AF%E6%B1%89%E5%AD%97%EF%BC%88%E6%8C%89%E9%A1%BA%E5%BA%8F%E6%8E%92%E5%88%97%EF%BC%89.txt"

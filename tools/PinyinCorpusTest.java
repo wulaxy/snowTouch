@@ -78,6 +78,13 @@ public class PinyinCorpusTest {
         {"kashou","卡手"},{"kadun","卡顿"},{"huadong","滑动"},
         {"shunshou","顺手"},{"liuchang","流畅"},{"biaoqingdehuadongyoukashou","表情的滑动有卡手"},
         {"biaoqinghuadongkashou","表情滑动卡手"},{"shoujiyoukadun","手机有卡顿"},
+        // 0.0.44 真机:品尝后打 jizhimeiwei 首选机制没有——假读音
+        // 没有(meiwei)+机制词频压极致+DP 末词去重丢极致美味
+        {"jizhimeiwei","极致美味"},{"pinchangjizhimeiwei","品尝极致美味"},
+        // 假读音全量审计:CEDICT 专名大写漏检/ü-v 不一致/变体抢真词
+        {"sanxia","三峡"},{"yikatong","一卡通"},{"wodi","卧底"},
+        {"deti","得体"},{"lvxing","旅行"},{"luxing","旅行"},
+        {"nvren","女人"},{"nuren","女人"},{"lvyou","旅游"},
         // 0.0.28 真机:yasuole 首选曾是呀所了(学习加成被单字拼凑吃满)
         {"yasuole","压缩了"},{"ranhouxiafangjiubuhuibeiyasuole","然后下方就不会被压缩了"},
         {"beiyasuole","被压缩了"},{"yasuowancheng","压缩完成"},

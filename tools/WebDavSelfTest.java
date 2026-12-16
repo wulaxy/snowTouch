@@ -73,17 +73,29 @@ public class WebDavSelfTest {
                         ex.sendResponseHeaders(201, -1);
                     }
                     break;
-                case "PUT":
+                case "PUT": {
                     lastPutContentType = ex.getRequestHeaders()
                             .getFirst("Content-Type");
+                    String ifMatch = ex.getRequestHeaders().getFirst("If-Match");
+                    byte[] cur = files.get(path);
+                    String curEtag = cur == null ? null
+                            : "\"" + cur.length + "-" + java.util.Arrays.hashCode(cur) + "\"";
+                    if (ifMatch != null && !ifMatch.equals(curEtag)) {
+                        ex.sendResponseHeaders(412, -1);
+                        break;
+                    }
                     files.put(path, reqBody);
                     ex.sendResponseHeaders(201, -1);
                     break;
+                }
                 case "GET": {
                     byte[] data = files.get(path);
                     if (data == null) {
                         ex.sendResponseHeaders(404, -1);
                     } else {
+                        ex.getResponseHeaders().set("ETag",
+                                "\"" + data.length + "-"
+                                        + java.util.Arrays.hashCode(data) + "\"");
                         // 分块响应,覆盖 chunked 读取路径
                         ex.sendResponseHeaders(200, 0);
                         ex.getResponseBody().write(data);
@@ -165,6 +177,22 @@ public class WebDavSelfTest {
         check("PUT Content-Type 是 json",
                 lastPutContentType != null
                         && lastPutContentType.startsWith("application/json"));
+
+        // ETag 条件写:多设备同时同步不互相覆盖
+        WebDavClient.RemoteFile rf = c.downloadFile(WebDavClient.FILE);
+        check("下载带ETag", rf != null && rf.etag != null);
+        c.uploadFile(WebDavClient.FILE, rf.body + " ", rf.etag);
+        boolean conflict = false;
+        try {
+            c.uploadFile(WebDavClient.FILE, "stale", rf.etag);
+        } catch (WebDavClient.ConflictException e) {
+            conflict = true;
+        }
+        check("旧ETag条件写412冲突", conflict);
+        // 总体备份文件独立于 clipboard.json
+        c.uploadFile(WebDavClient.BACKUP_FILE, "{\"backup\":1}", null);
+        check("backup.json往返", c.downloadFile(WebDavClient.BACKUP_FILE)
+                .body.contains("backup"));
 
         // 图片往返 + 上限 + 删除
         byte[] img = new byte[5000];

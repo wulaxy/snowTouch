@@ -1928,6 +1928,10 @@ public class ImeService extends InputMethodService {
 
         long ts() { return text != null ? text.ts : image.ts; }
         boolean cloud() { return text != null ? text.cloud : image.cloud; }
+        boolean pending() {
+            return text != null ? (text.cloud && !text.synced)
+                    : (image.cloud && !image.synced);
+        }
         String device() { return text != null ? text.device : image.device; }
         String key() { return text != null ? text.text : image.pinKey(); }
     }
@@ -2289,6 +2293,9 @@ public class ImeService extends InputMethodService {
         if (item.image != null) {
             metaText = "图片" + (metaText.isEmpty() ? "" : " · " + metaText);
         }
+        if (item.pending()) {
+            metaText = "待上传" + (metaText.isEmpty() ? "" : " · " + metaText);
+        }
         meta.setText(metaText);
         meta.setTextColor(SUB);
         meta.setTextSize(10);
@@ -2460,10 +2467,10 @@ public class ImeService extends InputMethodService {
         clipCloudTab = true; // 上传完切到云端页签,看见它进去了
         refreshClipboardList();
         if (Prefs.webdavConfigured(this)) {
-            setStatus("已加入云端,同步中");
+            setStatus("待上传,同步中");
             sync.syncCloudSoon();
         } else {
-            setStatus("已加入云端,填坚果云账号后同步");
+            setStatus("待上传,填坚果云账号后同步");
         }
     }
 
@@ -2476,14 +2483,14 @@ public class ImeService extends InputMethodService {
             List<ClipboardData.Entry> all = new ArrayList<>();
             for (ClipboardData.Entry x : Prefs.clipboard(this)) {
                 all.add(x.text.equals(item.text.text)
-                        ? x.withCloud(false, x.ts) : x);
+                        ? x.withCloud(false, now) : x);
             }
             Prefs.saveClipboard(this, all);
         } else {
             List<ClipboardData.ImageEntry> all = new ArrayList<>();
             for (ClipboardData.ImageEntry x : Prefs.clipImages(this)) {
                 all.add(x.id.equals(item.image.id)
-                        ? x.withCloud(false, x.ts) : x);
+                        ? x.withCloud(false, now) : x);
             }
             Prefs.saveClipImages(this, all);
         }
