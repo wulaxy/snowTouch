@@ -117,20 +117,20 @@ import java.util.List;
  */
 public class ImeService extends InputMethodService {
     // 蓝白色板:底浅蓝灰、字母键白、功能键蓝灰、动作键(换行)蓝,层次靠色阶不靠描边
-    private static final int BLUE = 0xFF2E7CD6;
-    private static final int BLUE_DEEP = 0xFF1F66B8;
-    private static final int INK = 0xFF1B2A3D;
-    private static final int MUTED = 0xFF6E84A0;
-    private static final int COMP_INK = 0xFF5E9BD8; // 组词拼音淡蓝
-    private static final int COMP_CURSOR = 0xFFF5B301; // 组词光标黄色,与淡蓝拼音区分
-    private static final int SUB = 0xFFB4C6DC;
-    private static final int LINE = 0xFFD8E3F0;
-    private static final int BG = 0xFFE7EDF5;
-    private static final int TOPBAR = 0xFFF2F6FC;
-    private static final int FUNC = 0xFFD2DEEE;
-    private static final int FUNC_PRESSED = 0xFFB7CBE4;
-    private static final int KEY_PRESSED = 0xFFDCE9F7;
-    private static final int TINT = 0xFFE1EDFA;
+    private static final int BLUE = Theme.BLUE;
+    private static final int BLUE_DEEP = Theme.BLUE_DEEP;
+    private static final int INK = Theme.INK;
+    private static final int MUTED = Theme.MUTED;
+    private static final int COMP_INK = Theme.COMP_INK;
+    private static final int COMP_CURSOR = Theme.COMP_CURSOR;
+    private static final int SUB = Theme.SUB;
+    private static final int LINE = Theme.LINE;
+    private static final int BG = Theme.BG;
+    private static final int TOPBAR = Theme.TOPBAR;
+    private static final int FUNC = Theme.FUNC;
+    private static final int FUNC_PRESSED = Theme.FUNC_PRESSED;
+    private static final int KEY_PRESSED = Theme.KEY_PRESSED;
+    private static final int TINT = Theme.TINT;
 
     private static final String[] ROWS = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
 
@@ -323,7 +323,9 @@ public class ImeService extends InputMethodService {
         StateListDrawable sd = new StateListDrawable();
         sd.addState(new int[]{android.R.attr.state_pressed},
                 roundedBg(pressed, 0, radiusDp));
-        sd.addState(new int[]{}, roundedBg(fill, 0, radiusDp));
+        // 实心键带一圈细描边,白键在浅底上边缘更清爽;透明底不描
+        sd.addState(new int[]{}, roundedBg(fill,
+                fill == 0 ? 0 : LINE, radiusDp));
         return sd;
     }
 
@@ -599,7 +601,9 @@ public class ImeService extends InputMethodService {
     public View onCreateInputView() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(BG);
+        root.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{Theme.BG_TOP, BG}));
         // 底部安全边距: 不让手势条压住空格键
         root.setPadding(0, 0, 0, dp(16));
         root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -618,7 +622,9 @@ public class ImeService extends InputMethodService {
         // 无组词时拼音条隐藏、分隔线照常露。
         LinearLayout topBox = new LinearLayout(this);
         topBox.setOrientation(LinearLayout.HORIZONTAL);
-        topBox.setBackgroundColor(TOPBAR);
+        topBox.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{Color.WHITE, TOPBAR}));
         topBox.setPadding(dp(TopBarLogic.TOPBAR_SIDE_PAD_DP), 0,
                 dp(TopBarLogic.TOPBAR_SIDE_PAD_DP), 0);
         topBarView = topBox;
@@ -746,7 +752,7 @@ public class ImeService extends InputMethodService {
             refreshClipboardList();
         });
         searchField.addView(clipSearchClear,
-                new LinearLayout.LayoutParams(dp(28), dp(28)));
+                new LinearLayout.LayoutParams(dp(Theme.MIN_TOUCH_DP), dp(Theme.MIN_TOUCH_DP)));
         searchField.setOnClickListener(v -> enterClipSearch());
         LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(
                 0, dp(32), 1f);
@@ -800,7 +806,7 @@ public class ImeService extends InputMethodService {
             chip.setIncludeFontPadding(false);
             chip.setPadding(dp(13), 0, dp(13), 0);
             LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
             chipLp.setMargins(dp(1), 0, dp(1), 0);
             chip.setLayoutParams(chipLp);
             chip.setOnClickListener(v -> {
@@ -828,7 +834,7 @@ public class ImeService extends InputMethodService {
         syncBtn.setBackground(pressBg(0x00000000, TINT, 999));
         syncBtn.setTextColor(MUTED);
         LinearLayout.LayoutParams cbp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
         cbp.setMargins(dp(8), 0, dp(4), 0);
         syncBtn.setLayoutParams(cbp);
         syncBtn.setPadding(dp(14), 0, dp(14), 0);
@@ -1210,7 +1216,7 @@ public class ImeService extends InputMethodService {
             handleBtn.setBackground(custom
                     ? pressBg(BLUE, BLUE_DEEP, 10)
                     : pressBg(0x00000000, TINT, 10));
-            handleIcon.setColor(custom ? Color.WHITE : 0xFF42597A);
+            handleIcon.setColor(custom ? Color.WHITE : Theme.ICON);
         }
     }
 
@@ -1372,7 +1378,7 @@ public class ImeService extends InputMethodService {
     private View buildHandleButton() {
         FrameLayout f = new FrameLayout(this);
         f.setContentDescription("点击回到默认高度,上下拖动调整高度;悬浮时拖动移动键盘,点击回默认位置");
-        handleIcon = new IconView(IconView.HANDLE, 0xFF42597A);
+        handleIcon = new IconView(IconView.HANDLE, Theme.ICON);
         FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(dp(24), dp(24));
         ip.gravity = Gravity.CENTER;
         f.addView(handleIcon, ip);
@@ -1585,7 +1591,7 @@ public class ImeService extends InputMethodService {
         t.setTextSize(13);
         t.setGravity(Gravity.CENTER);
         t.setBackground(pressBg(Color.WHITE, KEY_PRESSED, 999));
-        t.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(32)));
+        t.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(36)));
         t.setOnClickListener(click);
         return t;
     }
@@ -1597,7 +1603,7 @@ public class ImeService extends InputMethodService {
         f.setBackground(pressBg(0x00000000, TINT, 10));
         f.setLayoutParams(new LinearLayout.LayoutParams(
                 dp(TopBarLogic.ICON_W_DP), dp(TopBarLogic.ICON_H_DP)));
-        IconView icon = new IconView(type, 0xFF42597A);
+        IconView icon = new IconView(type, Theme.ICON);
         FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(dp(17), dp(17));
         ip.gravity = Gravity.CENTER;
         f.addView(icon, ip);
@@ -1614,7 +1620,7 @@ public class ImeService extends InputMethodService {
         for (int i = 0; i < letters.length(); i++) {
             char c = letters.charAt(i);
             String up = i < ups.length ? ups[i] : "";
-            KeyView k = new KeyView(String.valueOf(c), up, false);
+            KeyView k = new KeyView(String.valueOf(capsLock ? Character.toUpperCase(c) : c), up, false);
             k.setOnKey((id, gesture) -> onLetter(c, up, gesture));
             row.addView(k, keyParams(1f));
         }
@@ -1641,7 +1647,7 @@ public class ImeService extends InputMethodService {
         for (int i = 0; i < letters.length(); i++) {
             char c = letters.charAt(i);
             String up = i < ups.length ? ups[i] : "";
-            KeyView k = new KeyView(String.valueOf(c), up, false);
+            KeyView k = new KeyView(String.valueOf(capsLock ? Character.toUpperCase(c) : c), up, false);
             k.setOnKey((id, gesture) -> onLetter(c, up, gesture));
             row.addView(k, keyParams(1f));
         }
@@ -1657,61 +1663,65 @@ public class ImeService extends InputMethodService {
     private LinearLayout bottomRow() {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        // 底行左下两个按键:左表情(与繁简调换,繁简去左上2×2),
-        // 右符号(打开独立符号页,分类网格可滚动、拉高调整键多露)。
-        // 字母键上滑仍保留第一页常用符号浮现层,不再翻页。
-        KeyView emojiKey = new KeyView("表情", "", true);
-        emojiKey.icon = KeyView.ICON_EMOJI;
-        emojiKey.active = emojiPanel != null
-                && emojiPanel.getVisibility() == View.VISIBLE;
-        emojiKey.setOnKey((id, gesture) -> {
-            vibrate();
-            pushNav();
-            togglePanel(emojiPanel);
-        });
-        row.addView(emojiKey, keyParams(1.08f));
+        // 底行严格按豆包截图:符号 / 123 / , / 空格 / . / 中英 / 换行。
+        // 表情不丢:长按「符号」进表情面板(点按仍进符号页)。
         KeyView symbolKey = new KeyView("符号", "", true);
-        symbolKey.labelTextSize = 13f;
-        symbolKey.active = symbolPanel != null
-                && symbolPanel.getVisibility() == View.VISIBLE;
+        symbolKey.labelTextSize = 15f;
+        symbolKey.longPressEmoji = true;
+        symbolKey.active = (symbolPanel != null
+                && symbolPanel.getVisibility() == View.VISIBLE)
+                || (emojiPanel != null
+                && emojiPanel.getVisibility() == View.VISIBLE);
         symbolKey.setOnKey((id, gesture) -> {
             vibrate();
             pushNav();
-            togglePanel(symbolPanel);
+            togglePanel(gesture == 3 ? emojiPanel : symbolPanel);
         });
-        row.addView(symbolKey, keyParams(1.08f));
+        symbolKey.setContentDescription("符号,长按表情");
+        row.addView(symbolKey, keyParams(1.22f));
+        KeyView numberKey = new KeyView("123", "", true);
+        numberKey.labelTextSize = 16f;
+        numberKey.setOnKey((id, gesture) -> {
+            vibrate();
+            pushNav();
+            symbolCat = 0;
+            togglePanel(symbolPanel);
+            scrollSymbolToCat(0);
+        });
+        row.addView(numberKey, keyParams(1.22f));
 
         // 空格左右两键的上滑是常用层槽位(《》,
         // 中英跟随;空槽上滑无动作
         String[] bottomUps = Punct.bottomUps(symbolPage, chinese);
-        KeyView comma = new KeyView(Punct.comma(chinese), bottomUps[0], true);
+        KeyView comma = new KeyView(Punct.comma(chinese), "", true);
         comma.setOnKey((id, gesture) -> {
             if (gesture == 1 && bottomUps[0].isEmpty()) return;
             commitSymbol(gesture == 1 ? bottomUps[0] : Punct.comma(chinese));
         });
-        row.addView(comma, keyParams(0.9f));
+        row.addView(comma, keyParams(0.98f));
 
-        spaceKey = new KeyView("", chinese ? "中文 · 长按说话" : "EN · Hold to talk", false);
+        spaceKey = new KeyView("", "", false); // 豆包截图空格中央波形,长按说话不变
         spaceKey.space = true;
         spaceKey.longPressVoice = true;
         spaceKey.setOnKey((id, gesture) -> onSpaceKey(gesture));
-        row.addView(spaceKey, keyParams(3.54f));
+        row.addView(spaceKey, keyParams(2.82f));
 
-        KeyView period = new KeyView(Punct.period(chinese), bottomUps[1], true);
+        KeyView period = new KeyView(Punct.period(chinese), "", true);
         period.setOnKey((id, gesture) -> {
             if (gesture == 1 && bottomUps[1].isEmpty()) return;
             commitSymbol(gesture == 1 ? bottomUps[1] : Punct.period(chinese));
         });
-        row.addView(period, keyParams(0.9f));
+        row.addView(period, keyParams(0.98f));
 
-        langKey = new KeyView(chinese ? "中" : "En", chinese ? "En" : "中", true);
+        langKey = new KeyView("中", "英", true);
+        langKey.langChinese = chinese;
         langKey.setOnKey((id, gesture) -> toggleLanguage());
-        row.addView(langKey, keyParams(1.2f));
+        row.addView(langKey, keyParams(1.22f));
 
         KeyView enter = new KeyView("换行", "", true);
-        enter.accent = true;
+        enter.labelTextSize = 15f; // 豆包截图灰底黑字,不用蓝底
         enter.setOnKey((id, gesture) -> onEnter());
-        row.addView(enter, keyParams(1.3f));
+        row.addView(enter, keyParams(1.36f));
         return row;
     }
 
@@ -1856,7 +1866,7 @@ public class ImeService extends InputMethodService {
                     tab.setContentDescription(descriptions[i]);
                 }
                 tab.setLayoutParams(new LinearLayout.LayoutParams(
-                        dp(CategoryPicker.ITEM_W_DP), dp(30)));
+                        dp(CategoryPicker.ITEM_W_DP), dp(36)));
                 tab.setOnClickListener(v -> {
                     vibrate();
                     selectFromPicker(idx, true);
@@ -2104,7 +2114,7 @@ public class ImeService extends InputMethodService {
         tab.setIncludeFontPadding(false);
         tab.setPadding(dp(16), 0, dp(16), 0);
         LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
         tp.setMargins(dp(1), 0, dp(1), 0);
         tab.setLayoutParams(tp);
         tab.setOnClickListener(v -> {
@@ -2863,7 +2873,7 @@ public class ImeService extends InputMethodService {
         refreshPanelChrome(panel == clipboardPanel && panel != null);
         // 四宫格三态:表情/符号=返回,组词=展开,语音=优化,其余普通
         refreshExpandBtn();
-        if (keysBox != null) buildKeys(); // 底行表情/符号激活态随面板刷新
+        if (keysBox != null) buildKeys(); // 底行符号激活态随面板刷新
         // 正常顶栏常驻:表情面板打开时候选/工具图标照常显示可用,
         // 面板只占键盘区高度(默认统一,抬高态跟着抬),总高不跳
         if (topBarView != null) topBarView.setVisibility(View.VISIBLE);
@@ -2989,7 +2999,7 @@ public class ImeService extends InputMethodService {
         generalFuncGrid = new LinearLayout(this);
         generalFuncGrid.setOrientation(LinearLayout.VERTICAL);
         // 中列两格是开关:应用内容(抬高/遮盖)与悬浮键盘(开/关),
-        // 替掉表情/符号瓷砖——两入口底行左下本来就有,不丢;
+        // 替掉表情/符号瓷砖——符号在底行、长按进表情,不丢;
         // 设置保留。点开关不离面板,状态当场变(S2 蓝字下划线)。
         LinearLayout grow1 = funcGridRow();
         grow1.addView(funcTile(IconView.EDIT, "编辑", null,
@@ -3097,7 +3107,7 @@ public class ImeService extends InputMethodService {
                 0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
         p.setMargins(dp(4), dp(4), dp(4), dp(4));
         tile.setLayoutParams(p);
-        tile.addView(new IconView(iconType, 0xFF42597A),
+        tile.addView(new IconView(iconType, Theme.ICON),
                 new LinearLayout.LayoutParams(dp(30), dp(30)));
         TextView t = new TextView(this);
         t.setText(title);
@@ -3185,14 +3195,14 @@ public class ImeService extends InputMethodService {
             boolean on = translateMode.isActive();
             translateTopBtn.setBackground(selLineBg(on, true, 16, 4, 0));
             if (translateTopIcon != null) {
-                translateTopIcon.setColor(on ? BLUE_DEEP : 0xFF42597A);
+                translateTopIcon.setColor(on ? BLUE_DEEP : Theme.ICON);
             }
         }
         if (tradTopBtn != null) {
             tradTopBtn.setBackground(
                     selLineBg(traditional, true, 16, 4, 0));
             if (tradTopIcon != null) {
-                tradTopIcon.setColor(traditional ? BLUE_DEEP : 0xFF42597A);
+                tradTopIcon.setColor(traditional ? BLUE_DEEP : Theme.ICON);
             }
         }
     }
@@ -3852,7 +3862,7 @@ public class ImeService extends InputMethodService {
             updateCandidates();
             refreshEmojiSearch();
         });
-        field.addView(clear, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        field.addView(clear, new LinearLayout.LayoutParams(dp(Theme.MIN_TOUCH_DP), dp(Theme.MIN_TOUCH_DP)));
         LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(
                 0, dp(32), 1f);
         bar.addView(field, fp);
@@ -4778,7 +4788,7 @@ public class ImeService extends InputMethodService {
         t.setPadding(dp(CandidateLayout.CAND_PAD_DP), 0,
                 dp(CandidateLayout.CAND_PAD_DP), 0);
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(Theme.CAND_TOUCH_H_DP));
         cp.setMargins(dp(CandidateLayout.CAND_MARGIN_DP), 0,
                 dp(CandidateLayout.CAND_MARGIN_DP), 0);
         t.setLayoutParams(cp);
@@ -4807,7 +4817,7 @@ public class ImeService extends InputMethodService {
                     dp(CandidateLayout.CAND_PAD_DP), 0);
             t.setBackground(pressBg(0x00000000, TINT, 10));
             LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
             pp.setMargins(dp(1), 0, dp(1), 0);
             t.setLayoutParams(pp);
             t.setOnClickListener(v -> {
@@ -4834,7 +4844,7 @@ public class ImeService extends InputMethodService {
             t.setIncludeFontPadding(false);
             t.setBackground(pressBg(0x00000000, TINT, 10));
             t.setLayoutParams(new LinearLayout.LayoutParams(
-                    dp(TopBarLogic.IDLE_EMOJI_W_DP), dp(34)));
+                    dp(TopBarLogic.IDLE_EMOJI_W_DP), dp(Theme.CAND_TOUCH_H_DP)));
             t.setOnClickListener(v -> {
                 vibrate();
                 commitText(e);
@@ -4937,7 +4947,7 @@ public class ImeService extends InputMethodService {
                 : expand ? IconView.MENU_EXPAND : IconView.MENU;
         candExpandIcon.setType(type);
         candExpandIcon.setColor(voice
-                ? (polishBusy ? MUTED : BLUE_DEEP) : 0xFF42597A);
+                ? (polishBusy ? MUTED : BLUE_DEEP) : Theme.ICON);
         candExpandBtn.setContentDescription(voice
                 ? (voiceNoticeSettings && !polishBusy && polishPreview == null
                         ? "去设置开启云端优化" : "用云端 API 优化这段话")
@@ -5273,7 +5283,7 @@ public class ImeService extends InputMethodService {
             return;
         }
         if (!voice.modelReady()) {
-            Toast.makeText(this, "语音模型还没下载,去设置里下载(约319MB)",
+            Toast.makeText(this, "语音模型还没下载,去设置里下载",
                     Toast.LENGTH_LONG).show();
             openSettings();
             return;
@@ -5576,7 +5586,8 @@ public class ImeService extends InputMethodService {
         showRecognizingBubble();
         updateCandidates();
         // 表情搜索/密码框不加本地标点(搜索词/口令加句号只会碍事)
-        final boolean punctOk = !emojiSearchMode && !isPasswordField();
+        final boolean punctOk = !emojiSearchMode && !isPasswordField()
+                && VoiceTier.needsLocalPunct(voice.effectiveTier());
         new Thread(() -> {
             try {
                 if (t != null) t.join(3000);
@@ -6460,6 +6471,8 @@ public class ImeService extends InputMethodService {
         boolean accent; // 动作键(换行):蓝底白字
         boolean space;  // 空格:白底胶囊
         int icon = ICON_NONE;
+        boolean longPressEmoji; // 符号键长按进表情
+        boolean langChinese; // 中英键当前中文(蓝字)
         boolean longPressVoice; // 空格键:长按约300ms开始录音(gesture 3),松手识别(4),上滑取消(5/6/7)
         float labelShiftUpDp; // 键面文字上移量
         float labelTextSize; // >0 时键面字号(上一页/下一页略缩后用 12)
@@ -6500,6 +6513,10 @@ public class ImeService extends InputMethodService {
 
         private void fireLongPress() {
             longFired = true;
+            if (longPressEmoji) {
+                if (onKey != null) onKey.onKey(label, 3);
+                return;
+            }
             voiceBaseY = lastY;
             cancelArmed = false;
             if (onKey != null) onKey.onKey(label, 3);
@@ -6554,19 +6571,34 @@ public class ImeService extends InputMethodService {
 
             paint.setTextAlign(Paint.Align.CENTER);
             if (label.isEmpty()) {
-                // 空格键:小字只标中/英状态;录音状态在上方
-                // 气泡里,键面不重复显示
+                // 空格键:豆包截图中央波形(自绘竖条,不靠字形);
+                // 录音状态在上方气泡里,键面不重复显示文字
                 paint.setColor(recordAlert ? 0xFFC93B3B : MUTED);
-                paint.setTextSize(dp(10.5f));
-                Paint.FontMetrics fm = paint.getFontMetrics();
-                canvas.drawText(sub, getWidth() / 2f,
-                        getHeight() / 2f - (fm.ascent + fm.descent) / 2f,
-                        paint);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(dp(2.2f));
+                paint.setStrokeCap(Paint.Cap.ROUND);
+                float cx = getWidth() / 2f, cy = getHeight() / 2f;
+                float[] hs = {5f, 9f, 13f, 9f, 5f};
+                for (int i = 0; i < hs.length; i++) {
+                    float x = cx + (i - 2) * dp(6f);
+                    canvas.drawLine(x, cy - dp(hs[i]) / 2f,
+                            x, cy + dp(hs[i]) / 2f, paint);
+                }
+                paint.setStyle(Paint.Style.FILL);
                 return;
             }
             if (icon != ICON_NONE) {
                 drawKeyIcon(canvas, active ? BLUE_DEEP : INK);
                 if (active) drawSelLine(canvas);
+                return;
+            }
+            if (label.equals("中") && sub.equals("英")) {
+                // 豆包截图:中在左上、英在右下,当前语言蓝字
+                paint.setTextSize(dp(13f));
+                paint.setColor(langChinese ? BLUE : MUTED);
+                canvas.drawText("中", getWidth() / 2f - dp(7), getHeight() / 2f - dp(1), paint);
+                paint.setColor(langChinese ? MUTED : BLUE);
+                canvas.drawText("英", getWidth() / 2f + dp(7), getHeight() / 2f + dp(13), paint);
                 return;
             }
             if (!sub.isEmpty()) {
@@ -6578,7 +6610,7 @@ public class ImeService extends InputMethodService {
             }
             String mainText = label;
             boolean letter = label.length() == 1 && Character.isLetter(label.charAt(0));
-            if (letter) mainText = label.toUpperCase(); // 键面大写,点击仍小写/组词
+            // 键面大小写与豆包截图一致:未锁定小写,Shift 锁定才大写
             paint.setColor(accent ? Color.WHITE
                     : (active ? BLUE_DEEP : (gesture != 0 ? BLUE : INK)));
             paint.setTextSize(dp(labelTextSize > 0 ? labelTextSize
@@ -6673,7 +6705,7 @@ public class ImeService extends InputMethodService {
                         onKey.onKey(label, 0);
                         handler.postDelayed(repeater, 400);
                     }
-                    if (longPressVoice) handler.postDelayed(longTimer, setLongPressMs);
+                    if (longPressVoice || longPressEmoji) handler.postDelayed(longTimer, setLongPressMs);
                     if (clearSwipe) handler.postDelayed(clearCheck, setLongPressMs);
                     return true;
                 case MotionEvent.ACTION_MOVE:
@@ -6726,7 +6758,7 @@ public class ImeService extends InputMethodService {
                     handler.removeCallbacks(clearCheck);
                     invalidate();
                     if (longFired) {
-                        if (onKey != null) onKey.onKey(label, cancelArmed ? 5 : 4);
+                        if (!longPressEmoji && onKey != null) onKey.onKey(label, cancelArmed ? 5 : 4);
                     } else if (!repeat && !cursorSwipe && onKey != null) {
                         onKey.onKey(label, gesture);
                     }
@@ -6741,7 +6773,7 @@ public class ImeService extends InputMethodService {
                     handler.removeCallbacks(repeater);
                     handler.removeCallbacks(longTimer);
                     handler.removeCallbacks(clearCheck);
-                    if (longFired && onKey != null) onKey.onKey(label, 5);
+                    if (longFired && !longPressEmoji && onKey != null) onKey.onKey(label, 5);
                     longFired = false;
                     cancelArmed = false;
                     cursorSwipe = false;

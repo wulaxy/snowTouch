@@ -61,22 +61,52 @@ public class SortOrderSelfTest {
         eq("模式钳制", SortOrder.clampMode(99), SortOrder.MODE_COMMON);
 
         // 分类:常用/最近不是分类
-        eq("表情分类数", EmojiData.PANEL_CATEGORIES.length, 9);
+        eq("表情分类数", EmojiData.PANEL_CATEGORIES.length, 10);
         eq("表情分类无最近",
                 Arrays.asList(EmojiData.PANEL_CATEGORIES).contains("最近"),
                 false);
         eq("表情首类笑脸", EmojiData.PANEL_CATEGORIES[0], "笑脸");
-        eq("符号分类数", Punct.PANEL_CATEGORY_NAMES.length, 5);
+        eq("符号分类数", Punct.PANEL_CATEGORY_NAMES.length, 22);
         eq("符号分类无常用",
                 Arrays.asList(Punct.PANEL_CATEGORY_NAMES).contains("常用"),
                 false);
-        // 原常用并入标点:数字+常用标点+《》在前,标点其余在后,无重复
+        // 中/英段按豆包截图逐项(10+10+6)
         String[] punct = Punct.panelCategorySymbols(0, true);
         List<String> punctList = Arrays.asList(punct);
-        eq("标点含数字", punctList.contains("1"), true);
-        eq("标点含《", punctList.contains("《"), true);
-        eq("标点含？", punctList.contains("？"), true);
-        eq("标点数字在前", punct[0], "1");
+        String[] expectZh = {"-","/","|","\\","【","】","“","”","「","」",
+                "~","—","：","；","《","》","￥","#","@","·",
+                "，","、","。","？","！","…"};
+        for (int i = 0; i < expectZh.length; i++) {
+            eq("中文豆包截图序" + i, punct[i], expectZh[i]);
+        }
+        String[] punctEn = Punct.panelCategorySymbols(1, false);
+        String[] expectEn = {"-","_","|","#","%","&","^","*","+","=",
+                "~","/",":",";","(",")","$","@","\"","·",
+                ".",",","?","!","…","'"};
+        for (int i = 0; i < expectEn.length; i++) {
+            eq("英文豆包截图序" + i, punctEn[i], expectEn[i]);
+        }
+        eq("括号段首", Punct.panelCategorySymbols(2, true)[0], "【");
+        eq("货币段首", Punct.panelCategorySymbols(3, true)[0], "$");
+        eq("数学段首", Punct.panelCategorySymbols(4, true)[0], "+");
+        eq("中文数字段首", Punct.panelCategorySymbols(5, true)[0], "(一)");
+        eq("圈号段首", Punct.panelCategorySymbols(6, true)[0], "①");
+        eq("拼音段首", Punct.panelCategorySymbols(8, true)[0], "ā");
+        eq("平假名段首", Punct.panelCategorySymbols(9, true)[0], "あ");
+        eq("希腊大写段首", Punct.panelCategorySymbols(15, true)[0], "Α");
+        eq("颜文字分类序", Arrays.asList(EmojiData.KAOMOJI_CATEGORIES),
+                Arrays.asList("热门","开心","生气","伤心","惊讶","亲吻","打招呼"));
+        eq("表情分类序", Arrays.asList(EmojiData.PANEL_CATEGORIES),
+                Arrays.asList("笑脸", "人物", "动物", "食物", "活动",
+                        "旅行", "物体", "符号", "旗帜", "颜文字"));
+        eq("符号分类序", Arrays.asList(Punct.PANEL_CATEGORY_NAMES),
+                Arrays.asList("中","英","{《}","$¥","+×÷","一二","①②","¹²","ǎ",
+                        "あ","な","が","サ","ヲ","ガ","Ω","β","Ä","ä","Æ","©","❉"));
+        eq("笑脸常用前排", EmojiData.panelCategory(0)[0], "🥰");
+        eq("手势常用前排", EmojiData.panelCategory(1)[0], "👍");
+        eq("动物常用前排", EmojiData.panelCategory(2)[0], "🐱");
+        eq("食物常用前排", EmojiData.panelCategory(3)[0], "🍚");
+        eq("旗帜中国旗打头", EmojiData.panelCategory(8)[0], "🇨🇳");
         eq("标点无重复", punctList.size(),
                 new java.util.HashSet<>(punctList).size());
         // 全部面板符号与原六类总量一致(不丢符号)
@@ -93,7 +123,13 @@ public class SortOrderSelfTest {
             origTotal += Punct.categorySymbols(i, true).length;
         }
         eq("面板符号不丢且扩充", panelTotal > origTotal, true);
-        eq("面板符号全局无重复", all.size(), panelTotal);
+        // 豆包分类间可重复(如 - 在中/英/数学),只保证类内无重复(下行逐类查)
+        eq("面板符号扩充不丢", all.size() > origTotal, true);
+        for (int i = 0; i < Punct.PANEL_CATEGORY_NAMES.length; i++) {
+            String[] sec = Punct.panelCategorySymbols(i, true);
+            eq("符号段无重复" + i, new java.util.HashSet<>(
+                    Arrays.asList(sec)).size(), sec.length);
+        }
 
         // 连续段:每个面板分类都是一段,全量不丢;颜文字整串一项不拆碎
         int emojiTotal = 0;
@@ -109,6 +145,14 @@ public class SortOrderSelfTest {
         eq("颜文字含空格整串", Arrays.asList(EmojiData.KAOMOJI)
                 .contains("(╯°□°）╯︵ ┻━┻"), true);
         eq("表情段总量", emojiTotal > 600, true);
+        // 常用前排只重排:每段无重复、总量与生成数据一致
+        for (int i = 0; i < EmojiData.PANEL_CATEGORIES.length; i++) {
+            String[] sec = EmojiData.panelCategory(i);
+            eq("表情段无重复" + i, new java.util.HashSet<>(
+                    Arrays.asList(sec)).size(), sec.length);
+        }
+        eq("表情总量不丢", emojiTotal,
+                EmojiData.totalCount() + EmojiData.KAOMOJI.length);
         // 段内排序不改变段内集合(定位/段高不变)
         Map<String, SortOrder.Stat> st2 = SortOrder.parse("");
         SortOrder.recordUse(st2, EmojiData.KAOMOJI[5], 100);

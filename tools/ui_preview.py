@@ -15,9 +15,9 @@ def font(size, bold=False):
             except Exception: pass
     return ImageFont.load_default()
 
-BLUE=(46,124,214); DEEP=(31,102,184); INK=(27,42,61); MUTED=(110,132,160); COMP=(94,155,216); COMP_CURSOR=(245,179,1)  # 拼音淡蓝/光标黄
+BLUE=(43,125,224); DEEP=(27,98,188); INK=(24,42,64); MUTED=(100,126,156); COMP=(78,147,220); COMP_CURSOR=(240,165,0)  # 拼音淡蓝/光标黄
 SUB=(180,198,220); KEY_SUB=INK; PANEL_BTN=(248,251,254); LINE=(216,227,240); VLINE=(169,194,222); TOP_LINE=(199,216,236); TOP_LINE_W=2  # 顶部格子线:同色同粗(0.5dp)
-BG=(231,237,245); TOP=(242,246,252)
+BG=(226,235,246); TOP=(247,250,254)
 FUNC=(210,222,238); TINT=(225,237,250); WHITE=(255,255,255); ICON=(66,89,122)
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dist")
 
@@ -299,12 +299,12 @@ def topbar(d, mode="cand", raised=False, menu=None, trad_on=False):
             for i, lab in enumerate(["常用","时间","自定义","默认"]):
                 x = cat_tab(x, 21, lab, i == 0, pad=14)
             d.rectangle([370*S, 0, W*S, TOP_H*S], fill=TOP)
-            cat_picker(d, ["笑脸","手势","动物","食物","活动","物品","符号","旗帜","颜文字"], 0)
+            cat_picker(d, ["笑脸","人物","动物","食物","活动","旅行","物体","符号","旗帜","颜文字"], 0)
         else:
             x = 74
             for i, lab in enumerate(["常用","时间","自定义","默认"]):
                 x = cat_tab(x, 21, lab, i == 0, pad=14)
-            cat_picker(d, ["标点","数学","货币单位","箭头特殊","希腊"], 0)
+            cat_picker(d, ["中","英","{《}","$¥","+×÷","一二","①②","¹²","ǎ","あ","な","が","サ","ヲ","ガ","Ω","β","Ä","ä","Æ","©","❉"], 0)
     elif mode.startswith("clipboard"):
         # 第一行:搜索框填满页签旁空旷处+本地/云端页签靠右;
         # 第二行:排序点击切换(优先/最新/常用/固定)+关闭靠右。
@@ -453,8 +453,9 @@ def key(d, x, y, w, h, label="", sub="", kind="normal", label_dy=0, label_size=0
 # 两键里翻,每页 18 槽(A 行9+Z 行7+逗号/句号键上滑2)。
 # 符号池按类目原顺序连续排,《》插在常用之后,共 9 页。
 _CATS = [
-    ["！@#￥%^&*（", ["）","—","——","=","+","【","】"]],
-    ["？：；“”‘’·\\/", "「」『』〈〉〖〗〔", "〕、…△▲□■"],
+    [["-","/",":",";","(",")","~","'",'"'],
+     ["@","_","#","&","?","!","…"]],
+    ["”’·\\￥%^ *=+".replace(" ",""), "【】「」『』〈〉〖", "〗〔〕△▲□■"],
     ["×÷≠≈≤≥∞√∝±", "∓∑∏∫∂∇∈∉⊂", "⊃∩∪∀∃∴∵"],
     ["€£¢₩₽₹₺฿₫₴", "₿¤°℃℉‰№℡§", ["㎡","㎏","㎞","㎝","㎜","㎖","ℓ"]],
     ["←→↑↓↔↕↖↗↘↙", "★☆♥♠♣♦♪♫✓", "✗©®™•※¶"],
@@ -474,9 +475,9 @@ PAGES = [(_PAGE_NAMES[i],
 def draw_keys(d, y0, page=0, space_text="中文 · 长按说话", record_level=-1, pitch=53, record=False, space_fill=None):
     unit = (W-8)/10
     name, slots = PAGES[0]  # 上滑固定常用层,完整符号走符号页
-    rows = [("QWERTYUIOP", list("1234567890"), 0),
-            ("ASDFGHJKL", slots[0:9], 0.5),
-            ("ZXCVBNM", slots[9:16], 1.5)]
+    rows = [("qwertyuiop", list("1234567890"), 0),
+            ("asdfghjkl", slots[0:9], 0.5),
+            ("zxcvbnm", slots[9:16], 1.5)]
     kh = pitch - 5
     for r,(letters,ups,pad) in enumerate(rows):
         y = y0 + r*pitch
@@ -486,15 +487,21 @@ def draw_keys(d, y0, page=0, space_text="中文 · 长按说话", record_level=-
         for i,c in enumerate(letters):
             key(d, 4+(pad+i)*unit+2, y+2.5, unit-4, kh, c, ups[i] if i<len(ups) else "")
     y = y0 + 3*pitch
-    # 底行左下两键:表情(与繁简调换)+符号(打开符号页)
-    bottom = [(0,1.08,"表情","","emoji"),(1.08,1.08,"符号","","func"),
-              (2.16,0.9,"，",slots[16],"func"),(3.06,3.54,"",space_text,"space"),
-              (6.6,0.9,"。",slots[17],"func"),(7.5,1.2,"中","En","func"),
-              (8.7,1.3,"换行","","accent")]
+    # 底行严格豆包截图:符号/123/,/空格/./中英/换行
+    bottom = [(0,1.22,"符号","","func"),(1.22,1.22,"123","","func"),
+              (2.44,0.98,",","","func"),(3.42,2.82,"","|||||","space"),
+              (6.24,0.98,".","","func"),(7.22,1.22,"中","英","func"),
+              (8.44,1.36,"换行","","func")]
     for xu,wu,label,sub,kind in bottom:
         # 气泡状态色衍生到空格:错误/取消浅红,正常白,收起恢复白
+        if label == "中":  # 豆包截图:中左上蓝、英右下灰
+            key(d, 4+xu*unit+2, y+2.5, wu*unit-4, kh, "", "", kind)
+            cx = 4+(xu+wu/2)*unit
+            text(d, (cx-7, y+2.5+kh/2-6), "中", 13, BLUE, "mm")
+            text(d, (cx+7, y+2.5+kh/2+8), "英", 13, MUTED, "mm")
+            continue
         key(d, 4+xu*unit+2, y+2.5, wu*unit-4, kh, label, sub, kind,
-            label_size=13 if label == "符号" else 0,
+            label_size=15 if label in ("符号","换行") else (16 if label=="123" else 0),
             fill=space_fill if kind == "space" else None)
     if record_level >= 0:
         level_bar(d, 4+4.95*unit, y+2.5+kh-10, 96, record_level)
@@ -525,7 +532,7 @@ def record_bubble(d, alert=False, title=None, hint=None, level=True):
     # 与空格胶囊圆相切,切线连续汇入胶囊肩部;填充沿胶囊轮廓
     # 走不探尖唇,描边端点落在切点。状态色衍生到空格同底色。
     unit = (W-8)/10
-    space_cx = 4 + (3.06 + 3.54/2) * unit
+    space_cx = 4 + (3.42 + 2.82/2) * unit
     space_top = TOP_H + 4 + 3*53 + 2.5
     bw, bh = 252, 106
     x0 = space_cx - bw/2; y0 = space_top - bh + 12
@@ -756,7 +763,7 @@ def emoji():
         ImageDraw.Draw(tile).text((70,70), e, font=efont, anchor="mm", embedded_color=True)
         tile = tile.resize((int(size*S), int(size*S)), Image.LANCZOS)
         img.paste(tile, (int(cx*S-size*S/2), int(cy*S-size*S/2)), tile)
-    faces = "😀 😃 😄 😁 😆 🤣 😊 😇 🙂 🙃 😉 😌 😍 🥰 😘 😗 😙 😚 😋 😛 😝 😜 🤪 🤨 🧐 🤓 😎 🥸 🤩 🥳 😏 😒 😞 😔 😟 😕 🙁 ☹️ 😣 😖 😫 😩 🥺 😢 😭 😤 😠 😡 🤬".split()
+    faces = "🥰 😊 😄 😁 🤣 😍 😘 😎 🤔 🫡 😴 😭 😱 😏 🙄 🥺 😳 😀 😃 😆 🙂 🙃 😉 😌 😇 🤩 🥳 😋 😛 😜 🤪 😝 🤗 🤭 🤫 🤨 😐 😑 😶 😌 😔 😪 🤤".split()
     text(d, (12, TOP_H+10), "笑脸", 11, MUTED, "lm")
     for r in range(5):
         for i, e in enumerate(faces[r*8:(r+1)*8]):
@@ -765,7 +772,7 @@ def emoji():
             paste_emoji(e, cx, cy, 25)
             if r == 1 and i == 6:  # 已固定示例:格右上小蓝点
                 d.ellipse([(cx+13)*S, (cy-13)*S, (cx+18)*S, (cy-8)*S], fill=BLUE)
-    text(d, (12, TOP_H+19+5*33+8), "手势", 11, MUTED, "lm")
+    text(d, (12, TOP_H+19+5*33+8), "人物", 11, MUTED, "lm")
     rr(d, (W-68, H-16-54, W-10, H-16-10), 20, fill=WHITE, outline=LINE, width=0.75)
     icon(d, "back", W-39, H-16-32, 0.95, INK)
     gy = H-9
@@ -779,7 +786,7 @@ def emoji_kaomoji():
     topbar(d, "emoji", menu="menu_back")
     # 盖掉下排重画:下滑到颜文字段,它自动滑入中间选择框
     d.rectangle([64*S, 42*S, 370*S, TOP_H*S], fill=TOP)
-    cat_picker(d, ["笑脸","手势","动物","食物","活动","物品","符号","旗帜","颜文字"], 8)
+    cat_picker(d, ["笑脸","人物","动物","食物","活动","旅行","物体","符号","旗帜","颜文字"], 9)
     text(d, (12, TOP_H+10), "颜文字", 11, MUTED, "lm")
     # 预览字体缺部分颜文字字形,挑云端能渲染的示意整串排版(真机字体全)
     kao = ["(^_^)","(¬_¬)","(눈_눈)","(￣▽￣)~*","(≖_≖ )",
@@ -803,13 +810,9 @@ def symbols(raised=False):
     H = TOP_H + body + 16
     img = Image.new("RGB", (W*S, H*S), BG); d = ImageDraw.Draw(img)
     topbar(d, "symbols", raised=raised, menu="menu_back")
-    items = (list("1234567890") + list(_CATS[0][0]) + list(_CATS[0][1])
-             + ["《", "》"] + list(_CATS[1][0]) + list(_CATS[1][1])
-             + list(_CATS[1][2])
-             + list("。，、；：？！·…—～")
-             + ["/", "\\", "|", "~", "`", '"', "'", "-", "_", "$",
-                "{", "}", "[", "]", "<", ">", "／", "＼", "｜", "～"])
-    text(d, (12, TOP_H+10), "标点", 11, MUTED, "lm")
+    # 中文段按豆包截图逐项(10+10+6),其后接扩充
+    items = "- / | \\ 【 】 “ ” 「 」 ~ — ： ； 《 》 ￥ # @ · ， 、 。 ？ ！ …".split()
+    text(d, (12, TOP_H+10), "中", 11, MUTED, "lm")
     y = TOP_H + 19
     bar_y = H - 16
     for start in range(0, len(items), 8):
@@ -817,7 +820,7 @@ def symbols(raised=False):
         for col, sym in enumerate(items[start:start+8]):
             cx = 4 + col*(W-8)/8 + (W-8)/16
             text(d, (cx, y+20), sym, 14 if len(sym)>1 else 19, INK, "mm")
-            if sym == "！":  # 已固定示例
+            if sym == "？":  # 已固定示例
                 d.ellipse([(cx+13)*S, (y+7)*S, (cx+18)*S, (y+12)*S], fill=BLUE)
         y += 40
     rr(d, (W-68, H-16-54, W-10, H-16-10), 20, fill=WHITE, outline=LINE, width=0.75)
@@ -921,7 +924,7 @@ def function(clipboard=False):
                  ("gear", "同步设置", "坚果云账号", None, MUTED)]
         cols, rows_n = 3, 1
     else:
-        # 中列两开关替表情/符号瓷砖(入口底行左下还在),设置保留
+        # 中列两开关替表情/符号瓷砖(长按符号进表情),设置保留
         tiles = [("edit", "编辑", None, None, None),
                  ("lift", "应用内容", "抬高", TINT, DEEP),
                  ("translate", "翻译模式", None, None, None),
@@ -1083,6 +1086,16 @@ def settings():
     note(img,y,["Paraformer 大版 int8,本地识别,录音不上传。",
                 "下载失败会保留已下部分,下次接着下,不用从头来。"])
     img.save(f"{OUT}/preview-settings-voice-part.png"); print("preview-settings-voice-part.png",img.size)
+    # 语音两档:基础/增强自选,各自下载删除
+    img,y=page(3)
+    group(img,y,[("语音模型","更智能:方言/中英混说/自带标点,约 948MB,出字稍慢","cycle","增强")])
+    note(img,y,["模型已就绪 · 232MB · VAD已就绪 · 标点已就绪"])
+    buttons(img,y,[("重新下载",True),("删除模型",False)])
+    note(img,y,["基础 Paraformer 出字快;增强 Fun-ASR-Nano 更智能,",
+                "两档都全本地,可各自下载/删除。"])
+    note(img,y,["增强模型已就绪 · 963MB · 使用中"])
+    buttons(img,y,[("重新下载增强",True),("删除增强模型",False)])
+    img.save(f"{OUT}/preview-voice-tiers.png"); print("preview-voice-tiers.png",img.size)
 
 def raised_emoji():
     # ∧○∨ 拖动跟手中间态(0.0.20):拖到哪停哪,这里 body=263

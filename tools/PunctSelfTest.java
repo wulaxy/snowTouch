@@ -22,7 +22,7 @@ public class PunctSelfTest {
         eq("中文句号", Punct.period(true), "。");
         eq("英文句号", Punct.period(false), ".");
 
-        // 上滑标点映射(第二排 !@#$%^&*() / 第三排 -=+[]{} / 底行 <>)
+        // 上滑标点映射(豆包序 A 行 -/:;()~'" / Z 行 @_#&?!… / 底行 <>)
         eq("上滑!中文", Punct.map("!", true), "！");
         eq("上滑!英文", Punct.map("!", false), "!");
         eq("上滑(中文", Punct.map("(", true), "（");
@@ -33,6 +33,9 @@ public class PunctSelfTest {
         eq("上滑[中文", Punct.map("[", true), "【");
         eq("上滑]英文", Punct.map("]", false), "]");
         eq("上滑{中文", Punct.map("{", true), "｛");
+        eq("上滑'中文", Punct.map("'", true), "‘");
+        eq("上滑\"中文", Punct.map("\"", true), "“");
+        eq("上滑/中文", Punct.map("/", true), "、");
         eq("逗号键上滑中文", Punct.map("<", true), "《");
         eq("句号键上滑英文", Punct.map(">", false), ">");
         // 通用符号不变
@@ -71,8 +74,9 @@ public class PunctSelfTest {
         eq("任意页Q上滑", Punct.symbolAt(4, 0, 0, true), "1");
         eq("任意页P上滑", Punct.symbolAt(8, 0, 9, false), "0");
 
-        // 全局无重复:符号池每个符号只占一个槽位(固定数字除外)。
-        // 中英同槽位是同一符号的两种样子(！/!),不算重复;
+        // 全局无重复:同一模式内符号池每个符号只占一个槽位(固定数字除外)。
+        // 中英同槽位是同一符号的两种样子(！/!);、中文在 A 行、
+        // 英文在标点页,同字形不同槽跨模式不算重复。
         // 底行 ，。/,. 本身不进池。最后一页尾部允许空槽。
         Map<String, String> slotOf = new HashMap<>();
         int poolSize = 0;
@@ -107,7 +111,7 @@ public class PunctSelfTest {
                     }
                     if (zh) poolSize++;
                     String slot = page + "/" + i;
-                    String prev = slotOf.putIfAbsent(sym, slot);
+                    String prev = slotOf.putIfAbsent((zh ? "zh" : "en") + sym, slot);
                     if (prev != null && !prev.equals(slot)) {
                         throw new AssertionError("符号重复: " + sym
                                 + " 同时在槽位 " + prev + " 和 " + slot);
@@ -117,34 +121,39 @@ public class PunctSelfTest {
         }
         eq("符号池大小", String.valueOf(poolSize), "148");
         for (String sym : new String[]{"，", ",", "。", "."}) {
-            if (slotOf.containsKey(sym)) {
+            if (slotOf.containsKey("zh" + sym) || slotOf.containsKey("en" + sym)) {
                 throw new AssertionError("底行符号进了符号池: " + sym);
             }
         }
-        System.out.println("全局符号槽位 " + slotOf.size() + " 个,无重复");
+        System.out.println("全局符号槽位(中英分开计) " + slotOf.size() + " 个,无重复");
 
-        // 第 1 页常用:下面两排常用标点,空格左右两键上滑《》/<>
-        eq("1页A上滑中文", Punct.symbolAt(0, 1, 0, true), "！");
-        eq("1页A上滑英文", Punct.symbolAt(0, 1, 0, false), "!");
-        eq("1页S上滑中文$->￥", Punct.symbolAt(0, 1, 3, true), "￥");
-        eq("1页Z上滑中文", Punct.symbolAt(0, 2, 0, true), "）");
-        eq("1页Z上滑英文", Punct.symbolAt(0, 2, 0, false), ")");
-        eq("1页X上滑中文", Punct.symbolAt(0, 2, 1, true), "—");
-        eq("1页X上滑英文", Punct.symbolAt(0, 2, 1, false), "-");
+        // 第 1 页常用:豆包序整排钉死(A 行 -/:;()~'"、Z 行 @_#&?!…),
+        // 中文同槽全角对应,空格左右两键上滑《》/<>
+        String[] doubaoEnA = {"-", "/", ":", ";", "(", ")", "~", "'", "\""};
+        String[] doubaoZhA = {"—", "、", "：", "；", "（", "）", "～", "‘", "“"};
+        String[] doubaoEnZ = {"@", "_", "#", "&", "?", "!", "…"};
+        String[] doubaoZhZ = {"@", "——", "#", "&", "？", "！", "…"};
+        for (int i = 0; i < 9; i++) {
+            eq("豆包A行英文" + i, Punct.symbolAt(0, 1, i, false), doubaoEnA[i]);
+            eq("豆包A行中文" + i, Punct.symbolAt(0, 1, i, true), doubaoZhA[i]);
+        }
+        for (int i = 0; i < 7; i++) {
+            eq("豆包Z行英文" + i, Punct.symbolAt(0, 2, i, false), doubaoEnZ[i]);
+            eq("豆包Z行中文" + i, Punct.symbolAt(0, 2, i, true), doubaoZhZ[i]);
+        }
         eq("1页逗号键上滑中文", Punct.bottomUps(0, true)[0], "《");
         eq("1页句号键上滑中文", Punct.bottomUps(0, true)[1], "》");
         eq("1页逗号键上滑英文", Punct.bottomUps(0, false)[0], "<");
         eq("1页句号键上滑英文", Punct.bottomUps(0, false)[1], ">");
-        // 第 2 页标点:？：；等在下面两排,不再占顶排
+        // 第 2 页标点:豆包第一页没有的其余标点在下面两排,不再占顶排
         String[] zh2 = Punct.pageSlots(1, true);
         String[] en2 = Punct.pageSlots(1, false);
-        for (String sym : new String[]{"？", "：", "；", "“", "”", "‘", "’",
-                "·", "\\", "/", "「", "」", "『", "』", "〈", "〉",
-                "〖"}) {
+        for (String sym : new String[]{"”", "’", "·", "\\", "￥", "%", "^",
+                "*", "=", "+", "【", "】", "「", "」", "『", "』", "〈", "〉"}) {
             if (!contains(zh2, sym)) throw new AssertionError("2页中文缺 " + sym);
         }
-        for (String sym : new String[]{"?", ":", ";", "\"", "'", "`", "~",
-                "|", "\\", "/", "「", "」", "{", "}"}) {
+        for (String sym : new String[]{"{", "}", "、", "\\", "$", "%", "^",
+                "*", "=", "+", "[", "]", "「", "」", "`", "|", "〈", "〉"}) {
             if (!contains(en2, sym)) throw new AssertionError("2页英文缺 " + sym);
         }
         // 数学/货币/箭头/希腊符号一个不少(中英一致的类目)
@@ -196,9 +205,7 @@ public class PunctSelfTest {
             for (int i = 0; i < Punct.PANEL_CATEGORY_NAMES.length; i++) {
                 for (String sym : Punct.panelCategorySymbols(i, zh)) {
                     panelTotal++;
-                    if (!panelAll.add(sym)) {
-                        throw new AssertionError("面板重复 " + sym);
-                    }
+                    panelAll.add(sym); // 豆包分类间可重复,类内无重复见 SortOrderSelfTest
                 }
             }
             for (char c : ascii.toCharArray()) {

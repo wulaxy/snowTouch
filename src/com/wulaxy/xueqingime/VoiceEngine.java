@@ -2,6 +2,7 @@ package com.wulaxy.xueqingime;
 
 import android.content.Context;
 import com.k2fsa.sherpa.onnx.OfflineModelConfig;
+import com.k2fsa.sherpa.onnx.OfflineFunAsrNanoModelConfig;
 import com.k2fsa.sherpa.onnx.OfflineParaformerModelConfig;
 import com.k2fsa.sherpa.onnx.OfflineRecognizer;
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig;
@@ -26,6 +27,7 @@ public class VoiceEngine {
 
     private final Context ctx;
     private OfflineRecognizer recognizer;
+    private int recognizerTier = -1;
     private Vad vad;
     private long vadFailedLen = -1; // VAD 加载失败时的模型大小,换文件才重试
 
@@ -34,7 +36,35 @@ public class VoiceEngine {
     }
 
     public boolean modelReady() {
-        return Prefs.modelReady(ctx);
+        return Prefs.voiceReady(ctx);
+    }
+
+    public int effectiveTier() {
+        return Prefs.effectiveTier(ctx);
+    }
+
+    /** 下载增强档 Fun-ASR-Nano(约 948MB,6 文件)+共享 VAD,续传。后台调用。 */
+    public void downloadEnhanced(Progress progress, boolean force)
+            throws IOException {
+        File dir = Prefs.funTokenizerDir(ctx);
+        if (!dir.exists() && !dir.mkdirs()) throw new IOException("建模型目录失败");
+        ModelDownload.Progress pr = progress == null ? null
+                : (what, done, total) -> progress.onProgress(what, done, total);
+        String[] names = {"编码器", "语言模型", "词嵌入",
+                "分词表", "分词器", "词表"};
+        for (int i = 0; i < Prefs.FUN_FILES.length; i++) {
+            ModelDownload.download(Prefs.FUN_BASE + Prefs.FUN_FILES[i],
+                    Prefs.funFile(ctx, i), "增强" + names[i],
+                    Prefs.FUN_SIZES[i], force, pr);
+        }
+        try {
+            ModelDownload.download(Prefs.VAD_URL, Prefs.vadFile(ctx),
+                    "VAD", Prefs.VAD_SIZE, force, pr);
+        } catch (IOException e) {
+            release();
+            throw new IOException("增强模型已下好,但" + e.getMessage(), e);
+        }
+        release();
     }
 
     /**
@@ -92,11 +122,15 @@ public class VoiceEngine {
                 CrashLog.write(ctx, "voice-vad-prewarm", e);
                 vadFailedLen = Prefs.vadFile(ctx).length();
             }
-            VoicePunct.prewarm(ctx);
+            if (VoiceTier.needsLocalPunct(effectiveTier())) {
+                VoicePunct.prewarm(ctx);
+            }
         }, "voice-prewarm").start();
     }
 
     private synchronized OfflineRecognizer recognizer() {
+        int tier = effectiveTier();
+        if (recognizer != null && recognizerTier != tier) release();
         if (recognizer == null) {
             if (!modelReady()) {
                 throw new IllegalStateException("模型文件不完整, 去设置里重新下载");
@@ -105,14 +139,31 @@ public class VoiceEngine {
             config.featConfig.sampleRate = 16000;
             config.featConfig.featureDim = 80;
             OfflineModelConfig mc = config.modelConfig;
-            mc.paraformer = new OfflineParaformerModelConfig();
-            mc.paraformer.model = Prefs.modelFile(ctx).getAbsolutePath();
-            mc.tokens = Prefs.tokensFile(ctx).getAbsolutePath();
-            mc.modelType = "paraformer";
+            if (tier == VoiceTier.ENHANCED) {
+                mc.funasrNano = new OfflineFunAsrNanoModelConfig();
+                mc.funasrNano.encoderAdaptor =
+                        Prefs.funFile(ctx, 0).getAbsolutePath();
+                mc.funasrNano.llm = Prefs.funFile(ctx, 1).getAbsolutePath();
+                mc.funasrNano.embedding =
+                        Prefs.funFile(ctx, 2).getAbsolutePath();
+                mc.funasrNano.tokenizer =
+                        Prefs.funTokenizerDir(ctx).getAbsolutePath();
+                mc.funasrNano.itn = true;
+                // 个人短语当热词:常说的话增强档优先认对
+                mc.funasrNano.hotwords = Prefs.phrasesRaw(ctx)
+                        .replace('\n', ',');
+                mc.modelType = "funasr_nano";
+            } else {
+                mc.paraformer = new OfflineParaformerModelConfig();
+                mc.paraformer.model = Prefs.modelFile(ctx).getAbsolutePath();
+                mc.tokens = Prefs.tokensFile(ctx).getAbsolutePath();
+                mc.modelType = "paraformer";
+            }
             mc.numThreads = 4;
             mc.provider = "cpu";
             mc.debug = false;
             recognizer = new OfflineRecognizer(null, config);
+            recognizerTier = tier;
         }
         return recognizer;
     }
@@ -229,6 +280,7 @@ public class VoiceEngine {
         if (recognizer != null) {
             recognizer.release();
             recognizer = null;
+            recognizerTier = -1;
         }
         if (vad != null) {
             vad.release();

@@ -54,16 +54,16 @@ import java.util.function.Supplier;
  */
 public class SettingsActivity extends Activity {
     // 与键盘同一色板
-    private static final int BLUE = 0xFF2E7CD6;
-    private static final int BLUE_DEEP = 0xFF1F66B8;
-    private static final int INK = 0xFF1B2A3D;
-    private static final int SUB = 0xFF6E84A0;
-    private static final int LINE = 0xFFD8E3F0;
-    private static final int BG = 0xFFEAF2FB;
-    private static final int BUBBLE_STROKE = 0xFFDCE9F7;
-    private static final int TINT = 0xFFE1EDFA;
-    private static final int WARN = 0xFFB7791F;
-    private static final int DANGER = 0xFFC0453E;
+    private static final int BLUE = Theme.BLUE;
+    private static final int BLUE_DEEP = Theme.BLUE_DEEP;
+    private static final int INK = Theme.INK;
+    private static final int SUB = Theme.MUTED;
+    private static final int LINE = Theme.LINE;
+    private static final int BG = Theme.BG;
+    private static final int BUBBLE_STROKE = Theme.LINE;
+    private static final int TINT = Theme.TINT;
+    private static final int WARN = Theme.WARN;
+    private static final int DANGER = Theme.DANGER;
 
     private static final int REQ_EXPORT = 10;
     private static final int REQ_IMPORT = 11;
@@ -78,6 +78,9 @@ public class SettingsActivity extends Activity {
     private Button modelDeleteButton;
     private TextView modelPartStatus;
     private Button modelPartDeleteButton;
+    private TextView funStatus;
+    private Button funButton;
+    private Button funDeleteButton;
     private TextView davStatus;
     private EditText phrasesField;
     private EditText polishBase;
@@ -335,6 +338,19 @@ public class SettingsActivity extends Activity {
 
         // ---------- 语音 ----------
         LinearLayout voiceSec = section(root, "语音");
+        cycleRowDyn(voiceSec, "语音模型",
+                () -> VoiceTier.desc(Prefs.voiceTier(this)),
+                () -> VoiceTier.label(Prefs.voiceTier(this)),
+                () -> {
+                    int t = VoiceTier.next(Prefs.voiceTier(this));
+                    Prefs.setVoiceTier(this, t);
+                    refreshModelStatus();
+                    if (t == VoiceTier.ENHANCED && !Prefs.funReady(this)) {
+                        toast("增强档还没下载,点下面下载");
+                    }
+                    return VoiceTier.label(t);
+                });
+        divider(voiceSec);
         modelStatus = note(voiceSec, "");
         modelButton = button("", true, v -> downloadModel());
         modelDeleteButton = button("删除模型", false, v ->
@@ -367,8 +383,22 @@ public class SettingsActivity extends Activity {
                         }));
         modelPartDeleteButton.setTextColor(DANGER);
         buttonRow(voiceSec, modelPartDeleteButton);
-        note(voiceSec, "Paraformer 大版 int8 + Silero VAD 切段 + 本地标点,"
-                + "全本地,录音不上传。长按空格说话,松手出字,上滑取消。");
+        note(voiceSec, "基础 Paraformer 出字快;增强 Fun-ASR-Nano 更智能"
+                + "(方言/中英混说/自带标点),出字稍慢。两档都全本地,"
+                + "录音不上传,可各自下载/删除。长按空格说话,松手出字,上滑取消。");
+        divider(voiceSec);
+        funStatus = note(voiceSec, "");
+        funButton = button("", true, v -> downloadEnhanced());
+        funDeleteButton = button("删除增强模型", false, v ->
+                confirm("删除增强模型?",
+                        "删掉后自动切回基础档,重新下载约 948MB。",
+                        () -> {
+                            long n = Prefs.deleteFunModel(this);
+                            refreshModelStatus();
+                            toast(n > 0 ? "增强模型已删除" : "没有可删的增强模型");
+                        }));
+        funDeleteButton.setTextColor(DANGER);
+        buttonRow(voiceSec, funButton, funDeleteButton);
 
         // ---------- 语音纠错(云端,默认关) ----------
         LinearLayout polishSec = section(root, "语音纠错");
@@ -786,7 +816,9 @@ public class SettingsActivity extends Activity {
 
     private void refreshHeaderStatus() {
         if (headerStatus == null) return;
-        String model = Prefs.modelReady(this) ? "语音模型已就绪" : "语音模型未下载";
+        String model = Prefs.voiceReady(this)
+                ? "语音" + VoiceTier.label(Prefs.effectiveTier(this)) + "档已就绪"
+                : "语音模型未下载";
         boolean sync = !Prefs.webdavUser(this).isEmpty()
                 && !Prefs.webdavPassword(this).isEmpty();
         headerStatus.setText(model + " · 同步" + (sync ? "已配置" : "未配置")
@@ -860,6 +892,32 @@ public class SettingsActivity extends Activity {
             modelPartDeleteButton.setEnabled(!downloading);
         }
         modelButton.setEnabled(!downloading);
+        if (funStatus != null) {
+            boolean funOk = Prefs.funReady(this);
+            long got = Prefs.funDownloaded(this);
+            if (funOk) {
+                funStatus.setText(String.format(Locale.CHINA,
+                        "增强模型已就绪 · %.0fMB%s",
+                        Prefs.FUN_TOTAL / 1048576.0,
+                        Prefs.voiceTier(this) == VoiceTier.ENHANCED
+                                ? " · 使用中" : ""));
+                funStatus.setTextColor(BLUE_DEEP);
+                funButton.setText("重新下载增强");
+            } else if (got > 0) {
+                funStatus.setText(String.format(Locale.CHINA,
+                        "增强模型没下完 · 已下 %.0f/%.0fMB,点继续下载接着下",
+                        got / 1048576.0, Prefs.FUN_TOTAL / 1048576.0));
+                funStatus.setTextColor(WARN);
+                funButton.setText("继续下载增强");
+            } else {
+                funStatus.setText("增强模型未下载 · 约 948MB,存应用私有目录");
+                funStatus.setTextColor(WARN);
+                funButton.setText("下载增强模型");
+            }
+            funButton.setEnabled(!downloading);
+            funDeleteButton.setVisibility(got > 0 ? View.VISIBLE : View.GONE);
+            funDeleteButton.setEnabled(!downloading);
+        }
         refreshHeaderStatus();
     }
 
@@ -899,6 +957,38 @@ public class SettingsActivity extends Activity {
                 });
             }
         }, "model-download").start();
+    }
+
+    private void downloadEnhanced() {
+        if (downloading) return;
+        downloading = true;
+        boolean force = Prefs.funReady(this);
+        refreshModelStatus();
+        funStatus.setText(Prefs.funDownloaded(this) > 0
+                ? "继续下载增强…" : "开始下载增强…");
+        new Thread(() -> {
+            try {
+                new VoiceEngine(this).downloadEnhanced((what, done, total) ->
+                        main.post(() -> funStatus.setText(total > 0
+                                ? String.format(Locale.CHINA, "下载%s %.0f%%(%.0f/%.0fMB)",
+                                        what, done * 100.0 / total,
+                                        done / 1048576.0, total / 1048576.0)
+                                : "下载" + what + " " + (done / 1048576) + "MB")), force);
+                main.post(() -> {
+                    downloading = false;
+                    Prefs.setVoiceTier(this, VoiceTier.ENHANCED);
+                    refreshModelStatus();
+                    toast("增强模型下载完成,已切到增强档");
+                });
+            } catch (Exception e) {
+                main.post(() -> {
+                    downloading = false;
+                    refreshModelStatus();
+                    funStatus.setText("增强下载失败:" + e.getMessage()
+                            + "。已保留进度,点「继续下载增强」接着下");
+                });
+            }
+        }, "fun-download").start();
     }
 
     // ---------- 检查更新:手动查 GitHub Release,不自动弹窗 ----------

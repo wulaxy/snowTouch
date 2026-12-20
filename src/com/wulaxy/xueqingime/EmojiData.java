@@ -4,6 +4,9 @@ package com.wulaxy.xueqingime;
  * emoji+颜文字。分类与关键词借开源数据:Unicode emoji-test 官方分组
  * + CLDR 中文标注(tools/gen_emoji_cldr.py 生成 EmojiCldrData,
  * 约 1900 个,排除肤色变体);UI/排序/颜文字是自家的。
+ * 分类序只用一套:笑脸/手势/动物/食物/活动/物品/符号/旗帜/颜文字
+ * (颜文字整串段在末尾,旗帜中国旗打头);每类内部常用前排
+ * (见 FRONT),其余保持 Unicode 原序,一个不丢不重。
  * 用户喜欢 👍🥰 前排,不喜欢 😂😅,后两者不收。
  * 搜索:手写高频词优先,其次 CLDR 标注,类目词兜底。
  */
@@ -18,12 +21,34 @@ public final class EmojiData {
      * 排序在顶栏上排(常用/时间/自定义/默认,见 SortOrder)。
      */
     public static final String[] PANEL_CATEGORIES = {
-            "笑脸", "手势", "动物", "食物", "活动", "物品", "符号", "旗帜", "颜文字"};
+            "笑脸", "人物", "动物", "食物", "活动", "旅行", "物体", "符号", "旗帜", "颜文字"};
 
-    /** 面板分类下标对应 PANEL_CATEGORIES,原始顺序。 */
+    /** 面板分类下标对应 PANEL_CATEGORIES(豆包分类序),原始顺序。 */
     public static String[] panelCategory(int idx) {
-        return byCategory(Math.floorMod(idx, PANEL_CATEGORIES.length) + 1);
+        int i = Math.floorMod(idx, PANEL_CATEGORIES.length);
+        if (i <= 4) return byCategory(i + 1);
+        if (i == 9) return KAOMOJI;
+        if (i == 7) return byCategory(7);
+        if (i == 8) return byCategory(8);
+        // 旅行/物体:OBJECTS 前段(地点/交通,到🧳)为旅行,其余为物体
+        String[] obj = EmojiCldrData.OBJECTS;
+        int cut = 0;
+        for (int k = 0; k < obj.length; k++) {
+            if (obj[k].equals("🧳")) { cut = k + 1; break; }
+        }
+        java.util.List<String> part = new java.util.ArrayList<>(
+                java.util.Arrays.asList(java.util.Arrays.copyOfRange(obj,
+                        i == 5 ? 0 : cut, i == 5 ? cut : obj.length)));
+        // 常用前排只在本段内提前,不跨段搬运
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (String e : FRONT[5]) if (part.contains(e)) out.add(e);
+        for (String e : part) if (!out.contains(e)) out.add(e);
+        return out.toArray(new String[0]);
     }
+
+    /** 颜文字分类(豆包序):热门/开心/生气/伤心/惊讶/亲吻/打招呼。 */
+    public static final String[] KAOMOJI_CATEGORIES = {
+            "热门", "开心", "生气", "伤心", "惊讶", "亲吻", "打招呼"};
 
     /** 底部类目栏图标:用 emoji 本身作类目标识(Gboard 就是这样),颜文字用文字脸。 */
     public static final String[] CATEGORY_ICONS = {
@@ -45,8 +70,9 @@ public final class EmojiData {
     public static final String[] HANDS = EmojiCldrData.PEOPLE;
 
     public static final String[] KAOMOJI = {
-            "(๑•̀ㅂ•́)و✧", "(≧▽≦)", "(´▽`ʃ♡ƪ)", "(*≧ω≦)", "(⁄ ⁄•⁄ω⁄•⁄ ⁄)",
-            "(╯°□°）╯︵ ┻━┻", "┬─┬ ノ( ゜-゜ノ)", "(¬_¬)", "(눈_눈)", "(;´༎ຶД༎ຶ`)",
+            "(｡•̀ᴗ-｡)", "(◕‿◕)❤️", "(≧∇≦)/", "(¬_¬)", "(¬‿¬)",
+            "(✧∇✧)/", "(⊙ω⊙)", "(•̀. •́)", "(´•ω•`)♡", "(๑❛ᴗ❛๑)", "(｡◕‿◕｡)", "(๑•̀ㅂ•́)و✧", "(≧▽≦)", "(´▽`ʃ♡ƪ)", "(*≧ω≦)", "(⁄ ⁄•⁄ω⁄•⁄ ⁄)",
+            "(╯°□°）╯︵ ┻━┻", "┬─┬ ノ( ゜-゜ノ)", "(눈_눈)", "(;´༎ຶД༎ຶ`)",
             "(ಥ﹏ಥ)", "_(´ཀ`」 ∠)_", "(o_ _)ﾉ", "(￣▽￣)~*", "(≖_≖ )",
             "φ(゜▽゜*)♪", "( •̀ ω •́ )✧", "ヾ(≧▽≦*)o", "(～￣▽￣)～", "╰(*°▽°*)╯",
             "(´･ω･`)?", "（；´д｀）ゞ", "(╬▔皿▔)╯", "┗|｀O′|┛", "(。・∀・)ノ",
@@ -56,10 +82,44 @@ public final class EmojiData {
         return s.trim().split("\\s+");
     }
 
+    /**
+     * 每类常用前排(下标对应 EmojiCldrData.CATEGORIES:
+     * 笑脸/手势与人物/动物/食物/活动/物品/符号/旗帜)。
+     * 只重排不增删:前排之后的其余 emoji 保持 Unicode 原序。
+     */
+    private static final String[][] FRONT = {
+            split("🥰 😊 😄 😁 🤣 😍 😘 😎 🤔 🫡 😴 😭 😱 😏 🙄 🥺 😳"),
+            split("👍 🙏 👏 💪 👌 ✌️ 👋 🤝 🫶 🤲 🙌 ✊ 👊 👀"),
+            split("🐱 🐶 🐼 🐰 🐻 🐷 🐵 🐔 🐟 🐦 🌹 🌸 🌻 🍀"),
+            split("🍚 🍜 🍔 🍟 🍕 🥟 🍗 ☕ 🍺 🧋 🍰 🎂 🍎 🍓 🍉 🍇"),
+            split("🎉 🎊 🎁 🧧 ⚽ 🏀 🎮 🎲 🎯 🏆 ✨ 🎈"),
+            split("📱 💻 🚗 ✈️ 🏠 ⭐ 🌙 ☀️ 🌈 ❄️ 💡 📷 🎵 🎤 💰 💎 🔑 ⏰"),
+            split("✅ ❌ ❓ ❗ ⭕ ✔️ ✖️ ➕ ➖ 🔴 🟠 🟡 🟢 🔵 🟣 ⚫ ⚪"),
+            split("🇨🇳 🇭🇰 🇹🇼 🇯🇵 🇰🇷 🇺🇸 🇬🇧 🇫🇷"),
+    };
+
+    private static final String[][] ORDERED =
+            new String[EmojiCldrData.CATEGORIES.length][];
+
+    /** 某类全部 emoji:常用前排 + 其余 Unicode 原序(缓存,集合不变)。 */
+    private static String[] ordered(int cat) {
+        if (ORDERED[cat] == null) {
+            java.util.List<String> out = new java.util.ArrayList<>();
+            for (String e : FRONT[cat]) {
+                if (!out.contains(e)) out.add(e);
+            }
+            for (String e : EmojiCldrData.CATEGORIES[cat]) {
+                if (!out.contains(e)) out.add(e);
+            }
+            ORDERED[cat] = out.toArray(new String[0]);
+        }
+        return ORDERED[cat];
+    }
+
     /** 分类下标对应 CATEGORIES;0=最近(由调用方拼最近使用),这里返回默认常用。 */
     public static String[] byCategory(int idx) {
         if (idx >= 1 && idx <= EmojiCldrData.CATEGORIES.length) {
-            return EmojiCldrData.CATEGORIES[idx - 1];
+            return ordered(idx - 1);
         }
         if (idx == EmojiCldrData.CATEGORIES.length + 1) return KAOMOJI;
         return split(COMMON);

@@ -40,6 +40,18 @@ public final class Prefs {
     public static final long PUNCT_SIZE = 0L;
     /** 标点模型就绪下限(正式名只在下满后改名启用,半成品在 .part)。 */
     public static final long PUNCT_MIN_SIZE = 70_000_000L;
+    /** 增强档 Fun-ASR-Nano int8(sherpa-onnx 官方转换,HF 单文件直链)。 */
+    public static final String FUN_BASE =
+            "https://huggingface.co/csukuangfj"
+                    + "/sherpa-onnx-funasr-nano-int8-2025-12-30/resolve/main/";
+    public static final String[] FUN_FILES = {
+            "encoder_adaptor.int8.onnx", "llm.int8.onnx",
+            "embedding.int8.onnx", "Qwen3-0.6B/merges.txt",
+            "Qwen3-0.6B/tokenizer.json", "Qwen3-0.6B/vocab.json"};
+    public static final long[] FUN_SIZES = {
+            238277200L, 600339316L, 155583106L,
+            1671853L, 11422654L, 2776833L};
+    public static final long FUN_TOTAL = 1010070962L;
 
     private Prefs() {}
 
@@ -378,7 +390,7 @@ public final class Prefs {
             "vibrate_idx", "height_idx", "cand_size_idx", "cand_count_idx",
             "swipe_idx", "long_press_idx", "clip_max_idx", "clip_keep_idx",
             "cand_sort_idx", "float_x_dp", "float_bottom_dp",
-            "emoji_sort", "symbol_sort"};
+            "emoji_sort", "symbol_sort", "voice_tier"};
 
     public static String exportBackup(Context c) {
         java.util.Map<String, Object> root = new java.util.LinkedHashMap<>();
@@ -698,6 +710,68 @@ public final class Prefs {
         return new File(modelDir(c), "punct.int8.onnx");
     }
 
+    /** 语音档位:0 基础 Paraformer / 1 增强 Fun-ASR-Nano,像豆包两档自选。 */
+    public static int voiceTier(Context c) {
+        return VoiceTier.clamp(sp(c).getInt("voice_tier", VoiceTier.BASIC));
+    }
+
+    public static void setVoiceTier(Context c, int tier) {
+        sp(c).edit().putInt("voice_tier", VoiceTier.clamp(tier)).apply();
+    }
+
+    public static File funDir(Context c) {
+        return new File(modelDir(c), "funasr-nano");
+    }
+
+    public static File funFile(Context c, int i) {
+        return new File(funDir(c), FUN_FILES[i]);
+    }
+
+    public static File funTokenizerDir(Context c) {
+        return new File(funDir(c), "Qwen3-0.6B");
+    }
+
+    public static boolean funReady(Context c) {
+        for (int i = 0; i < FUN_FILES.length; i++) {
+            if (funFile(c, i).length() != FUN_SIZES[i]) return false;
+        }
+        return true;
+    }
+
+    /** 当前档能用;增强档没下好时基础档下好了也算能用(自动回退)。 */
+    public static boolean voiceReady(Context c) {
+        return voiceTier(c) == VoiceTier.ENHANCED
+                ? funReady(c) || modelReady(c) : modelReady(c);
+    }
+
+    /** 实际生效档:选增强但没下好且基础就绪时回退基础,不让语音罢工。 */
+    public static int effectiveTier(Context c) {
+        return VoiceTier.effective(voiceTier(c), modelReady(c), funReady(c));
+    }
+
+    public static long funDownloaded(Context c) {
+        long n = 0;
+        for (int i = 0; i < FUN_FILES.length; i++) {
+            File f = funFile(c, i);
+            n += Math.min(f.length(), FUN_SIZES[i]);
+            n += Math.min(ModelDownload.partSize(f), FUN_SIZES[i]);
+        }
+        return Math.min(n, FUN_TOTAL);
+    }
+
+    /** 删增强档全部文件(含 .part);删的是当前档则切回基础。返回删掉字节。 */
+    public static long deleteFunModel(Context c) {
+        long n = 0;
+        for (int i = 0; i < FUN_FILES.length; i++) {
+            File f = funFile(c, i);
+            File p = ModelDownload.partFile(f);
+            if (f.exists()) { n += f.length(); f.delete(); }
+            if (p.exists()) { n += p.length(); p.delete(); }
+        }
+        if (voiceTier(c) == VoiceTier.ENHANCED) setVoiceTier(c, VoiceTier.BASIC);
+        return n;
+    }
+
     public static boolean modelReady(Context c) {
         // 正式文件只在下满校验后改名启用,半成品都在 .part 里不算就绪
         return modelFile(c).length() == MODEL_SIZE
@@ -725,6 +799,13 @@ public final class Prefs {
                 new long[]{MODEL_SIZE, TOKENS_SIZE, VAD_SIZE});
         // 标点模型精确大小未知,下满的正式文件不算残留(半成品在 .part 里)
         if (punctReady(c)) out.remove(punctFile(c));
+        // 增强档在子目录:完整文件不算残留,.part/半成品算
+        out.addAll(ModelDownload.residualFiles(funDir(c),
+                new File[]{funFile(c, 0), funFile(c, 1), funFile(c, 2)},
+                new long[]{FUN_SIZES[0], FUN_SIZES[1], FUN_SIZES[2]}));
+        out.addAll(ModelDownload.residualFiles(funTokenizerDir(c),
+                new File[]{funFile(c, 3), funFile(c, 4), funFile(c, 5)},
+                new long[]{FUN_SIZES[3], FUN_SIZES[4], FUN_SIZES[5]}));
         File[] rootFiles = c.getFilesDir().listFiles();
         if (rootFiles != null) {
             for (File f : rootFiles) {
