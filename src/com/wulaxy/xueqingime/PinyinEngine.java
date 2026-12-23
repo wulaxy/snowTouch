@@ -69,6 +69,10 @@ import java.util.Map;
  * (tools/gen_dict.py 生成时定死)。引擎按字典序读入,所有排序
  * 都是稳定排序,同分候选保持字典序;精准音/纯词频模式下精确
  * 候选相对顺序与字典行内一致,智能模式只叠学习/上下文加成。
+ * 未打包 字词句统一打分:字/词/整句段/联想共用五项分
+ * (拼音匹配+词频+上下文搭配+个人习惯-长度生僻罚分),
+ * 上下文按词级后缀(我想/喜欢/输入法)查搭配并带会话主题词;
+ * 改选负反馈单独记账压首选,联想低置信不推。
  * 纯 Java, 可在电脑上自测(tools/PinyinSelfTest.java)。
  */
 public class PinyinEngine {
@@ -84,6 +88,28 @@ public class PinyinEngine {
         }
 
         @Override public String toString() { return text; }
+    }
+
+    /** 五项统一分:字、词、句段、联想共用同一量纲。 */
+    public static final class ScoreBreakdown {
+        public final double match;    // 拼音匹配质量(精确0,简拼/模糊为负)
+        public final double freq;     // 词频/字频基础分
+        public final double context;  // 词级搭配+会话主题
+        public final double personal; // 学习/词典分类/口语习惯
+        public final double penalty;  // 长度/生僻/拆分罚分(正数扣减)
+
+        ScoreBreakdown(double match, double freq, double context,
+                       double personal, double penalty) {
+            this.match = match;
+            this.freq = freq;
+            this.context = context;
+            this.personal = personal;
+            this.penalty = penalty;
+        }
+
+        public double total() {
+            return match + freq + context + personal - penalty;
+        }
     }
 
     private final String[] keys;
@@ -106,8 +132,21 @@ public class PinyinEngine {
     private final Map<String, List<String>> learnedByPy = new HashMap<>();
     // 个人使用次数:词 -> 总次数(不分拼音,搭配学习不计),上排热度用
     private final Map<String, Integer> wordUse = new HashMap<>();
+    // 学习表的分层索引:免去每个候选都拼 "py\tword"/"!py\tword"/"@prev\tword"
+    // 字符串(每键上千次分配)。与 learned 同源,rebuildLearnedIndex 一起重建,
+    // learn() 增量同步;语义与直接查 learned 完全相同。
+    private final Map<String, Map<String, Integer>> learnedExact = new HashMap<>();
+    private final Map<String, Map<String, Integer>> learnedNeg = new HashMap<>();
+    private final Map<String, Map<String, Integer>> learnedCtx = new HashMap<>();
+    // setPhrases 入参快照:每次打开键盘内容没变就不重建索引
+    private List<String> phrasesSnapshot;
+    // 本进程学过词之后索引是增量维护的(与整表重建口径有细微差别),
+    // 标记一下:脏了下次 setLearned 照旧整表重建成旧版口径
+    private boolean learnedDirty;
     // 模糊拼音开关(音近+错字纠正),设置页可关
     private boolean fuzzy = true;
+    // 模糊错键开关(相邻键按偏容错,默认开,设置页可关)
+    private boolean keyNeighbor = true;
     // 单字全表(0.0.24,0.0.30 分级分段):音节 -> [一级,二级,三级,表外]
     // 四段单字连写,段内按字频;展开页首次打开才懒加载,不拖启动;
     // 没加载时展开只有智能候选
@@ -146,13 +185,19 @@ public class PinyinEngine {
             java.util.Collections.emptySet();
     // 分类配置:顺序即优先级,enabled 开关;默认全开
     private List<DictCats.Entry> dictConfig = DictCats.defaults();
+    // 分类配置预计算:排位 -> 位/加权,以及「已开启分类」总掩码
+    private int[] dictRankBits = new int[0];
+    private double[] dictRankBoost = new double[0];
+    private int dictEnabledMask = 0;
+    // 默认配置也要把位/加权预算好(不调 setDictConfig 时同样生效)
+    { rebuildDictIndex(); }
 
     /** 载入词典分类标签 assets/dict-cats.txt,可选。 */
     public void loadDictCats(InputStream in) throws IOException {
         Map<String, Integer> masks = new HashMap<>();
         java.util.Set<String> baseSet = new java.util.HashSet<>();
         try (BufferedReader r = new BufferedReader(
-                new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                new InputStreamReader(in, StandardCharsets.UTF_8), 65536)) {
             String line;
             while ((line = r.readLine()) != null) {
                 String[] parts = line.split("\t", 3);
@@ -183,6 +228,28 @@ public class PinyinEngine {
     /** 设置词典分类开关与优先级(编码见 DictCats),回键盘即生效。 */
     public void setDictConfig(String raw) {
         dictConfig = DictCats.parse(raw);
+        rebuildDictIndex();
+    }
+
+    /** 每个候选都要查分类:排位对应的位与加权进来就算好,运行时只做
+     *  位与,不再每次 DictCats.indexOf + 逐项判 enabled。
+     *  只在主线程(设置页回来)调用,不是并发发布。 */
+    private void rebuildDictIndex() {
+        List<DictCats.Entry> cfg = dictConfig;
+        int[] bits = new int[cfg.size()];
+        double[] boosts = new double[cfg.size()];
+        int mask = 0;
+        for (int rank = 0; rank < cfg.size(); rank++) {
+            DictCats.Entry e = cfg.get(rank);
+            if (!e.enabled) continue;
+            int bit = 1 << DictCats.indexOf(e.id);
+            bits[rank] = bit;
+            boosts[rank] = DictCats.boostForRank(rank, cfg.size());
+            mask |= bit;
+        }
+        dictRankBits = bits;
+        dictRankBoost = boosts;
+        dictEnabledMask = mask;
     }
 
     public String dictConfig() {
@@ -200,13 +267,9 @@ public class PinyinEngine {
         // 被 THUOCL/补充表顺带打了标签,加权会扰乱日常排序;
         // 分类优先级只抬分类专有词(原神/微信/显眼包)
         if (dictCatBase.contains(word)) return 0;
-        for (int rank = 0; rank < dictConfig.size(); rank++) {
-            DictCats.Entry e = dictConfig.get(rank);
-            if (!e.enabled) continue;
-            int bit = 1 << DictCats.indexOf(e.id);
-            if ((mask & bit) != 0) {
-                return DictCats.boostForRank(rank, dictConfig.size());
-            }
+        for (int rank = 0; rank < dictRankBits.length; rank++) {
+            int bit = dictRankBits[rank];
+            if (bit != 0 && (mask & bit) != 0) return dictRankBoost[rank];
         }
         return 0;
     }
@@ -219,12 +282,8 @@ public class PinyinEngine {
         Integer mask = dictCatMask.get(word);
         if (mask == null || mask == 0) return true;
         if (dictCatBase.contains(word)) return true;
-        for (DictCats.Entry e : dictConfig) {
-            if (e.enabled && (mask & (1 << DictCats.indexOf(e.id))) != 0) {
-                return true;
-            }
-        }
-        return false;
+        // dictEnabledMask 全是「已开启分类」的位:位与非零即所属分类有开的
+        return (mask & dictEnabledMask) != 0;
     }
 
     /** 学习权重:词频模式关掉,学习模式放大,上下文模式让位。 */
@@ -252,9 +311,92 @@ public class PinyinEngine {
         return sortMode == SORT_FREQ ? 0 : base;
     }
 
+    /**
+     * 统一打分入口。useContext=false 用于 DP 段内分(上下文搭配
+     * 在 DP 转移时按上一段词另算,避免重复计);learnScale 是
+     * DP 段内学习打折。精准音(smart=false)只保留词频+分类,
+     * 不吃学习与上下文,下排口径不变。
+     */
+    public ScoreBreakdown breakdown(double match, double freq, String py,
+                                    String text, boolean smart,
+                                    double penalty) {
+        return breakdown(match, freq, py, text, smart, penalty, true, 1.0);
+    }
+
+    ScoreBreakdown breakdown(double match, double freq, String py,
+                             String text, boolean smart, double penalty,
+                             boolean useContext, double learnScale) {
+        double ctx = smart && useContext
+                ? bigramBoost(context, text, true) : 0;
+        double personal = dictBoost(text)
+                + learnBoost(py, text, smart, learnScale);
+        return new ScoreBreakdown(match, freq, ctx, personal, penalty);
+    }
+
+    double unifiedScore(double match, double freq, String py, String text,
+                        boolean smart, double penalty) {
+        return breakdown(match, freq, py, text, smart, penalty).total();
+    }
+
+    double unifiedScore(double match, double freq, String py, String text,
+                        boolean smart, double penalty, boolean useContext,
+                        double learnScale) {
+        return breakdown(match, freq, py, text, smart, penalty,
+                useContext, learnScale).total();
+    }
+
+    // 会话主题词组:前文在聊某一类,同类候选小加成(大厂主题词的
+    // 本地版)。只给 0.35,不许压过精确高频词;组内词都是小宝
+    // 日常真会打的,不堆冷门词表。
+    private static final String[][] TOPIC_GROUPS = {
+        {"输入法", "键盘", "候选", "词典", "字典", "热词", "语音",
+         "符号", "表情", "剪贴板", "拼音", "联想", "打字"},
+        {"模型", "下载", "打包", "更新", "安装", "备份", "同步",
+         "设置", "版本", "文件", "文件夹"},
+        {"手机", "电脑", "网络", "节点", "流量", "电池", "充电",
+         "屏幕", "系统"},
+        {"吃饭", "火锅", "奶茶", "好吃", "喝水", "睡觉", "洗澡",
+         "回家", "出门"},
+        {"游戏", "视频", "电影", "小说", "音乐", "直播", "照片"},
+    };
+
+    /** 词出现在哪些主题组(位掩码):同组长串 contains 只算一次,缓存复用。 */
+    private static final java.util.Map<String, Integer> TOPIC_MASK =
+            new java.util.HashMap<>();
+
+    private static int topicMask(String s) {
+        synchronized (TOPIC_MASK) {
+            Integer hit = TOPIC_MASK.get(s);
+            if (hit != null) return hit;
+            int mask = 0;
+            for (int g = 0; g < TOPIC_GROUPS.length; g++) {
+                for (String w : TOPIC_GROUPS[g]) {
+                    if (s.contains(w)) {
+                        mask |= 1 << g;
+                        break;
+                    }
+                }
+            }
+            // 上下文/候选词基数有限,超量只清空不设上限,防表无界涨
+            if (TOPIC_MASK.size() > 8192) TOPIC_MASK.clear();
+            TOPIC_MASK.put(s, mask);
+            return mask;
+        }
+    }
+
+    /** 主题加成:prev 含某组词、next 也是同组词时给小加成。 */
+    double topicBoost(String prev, String next) {
+        if (prev == null || prev.isEmpty() || next == null
+                || next.isEmpty() || prev.endsWith(next)) return 0;
+        // 位与即「同一组里 prev 命中且 next 命中」,与原逐组判断等价
+        return (topicMask(prev) & topicMask(next)) != 0
+                ? 0.35 * contextWeight() : 0;
+    }
+
     // 常用二元搭配:DP 转移和上下文排序时加成。口语里这些词总是一起出现,
     // 单看词频会输给同音高频字(想输给向、试输给是、嘛输给吗)。
     private static final java.util.Set<String> BIGRAM = new java.util.HashSet<>();
+    private static final java.util.Map<String, java.util.Set<String>> BIGRAM_NEXT;
     static {
         String[][] pairs = {
             {"我", "想 去 来 看 说 吃 喝 睡 玩 买 听 写 打 觉得 知道 喜欢 要 会 能 在 是 有 不 没 先 再 也 都 还 就"},
@@ -367,11 +509,50 @@ public class PinyinEngine {
             {"微信", "里 上 支付 朋友圈 公众号 小程序 视频号"},
             {"发", "微信"}, {"用", "微信 支付宝"},
             {"看", "抖音 微博 知乎 小红书 直播"},
+            // 功能词后联想:语料二元对这类词常推诗意冷门搭配
+            // (如->斯/山/初恋),内置常用接续压过它
+            {"如果", "你 我 是 有 不 可以 没有 不是 真的 能"},
+            {"比如", "说 我 你 这样 现在"},
+            {"因为", "我 你 是 有 没"},
+            {"所以", "我 你 说 是"},
+            {"但是", "我 你 是 不 没"},
+            {"虽然", "我 你 是 不"},
+            {"然后", "呢 就 我 你"},
+            {"已经", "是 有 没 到 说"},
+            {"应该", "是 会 能 没 可以"},
+            {"可以", "吗 的 了 试试"},
+            {"没有", "了 吗 关系 问题"},
+            {"不是", "吗 的 吧"},
+            {"就是", "这样 说 吗"},
+            {"还是", "这样 说 不"},
+            {"或者", "是 说"},
+            {"而且", "是 还"},
+            {"只是", "这样 说"},
         };
         for (String[] p : pairs) {
             for (String next : p[1].split(" ")) BIGRAM.add(p[0] + "|" + next);
         }
+        // 前词 -> 后继集合:搭配命中/联想只查一次表,不用每次拼
+        // "prev|next" 或遍历整份 BIGRAM(结果与 BIGRAM.contains 一致)
+        java.util.Map<String, java.util.Set<String>> bn = new java.util.HashMap<>();
+        for (String pair : BIGRAM) {
+            int bar = pair.indexOf('|');
+            if (bar <= 0) continue;
+            bn.computeIfAbsent(pair.substring(0, bar),
+                    k -> new java.util.HashSet<>()).add(pair.substring(bar + 1));
+        }
+        BIGRAM_NEXT = bn;
     }
+
+    /** 候选按分数降序:全场共用一个比较器,不再每处 new 一个 lambda 链。 */
+    private static final java.util.Comparator<Cand> CAND_DESC =
+            java.util.Comparator.comparingDouble(
+                    (Cand c) -> c.score).reversed();
+
+    /** DP 每位置剪枝按平均段分排序:同样共用一个比较器。 */
+    private static final java.util.Comparator<Path> PATH_DESC =
+            java.util.Comparator.comparingDouble(
+                    (Path p) -> p.score / Math.max(1, p.parts)).reversed();
 
     // 口语常用词:DP 里加成,首字母连打时压过单位/武器/口味等书面词
     private static final java.util.Set<String> COLLOQUIAL = new java.util.HashSet<>(
@@ -388,7 +569,7 @@ public class PinyinEngine {
             + "好用 不好用 洗澡 到家 安装 打开 关闭 开始 结束 继续 取消 确认 保存 删除 复制 发送 聊天 "
             + "是不是 可不可以 能不能 会不会 要不要 有没有 行不行 好不好 对不对 知不知道 喜不喜欢 想不想 "
             + "累了 饿了 困了 睡了 吃了 喝了 到了 来了 去了 看了 说了 好了 完了 错了 知道了 明白了 可以了 "
-            + "真好 好玩 好吃 好看 好听 累死 卡死 闪退 崩溃 发热 耗电 没电 没事 没空 不知道 不清楚 不着急 "
+            + "好 真好 好玩 好吃 好看 好听 累死 卡死 闪退 崩溃 发热 耗电 没电 没事 没空 不知道 不清楚 不着急 "
             + "干嘛 在哪 放假 辛苦了 路上小心 慢慢来 别走 快回来 等等我 差不多了 马上就好 还没完 "
             + "微信 抖音 微博 知乎 小红书 京东 淘宝 拼多多 美团 支付宝 朋友圈 点赞 热搜 直播间").split(" ")));
 
@@ -401,7 +582,7 @@ public class PinyinEngine {
     public void loadBigrams(InputStream in) throws IOException {
         Map<String, Map<String, Byte>> table = new HashMap<>();
         try (BufferedReader r = new BufferedReader(
-                new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                new InputStreamReader(in, StandardCharsets.UTF_8), 65536)) {
             String line;
             while ((line = r.readLine()) != null) {
                 int tab = line.indexOf('\t');
@@ -429,7 +610,7 @@ public class PinyinEngine {
     public void loadTrigrams(InputStream in) throws IOException {
         Map<String, Map<String, Byte>> table = new HashMap<>();
         try (BufferedReader r = new BufferedReader(
-                new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                new InputStreamReader(in, StandardCharsets.UTF_8), 65536)) {
             String line;
             while ((line = r.readLine()) != null) {
                 int tab = line.indexOf('\t');
@@ -488,6 +669,9 @@ public class PinyinEngine {
      * 直接出短语,不用去空闲行点。短语改了重新调一次即可。
      */
     public void setPhrases(List<String> phrases) {
+        // 每次打开键盘都会走这里:短语没改就不重建首字母索引
+        if (phrases != null && phrases.equals(phrasesSnapshot)) return;
+        phrasesSnapshot = phrases == null ? null : new ArrayList<>(phrases);
         phraseInitials.clear();
         if (phrases == null || phrases.isEmpty()) return;
         buildCharSyl();
@@ -540,19 +724,25 @@ public class PinyinEngine {
         // 下一个词仍吃得到搭配,不然整句选完上下文等于没有
         double b = 0;
         int n = 0;
-        for (int cut = 0; cut < prev.length() && cut <= 2; cut++) {
-            String p = prev.substring(cut == 0 ? 0
-                    : Math.max(0, prev.length() - (3 - cut)));
-            if (cut > 0 && p.length() >= prev.length()) continue;
-            if (BIGRAM.contains(p + "|" + next)) b = Math.max(b, 2.4);
+        // 词级后缀:整句尾巴按 4->1 字后缀逐个查(宝贝我想->我想/想,
+        // 我喜欢->喜欢/欢),长后缀是词级搭配,分量略高于单字尾巴;
+        // 只查尾字会丢掉我想/喜欢这类整词搭配
+        for (int len = Math.min(4, prev.length()); len >= 1; len--) {
+            String p = prev.substring(prev.length() - len);
+            java.util.Set<String> nexts = BIGRAM_NEXT.get(p);
+            if (nexts != null && nexts.contains(next)) {
+                b = Math.max(b, 2.4 + 0.12 * (len - 1));
+            }
             Map<String, Byte> m = lcccBigram.get(p);
             if (m != null) {
                 Byte q = m.get(next);
                 if (q != null) b = Math.max(b, q / 10.0 * lcccWeight);
             }
-            n = Math.max(n, learned.getOrDefault("@" + p + "\t" + next, 0));
-            if (prev.length() <= 2) break;
+            n = Math.max(n, learnedCtxCount(p, next));
         }
+        // 会话主题:上一段词或光标前整句尾巴在聊输入法,键盘/词典
+        // 这类同组候选小加成;两处取大不叠加
+        b += Math.max(topicBoost(prev, next), topicBoost(context, next));
         if (n > 0) b += 1.0 + 0.6 * Math.log(n);
         // 被动/处置介词后接多字动词短语:不会被压缩/被发现/把门关上;
         // 上下文可能是整段上屏的「不会被」,按尾字判
@@ -607,7 +797,7 @@ public class PinyinEngine {
         List<String[]> ts = new ArrayList<>();
         List<float[]> ss = new ArrayList<>();
         try (BufferedReader r = new BufferedReader(
-                new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                new InputStreamReader(in, StandardCharsets.UTF_8), 65536)) {
             String line;
             while ((line = r.readLine()) != null) {
                 int tab = line.indexOf('\t');
@@ -672,12 +862,11 @@ public class PinyinEngine {
                     }
                 }
                 if (dup) {
-                    list.sort(Comparator.comparingDouble(
-                            (Cand c) -> c.score).reversed());
+                    list.sort(CAND_DESC);
                     continue;
                 }
                 list.add(cand);
-                list.sort(Comparator.comparingDouble((Cand c) -> c.score).reversed());
+                list.sort(CAND_DESC);
                 // 存 50:单字母段 DP 还要靠后面名次的口语字
                 // (睡 s 第45/洗 x 第43/喜46/累 l 第36),只存
                 // 前10 时这些字在首字母串里根本召回不到;
@@ -749,8 +938,7 @@ public class PinyinEngine {
                 list.add(new Cand(c.getKey(), e.getKey().length(),
                         c.getValue()));
             }
-            list.sort(Comparator.comparingDouble((Cand c) -> c.score)
-                    .reversed());
+            list.sort(CAND_DESC);
             // new ArrayList 断开 backing list,截断掉的 Cand 才真回收
             if (list.size() > 24) list = new ArrayList<>(list.subList(0, 24));
             abbrev.put(e.getKey(), list);
@@ -762,8 +950,7 @@ public class PinyinEngine {
                 list.add(new Cand(c.getKey(), e.getKey().length(),
                         c.getValue()));
             }
-            list.sort(Comparator.comparingDouble((Cand c) -> c.score)
-                    .reversed());
+            list.sort(CAND_DESC);
             if (list.size() > 12) list = new ArrayList<>(list.subList(0, 12));
             mixedAbbrev.put(e.getKey(), list);
         }
@@ -799,7 +986,7 @@ public class PinyinEngine {
     public void loadChars(InputStream in) throws IOException {
         Map<String, String[]> table = new HashMap<>();
         try (BufferedReader r = new BufferedReader(
-                new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                new InputStreamReader(in, StandardCharsets.UTF_8), 65536)) {
             String line;
             while ((line = r.readLine()) != null) {
                 String[] parts = line.split("\t", -1);
@@ -841,6 +1028,18 @@ public class PinyinEngine {
     }
 
     /**
+     * 前缀补全/展开词区的长词罚分:词越长越不该靠原始词频
+     * 抢前排(海克斯科技/哈尔滨市这类冷门长词曾淹没常用词)。
+     * 二字词不罚,三字起每多一字罚 0.8,四字以上再加 0.8;
+     * 还没/还可以这类高频三字短语罚完仍在前段,不误伤。
+     */
+    private static double lengthPenalty(String t) {
+        int n = t.length();
+        if (n <= 2) return 0;
+        return 0.8 * (n - 2) + (n >= 4 ? 0.8 : 0);
+    }
+
+    /**
      * 单音节展开的词区(0.0.30):首音节正好是 py 的词(来了/来说
      * 之于 lai),按分数排,上限 60。le 的前缀词累/类型首音节是
      * lei 不是 le,不进;模糊/简拼候选不进展开。
@@ -870,13 +1069,62 @@ public class PinyinEngine {
             // 词区与顶栏同一套排序权重(词频+学习+上下文,按模式),
             // 不再纯词频:展开里词的相对顺序跟候选栏一致
             String t = e.getKey();
-            out.add(new Cand(t, py.length(), e.getValue()
-                    + dictBoost(t)
-                    + learnBoost(py, t, true)
-                    + bigramBoost(context, t, true)));
+            out.add(new Cand(t, py.length(), unifiedScore(
+                    0, e.getValue(), py, t, true, lengthPenalty(t))));
         }
-        out.sort(Comparator.comparingDouble((Cand c) -> c.score).reversed());
+        out.sort(CAND_DESC);
         return out.size() > 60 ? new ArrayList<>(out.subList(0, 60)) : out;
+    }
+
+    /**
+     * 单字母展开:h 不是音节,旧版走智能候选 120 条——单字只露
+     * 前 10 个,后面全是前缀补全按字母序扫前 400 个 key 扫到的
+     * ha/hai 冷门长词(海克斯科技/海伦司),回/花/何/海这些常用
+     * 字根本不出现。上一版改成 50 单字在前、常用词在后,字是
+     * 全了,但首屏一堵单字墙,还是/还有这类联想词要滑过 50 个
+     * 字才露面——大厂不是这样:字少而准,联想词句紧跟其后混排。
+     * 现行:50 常用单字与全字母范围常用词(每 key 看前 4 个候选,
+     * 长词罚分沉底,上限 90)按同一分数混排,单字加 0.2 小加成
+     * (我压我们、好压还是,空格首选习惯不变),常用字仍在前段,
+     * 联想词不再被单字墙埋住。不依赖单字全表,chars.txt 没加载
+     * 完展开也对。
+     */
+    private List<Cand> expandedInitial(String py) {
+        List<Cand> out = new ArrayList<>();
+        List<Cand> singles = initialChars.get(py.charAt(0));
+        if (singles != null) {
+            for (Cand c : singles) {
+                out.add(new Cand(c.text, 1, unifiedScore(
+                        0.2, c.score, py, c.text, true, 0)));
+            }
+        }
+        Map<String, Double> best = new LinkedHashMap<>();
+        int lo = lowerBound(py);
+        for (int i = lo; i < keys.length && keys[i].startsWith(py); i++) {
+            for (int j = 0; j < Math.min(candText[i].length, 4); j++) {
+                String t = candText[i][j];
+                if (t.length() < 2) continue;
+                // 预筛:罚分后低于 2.6 的冷门词不进词区前 90,
+                // 先算便宜的原始分,省掉全范围逐词查表加成;
+                // 学过的词原始分一般不低,加成后仍能靠前
+                if (candScore[i][j] - lengthPenalty(t) < 2.6) continue;
+                if (!dictAllowed(t)) continue;
+                double s = unifiedScore(0, candScore[i][j], keys[i], t,
+                        true, lengthPenalty(t));
+                best.merge(t, s, Math::max);
+            }
+        }
+        List<Cand> words = new ArrayList<>();
+        for (Map.Entry<String, Double> e : best.entrySet()) {
+            words.add(new Cand(e.getKey(), 1, e.getValue()));
+        }
+        words.sort(CAND_DESC);
+        out.addAll(words.size() > 90
+                ? words.subList(0, 90) : words);
+        // 单字与联想词同分混排(见上):同分保持单字在前
+        // (List.sort 稳定,单字先入表)
+        out.sort(CAND_DESC);
+        return out;
     }
 
     /**
@@ -894,6 +1142,12 @@ public class PinyinEngine {
     public List<Cand> expandedCandidates(String py) {
         if (py == null || py.isEmpty()) return new ArrayList<>();
         py = py.toLowerCase();
+        // 单字母且不是音节(h/w/d/x…):常用单字+常用词分区;
+        // a/e/o/m/n 本身是音节,走下面的单字全表分区不变
+        if (py.length() == 1 && !syllables.contains(py)
+                && initialChars.containsKey(py.charAt(0))) {
+            return expandedInitial(py);
+        }
         Map<String, String[]> table = charTable;
         if (table == null) return new ArrayList<>(candidates(py, 120));
         String[] sections = table.get(py);
@@ -922,32 +1176,92 @@ public class PinyinEngine {
 
     /** 载入选词学习计数("拼音\t词" -> 次数;"@前词\t词" 是搭配学习)。 */
     public void setLearned(Map<String, Integer> map) {
+        // 每次打开键盘都会走这里:内容和上次一样就不重建索引
+        // (本进程学过词则照旧重建,保持与旧版一致的计算口径)
+        if (!learnedDirty && map != null && map.equals(learned)) return;
         learned.clear();
         if (map != null) learned.putAll(map);
         rebuildLearnedIndex();
     }
 
+    /** 搭配学习计数(只查表,不拼串):prev 后接过 next 的次数。 */
+    private int learnedCtxCount(String prev, String next) {
+        Map<String, Integer> m = learnedCtx.get(prev);
+        return m == null ? 0 : m.getOrDefault(next, 0);
+    }
+
+    private static void putCount(Map<String, Map<String, Integer>> idx,
+                                 String head, String word, int n) {
+        Map<String, Integer> m = idx.computeIfAbsent(head,
+                x -> new HashMap<>());
+        if (n <= 0) {
+            m.remove(word);
+            if (m.isEmpty()) idx.remove(head);
+        } else {
+            m.put(word, n);
+        }
+    }
+
+    /** learn() 增量同步分层索引,口径与 rebuildLearnedIndex 一致。 */
+    private void indexLearned(String key, int n) {
+        int tab = key.indexOf('\t');
+        if (tab <= 0) return;
+        String word = key.substring(tab + 1);
+        char c = key.charAt(0);
+        if (c == '@') {
+            putCount(learnedCtx, key.substring(1, tab), word, n);
+        } else if (c == '!') {
+            putCount(learnedNeg, key.substring(1, tab), word, n);
+        } else {
+            putCount(learnedExact, key.substring(0, tab), word, n);
+        }
+    }
+
     private void rebuildLearnedIndex() {
         learnedByPy.clear();
         wordUse.clear();
+        learnedExact.clear();
+        learnedNeg.clear();
+        learnedCtx.clear();
         for (Map.Entry<String, Integer> e : learned.entrySet()) {
             String k = e.getKey();
             int tab = k.indexOf('\t');
-            if (tab <= 0 || k.charAt(0) == '@') continue;
+            if (tab <= 0) continue;
+            if (k.charAt(0) == '@') {
+                learnedCtx.computeIfAbsent(k.substring(1, tab),
+                        x -> new HashMap<>()).put(k.substring(tab + 1),
+                        e.getValue());
+                continue;
+            }
+            if (k.charAt(0) == '!') {
+                learnedNeg.computeIfAbsent(k.substring(1, tab),
+                        x -> new HashMap<>()).put(k.substring(tab + 1),
+                        e.getValue());
+                continue;
+            }
             String word = k.substring(tab + 1);
             learnedByPy.computeIfAbsent(k.substring(0, tab),
                     x -> new ArrayList<>()).add(word);
             wordUse.merge(word, e.getValue(), Integer::sum);
+            learnedExact.computeIfAbsent(k.substring(0, tab),
+                    x -> new HashMap<>()).put(word, e.getValue());
         }
+        learnedDirty = false;
     }
 
     public Map<String, Integer> learned() {
-        return new HashMap<>(learned);
+        // 每次选词都要存盘:只读视图即可,不再整表复制一遍
+        return java.util.Collections.unmodifiableMap(learned);
     }
 
     // 语音后纠错用的反查索引,首次用时才建(词典 21 万 key,建一次约几十 ms)
     private volatile Map<Character, List<String>> charSyl;
     private volatile Map<String, Double> wordScores;
+    // 联想补全索引:首字 -> 以它开头的常用词(分数降序,每字上限24),
+    // 与 wordScores 同一次扫描懒建;如->如果/如何/如此靠它
+    private volatile Map<Character, List<Cand>> completionsByChar;
+    // 单字最高分(联想同分时按字频分先后,我->想不该被们/的挤掉)
+    private volatile Map<String, Double> charScores;
 
     // 两张反查表分开懒建:短语首字母只需要 charSyl,启动期
     // setPhrases 不该顺带把 18 万条 wordScores(~10MB)也建出来;
@@ -979,6 +1293,31 @@ public class PinyinEngine {
                 }
             }
         }
+        Map<String, Double> cs = new HashMap<>();
+        for (int i = 0; i < keys.length; i++) {
+            if (!syllables.contains(keys[i])) continue;
+            for (int j = 0; j < candText[i].length; j++) {
+                String t = candText[i][j];
+                if (t.length() == 1) {
+                    cs.merge(t, (double) candScore[i][j], Math::max);
+                }
+            }
+        }
+        charScores = cs;
+        Map<Character, List<Cand>> comp = new HashMap<>();
+        for (Map.Entry<String, Double> e : ws.entrySet()) {
+            String t = e.getKey();
+            if (t.length() > 4 || e.getValue() < 2.6) continue;
+            comp.computeIfAbsent(t.charAt(0), k -> new ArrayList<>())
+                    .add(new Cand(t, 0, e.getValue()));
+        }
+        for (List<Cand> list : comp.values()) {
+            list.sort(CAND_DESC);
+            if (list.size() > 24) {
+                list.subList(24, list.size()).clear();
+            }
+        }
+        completionsByChar = comp;
         wordScores = ws;
     }
 
@@ -1003,11 +1342,13 @@ public class PinyinEngine {
             if (e.getValue() < 2) continue;
             String k = e.getKey();
             int tab = k.indexOf('\t');
-            if (tab <= 0 || k.charAt(0) == '@') continue;
+            if (tab <= 0 || k.charAt(0) == '@' || k.charAt(0) == '!') {
+                continue;
+            }
             String py = k.substring(0, tab);
             String word = k.substring(tab + 1);
             if (word.length() < 2 || word.length() > 6) continue;
-            if (!py.matches("[a-z]+")) continue;
+            if (!isAsciiLower(py)) continue;
             out.add(new String[]{py, word});
         }
         return out;
@@ -1035,9 +1376,23 @@ public class PinyinEngine {
 
     /** 用户选了词: 计数+1, 下次同拼音靠前。整句也走这里,下次整句首选。 */
     public int learn(String py, String word) {
+        learnedDirty = true;
+        // 真选了就抵消一次负反馈:误压过的词选回来即恢复
+        String nk = "!" + py + "\t" + word;
+        Integer neg = learned.get(nk);
+        if (neg != null) {
+            if (neg <= 1) {
+                learned.remove(nk);
+                indexLearned(nk, 0);
+            } else {
+                learned.put(nk, neg - 1);
+                indexLearned(nk, neg - 1);
+            }
+        }
         String k = py + "\t" + word;
         int n = learned.getOrDefault(k, 0) + 1;
         learned.put(k, n);
+        indexLearned(k, n);
         if (!py.startsWith("@")) {
             wordUse.merge(word, 1, Integer::sum);
             List<String> list = learnedByPy.computeIfAbsent(py,
@@ -1051,7 +1406,9 @@ public class PinyinEngine {
                 String ini = initialsOf(py, word.length());
                 if (ini != null && !ini.equals(py)) {
                     String ik = ini + "\t" + word;
-                    learned.put(ik, learned.getOrDefault(ik, 0) + 1);
+                    int in = learned.getOrDefault(ik, 0) + 1;
+                    learned.put(ik, in);
+                    indexLearned(ik, in);
                     List<String> il = learnedByPy.computeIfAbsent(ini,
                             x -> new ArrayList<>());
                     if (!il.contains(word)) il.add(word);
@@ -1094,9 +1451,15 @@ public class PinyinEngine {
         if (py == null || word == null) return;
         String k = py + "\t" + word;
         Integer n = learned.get(k);
-        if (n == null) return;
-        if (n <= 1) learned.remove(k);
-        else learned.put(k, n - 1);
+        if (n != null) {
+            if (n <= 1) learned.remove(k);
+            else learned.put(k, n - 1);
+        }
+        // 负反馈单独记账("!拼音\t词"):没学过的词典首选被改选
+        // 也要能压下去,不然首选错了永远错;封顶防一次误触
+        // 长期污染,真选一次抵消一次(见 learn),衰减同样生效
+        String nk = "!" + k;
+        learned.put(nk, Math.min(20, learned.getOrDefault(nk, 0) + 1));
         rebuildLearnedIndex();
     }
 
@@ -1111,8 +1474,158 @@ public class PinyinEngine {
         context = prev == null ? "" : prev;
     }
 
+    /** 光标前文本取上下文尾巴:只留最后一句的汉字尾巴(最多8字)。 */
+    public static String tailContext(String before) {
+        if (before == null) return "";
+        int cut = 0;
+        for (int i = 0; i < before.length(); i++) {
+            if ("，。！？；：、,.!?;:\n".indexOf(before.charAt(i)) >= 0) cut = i + 1;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = cut; i < before.length(); i++) {
+            char c = before.charAt(i);
+            if (c >= 0x4E00 && c <= 0x9FFF) sb.append(c);
+            else if (sb.length() > 0 && !Character.isWhitespace(c)) {
+                // 英文/数字混排断开汉字上下文,避免拿错尾巴联想
+                sb.setLength(0);
+            }
+        }
+        return sb.length() > 8 ? sb.substring(sb.length() - 8) : sb.toString();
+    }
+
+    /**
+     * 上下文联想(大厂式):光标停在哪,就按光标前尾巴预测。
+     * 分层:学过搭配/个人短语续写 > 词补全 > 内置搭配 > LCCC 二元,
+     * 最后统一五项分重排,低置信(<0.45)不推,宁缺毋滥。
+     * 词补全是关键一层:尾巴是没打完的词(如/输/我喜)时推
+     * 补全后缀(果/何/今/此、入法、欢),而不是下一个词;
+     * 尾巴最后两字已是常用词(喜欢/比如/如果)时不补全末字
+     * (喜欢后不推迎),改推下一个词。LCCC 二元只垫底且封顶:
+     * 它对如推的是斯/山/初恋/潮水这类诗意搭配,量化分还封顶
+     * 40,旧版 byte/10 直达 4.0 压过一切,联想全是冷门词。
+     * 冷门长词不进联想:4字以上一律不推,3字要搭配分够高。
+     */
+    public List<String> predictNext(String before, int limit) {
+        String tail = tailContext(before);
+        java.util.Map<String, Double> scored = new HashMap<>();
+        if (!tail.isEmpty() && limit > 0) {
+            buildWordScores();
+            // 词补全:末字开头常用词的后缀;末两字已成常用词时
+            // 只补全两字词组(输入->法),不补全末字(喜欢不推迎)
+            boolean tailIsWord = tail.length() >= 2
+                    && wordScore(tail.substring(tail.length() - 2)) >= 3.0;
+            String last1 = tail.substring(tail.length() - 1);
+            List<Cand> comp = completionsByChar.get(last1.charAt(0));
+            if (comp != null) {
+                String last2 = tail.length() >= 2
+                        ? tail.substring(tail.length() - 2) : null;
+                for (Cand c : comp) {
+                    if (tailIsWord) {
+                        if (last2 == null || !c.text.startsWith(last2)
+                                || c.text.length() <= 2) continue;
+                        scored.merge(c.text.substring(2),
+                                1.5 + (c.score - 3.0) * 0.55, Math::max);
+                    } else if (c.text.length() <= 3) {
+                        scored.merge(c.text.substring(1),
+                                1.2 + (c.score - 3.0) * 0.55, Math::max);
+                    }
+                }
+            }
+            // 个人短语续写:学过的整句/短语以尾巴开头时推剩余部分
+            // (路上->小心),只推 1-3 字,不整句塞进联想行
+            for (Map.Entry<String, Integer> e : learned.entrySet()) {
+                String k = e.getKey();
+                int tab = k.indexOf('\t');
+                if (tab <= 0 || k.charAt(0) == '@' || k.charAt(0) == '!') {
+                    continue;
+                }
+                String word = k.substring(tab + 1);
+                if (word.length() > tail.length()
+                        && word.startsWith(tail)
+                        && word.length() - tail.length() <= 3) {
+                    scored.merge(word.substring(tail.length()),
+                            3.2 + Math.log1p(e.getValue()), Math::max);
+                }
+            }
+            for (int len = Math.min(3, tail.length()); len >= 1; len--) {
+                String prev = tail.substring(tail.length() - len);
+                double base = len >= 2 ? 0.6 + 0.15 * (len - 2) : 0;
+                Map<String, Byte> m = lcccBigram.get(prev);
+                if (m != null) {
+                    for (Map.Entry<String, Byte> e : m.entrySet()) {
+                        String w = e.getKey();
+                        // 冷门过滤:多字词本身不常用不推;单字接续
+                        // 拼回去不是常用词不推(如+山/斯/梦)
+                        if (w.length() >= 2 && wordScore(w) < 3.0
+                                && !COLLOQUIAL.contains(w)) continue;
+                        if (w.length() == 1 && prev.length() == 1
+                                && wordScore(prev + w) < 3.2) continue;
+                        scored.merge(w, base
+                                + Math.min(e.getValue(), 20) / 10.0 * 0.7,
+                                Math::max);
+                    }
+                }
+                java.util.Set<String> nexts = BIGRAM_NEXT.get(prev);
+                if (nexts != null) {
+                    for (String w : nexts) {
+                        scored.merge(w, base + 2.4, Math::max);
+                    }
+                }
+                Map<String, Integer> ctxMap = learnedCtx.get(prev);
+                if (ctxMap != null) {
+                    for (Map.Entry<String, Integer> e : ctxMap.entrySet()) {
+                        scored.merge(e.getKey(),
+                                base + 3.0 + Math.log1p(e.getValue()),
+                                Math::max);
+                    }
+                }
+            }
+        }
+        // 统一五项分:match=召回层置信,freq=口语常用,
+        // context=会话主题,personal=个人使用次数,penalty=长度。
+        // 低置信门控:只有弱 LCCC 搭配撑着的联想不推
+        List<Map.Entry<String, Double>> list = new ArrayList<>();
+        for (Map.Entry<String, Double> e : scored.entrySet()) {
+            String w = e.getKey();
+            if (w.isEmpty() || w.length() > 3) continue;
+            if (w.length() == 3 && e.getValue() < 1.2) continue;
+            if (tail.endsWith(w)) continue;
+            // 字/词频只作同分微调(召回层已计词频,大权重会重复计,
+            // 如有会翻过如今);同分时常用字靠前,我->想进前十
+            double baseFreq = w.length() == 1
+                    ? charScores.getOrDefault(w, 3.0) : wordScore(w);
+            double freq = (COLLOQUIAL.contains(w) ? 0.3 : 0)
+                    + (Double.isInfinite(baseFreq) ? 0
+                            : Math.max(-0.005, Math.min(0.01,
+                                    (baseFreq - 3.0) * 0.005)));
+            double total = new ScoreBreakdown(e.getValue(), freq,
+                    topicBoost(tail, w),
+                    0.15 * Math.log1p(wordUse.getOrDefault(w, 0)),
+                    0.35 * Math.max(0, w.length() - 1)).total();
+            if (total < 0.45) continue;
+            list.add(new java.util.AbstractMap.SimpleEntry<>(w, total));
+        }
+        list.sort((a, b) -> {
+            int c = Double.compare(b.getValue(), a.getValue());
+            if (c != 0) return c;
+            c = Integer.compare(a.getKey().length(), b.getKey().length());
+            return c != 0 ? c : a.getKey().compareTo(b.getKey());
+        });
+        List<String> out = new ArrayList<>();
+        for (Map.Entry<String, Double> e : list) {
+            if (out.size() >= limit) break;
+            out.add(e.getKey());
+        }
+        return out;
+    }
+
     public void setFuzzy(boolean on) {
         fuzzy = on;
+    }
+
+    /** 模糊错键容错开关:相邻键误按低权重补回,不抢正常首选。 */
+    public void setKeyNeighbor(boolean on) {
+        keyNeighbor = on;
     }
 
     /**
@@ -1133,12 +1646,24 @@ public class PinyinEngine {
     private double learnBoost(String py, String word, boolean smart,
                               double scale) {
         if (!smart || sortMode == SORT_FREQ) return 0;
-        int n = learned.getOrDefault(py + "\t" + word, 0);
+        int n;
+        int neg;
+        if (!py.isEmpty() && (py.charAt(0) == '@' || py.charAt(0) == '!')) {
+            // 键本身就是搭配/负反馈前缀:回退原字符串查表,语义不变
+            n = learned.getOrDefault(py + "\t" + word, 0);
+            neg = learned.getOrDefault("!" + py + "\t" + word, 0);
+        } else {
+            Map<String, Integer> em = learnedExact.get(py);
+            n = em == null ? 0 : em.getOrDefault(word, 0);
+            Map<String, Integer> nm = learnedNeg.get(py);
+            neg = nm == null ? 0 : nm.getOrDefault(word, 0);
+        }
         int total = wordUse.getOrDefault(word, 0);
         double b = 0;
         if (n > 0) b += 1.4 + 0.9 * Math.log1p(n);
         if (total > n) b += 0.7 * Math.log1p(total - n);
         if (COLLOQUIAL.contains(word)) b += 0.25;
+        if (neg > 0) b -= 0.55 + 0.35 * Math.log1p(neg);
         return b * scale * learnWeight();
     }
 
@@ -1171,12 +1696,11 @@ public class PinyinEngine {
                 : Math.min(candText[i].length, Math.max(k * 4, 24));
         for (int j = 0; j < scan; j++) {
             if (!dictAllowed(candText[i][j])) continue;
-            out.add(new Cand(candText[i][j], consumed,
-                    candScore[i][j] + dictBoost(candText[i][j])
-                            + learnBoost(key, candText[i][j], smart,
-                                    boostScale)));
+            out.add(new Cand(candText[i][j], consumed, unifiedScore(
+                    0, candScore[i][j], key, candText[i][j], smart, 0,
+                    false, boostScale)));
         }
-        out.sort(Comparator.comparingDouble((Cand c) -> c.score).reversed());
+        out.sort(CAND_DESC);
         return out.size() > k ? new ArrayList<>(out.subList(0, k)) : out;
     }
 
@@ -1258,12 +1782,49 @@ public class PinyinEngine {
         }
         // 首段词吃得越长越靠前(一次选掉一截),同长按分数
         heads.sort(Comparator.comparingInt((Cand c) -> c.consumed).reversed()
-                .thenComparing(Comparator.comparingDouble(
-                        (Cand c) -> c.score).reversed()));
+                .thenComparing(CAND_DESC));
         List<Cand> out = new ArrayList<>(whole);
         out.addAll(heads);
         return out.size() > limit
                 ? new ArrayList<>(out.subList(0, limit)) : out;
+    }
+
+    /**
+     * 前缀补全:扫全前缀范围,不只扫字母序前 400 个 key——h 只
+     * 扫得到 ha/hai,hao/he/hou 的常用词永远进不来,展开页全是
+     * 海/哈冷门长词。每 key 只取罚分后最优候选(资产内已按分数
+     * 降序),全范围一万多个 key 也只是线性扫;长词罚分,冷门
+     * 长词沉底不抢常用词位置。单字母范围上万 key:罚分后低于
+     * 3.4 的进不了补全前排,预筛省掉逐 key 查表;长前缀范围小,
+     * 不预筛。
+     */
+    private List<Cand> prefixCompletions(String py) {
+        List<Cand> comp = new ArrayList<>();
+        int lo = lowerBound(py);
+        double floor = py.length() == 1 ? 3.4 : Double.NEGATIVE_INFINITY;
+        int hi = lowerBound(py + "{");
+        for (int i = lo; i < hi; i++) {
+            if (keys[i].length() == py.length()) continue;
+            String bestT = null;
+            double bestRaw = 0;
+            double bestAdj = Double.NEGATIVE_INFINITY;
+            for (int j = 0; j < Math.min(candText[i].length, 4); j++) {
+                String t = candText[i][j];
+                double adj = candScore[i][j] - lengthPenalty(t);
+                if (adj < floor || adj <= bestAdj) continue;
+                if (!dictAllowed(t)) continue;
+                bestT = t;
+                bestRaw = candScore[i][j];
+                bestAdj = adj;
+            }
+            if (bestT != null) {
+                comp.add(new Cand(bestT, py.length(), unifiedScore(
+                        0, bestRaw, keys[i], bestT, true,
+                        lengthPenalty(bestT))));
+            }
+        }
+        comp.sort(CAND_DESC);
+        return comp;
     }
 
     private List<Cand> candidates(String py, int limit, boolean smart) {
@@ -1274,6 +1835,7 @@ public class PinyinEngine {
         // 1) 主候选池:学习整句 + 精确 + DP 整句(多条) + 简拼 + 模糊/错字,
         // 统一按分数排(上下文搭配加成计入),不再分层硬压。
         List<Cand> primary = new ArrayList<>();
+        List<Cand> singleComp = null; // 单字母补全只扫一遍,主池与垫后共用
         double exactProtectTop = -1e9;
         java.util.Set<String> exactProtectTexts = new java.util.HashSet<>();
         List<String> learnedWords = smart && sortMode != SORT_FREQ
@@ -1314,28 +1876,31 @@ public class PinyinEngine {
             for (int j = 0; j < candText[exact].length; j++) {
                 String t = candText[exact][j];
                 if (!dictAllowed(t)) continue;
-                primary.add(new Cand(t, py.length(),
-                        candScore[exact][j] + dictBoost(t)
-                                + learnBoost(py, t, smart)
-                                + bigramBoost(context, t, smart)));
+                primary.add(new Cand(t, py.length(), unifiedScore(
+                        0, candScore[exact][j], py, t, smart, 0)));
             }
         }
         if (smart && py.length() == 1) {
-            // 单字母首字母(0.0.30):常用单字优先。旧版单字母只有
-            // 前缀补全,按字母序扫前 400 个 key,wa/da 开头的词
-            // (外面/打包)把 wo/de 的我/的得地挤得没影——w 出外、
-            // d 出大。initialChars 本就是每首字母常用单字前 10,
-            // 直接进主池按分数排,前缀词只能垫后。
+            // 单字母:字少而准+联想词混排(大厂式)。旧版只有前缀
+            // 补全按字母序扫前 400 个 key,wa/da 开头的词(外面/
+            // 打包)把 wo/de 的我/的得地挤得没影——w 出外、d 出大;
+            // 上一版 10 个单字整排在前、联想词全垫后,首行看不到
+            // 还是/还有。现行:前 10 常用单字(加 0.2 小加成保首选
+            // 习惯,我压我们)与补全前 12 个联想词同进主池按分数
+            // 混排,剩余补全在后面垫后补位。
             List<Cand> singles = initialChars.get(py.charAt(0));
             if (singles != null) {
                 // 存储放宽到 50 是给 DP 单字母段召回用的,整串
                 // 单字母仍只露前 10,免得候选行被低分单字淹
                 for (Cand c : singles.subList(
                         0, Math.min(10, singles.size()))) {
-                    primary.add(new Cand(c.text, 1,
-                            c.score + learnBoost(py, c.text, smart)
-                                    + bigramBoost(context, c.text, smart)));
+                    primary.add(new Cand(c.text, 1, unifiedScore(
+                            0.2, c.score, py, c.text, smart, 0)));
                 }
+            }
+            singleComp = prefixCompletions(py);
+            for (int i = 0; i < Math.min(12, singleComp.size()); i++) {
+                primary.add(singleComp.get(i));
             }
         }
         if (py.length() >= 2) {
@@ -1378,12 +1943,10 @@ public class PinyinEngine {
             if (mixed != null) {
                 for (Cand c : mixed) {
                     if (!dictAllowed(c.text)) continue;
-                    primary.add(new Cand(c.text, py.length(),
-                            c.score + dictBoost(c.text)
-                                    + learnBoost(py, c.text, smart)
-                                    + bigramBoost(context, c.text, smart)
-                                    + colloquialBoost(COLLOQUIAL.contains(c.text)
-                                            ? 0.7 : 0) - 0.3));
+                    primary.add(new Cand(c.text, py.length(), unifiedScore(
+                            colloquialBoost(COLLOQUIAL.contains(c.text)
+                                    ? 0.7 : 0),
+                            c.score, py, c.text, smart, 0.3)));
                 }
             }
         }
@@ -1392,37 +1955,43 @@ public class PinyinEngine {
             if (hit != null) {
                 for (Cand c : hit) {
                     if (!dictAllowed(c.text)) continue;
-                    primary.add(new Cand(c.text, py.length(),
-                            c.score + dictBoost(c.text)
-                                    + learnBoost(py, c.text, smart)
-                                    + bigramBoost(context, c.text, smart)
-                                    // 口语词压过同简拼的界面/书面词
-                                    // (xh 喜欢 > 下滑,jt 今天 > 截图)
-                                    + (smart ? colloquialBoost(
-                                            COLLOQUIAL.contains(c.text)
-                                                    ? 0.7 : 0) : 0)
-                                    // 量纲校准:整词简拼拿原始词分
-                                    // 零罚分、还能吃满三元 LM,拼句是
-                                    // DP 平均分,成词性被计了两次——
-                                    // sys 实验室压所以是、hss 护手霜
-                                    // 压还是是。3 字母起罚 0.8,2 字母
-                                    // 单词简拼(sj 手机)不罚
-                                    - (py.length() >= 3 ? 0.8 : 0)));
+                    // 口语词压过同简拼的界面/书面词(xh 喜欢 > 下滑);
+                    // 量纲校准:整词简拼原始词分+三元 LM 会把成词性
+                    // 计两次(sys 实验室压所以是),3 字母起罚 0.8,
+                    // 2 字母单词简拼(sj 手机)不罚
+                    primary.add(new Cand(c.text, py.length(), unifiedScore(
+                            colloquialBoost(COLLOQUIAL.contains(c.text)
+                                    ? 0.7 : 0),
+                            c.score, py, c.text, smart,
+                            py.length() >= 3 ? 0.8 : 0)));
                 }
             }
         }
-        if (smart && fuzzy && py.length() >= 2) {
-            // 精确候选已经很好时,模糊/错字只垫后,不许抢首选(xiexie→些些)
+        if (smart && py.length() >= 2 && (fuzzy || keyNeighbor)) {
+            // 精确候选已经很好时,模糊/错字/相邻键只垫后,不许抢首选(xiexie→些些)
             double exactTop = -1e9;
             for (Cand c : primary) exactTop = Math.max(exactTop, c.score);
-            boolean abbrevStyle = !py.matches(".*[aeiou].*");
-            for (Cand c : fuzzyCandidates(py)) {
-                if (abbrevStyle && c.text.length() >= 3
-                        && c.consumed == py.length()) continue;
-                if (exactTop >= 4.0 && c.score > exactTop - 0.2) {
-                    c = new Cand(c.text, c.consumed, exactTop - 0.2);
+            boolean abbrevStyle = !containsVowel(py);
+            if (fuzzy) {
+                for (Cand c : fuzzyCandidates(py)) {
+                    if (abbrevStyle && c.text.length() >= 3
+                            && c.consumed == py.length()) continue;
+                    if (exactTop >= 4.0 && c.score > exactTop - 0.2) {
+                        c = new Cand(c.text, c.consumed, exactTop - 0.2);
+                    }
+                    primary.add(c);
                 }
-                primary.add(c);
+            }
+            if (keyNeighbor) {
+                // 相邻键按偏:每处只替换成左右/上下邻键,查精确词后
+                // 重扣 2.2 分垫后;正常精确首选/次选不被抢,按偏时
+                // 目标词仍能进候选前排。
+                for (Cand c : keyNeighborCandidates(py)) {
+                    if (exactTop >= 3.0 && c.score > exactTop - 0.35) {
+                        c = new Cand(c.text, c.consumed, exactTop - 0.35);
+                    }
+                    primary.add(c);
+                }
             }
         }
         // 重排(豆包级联的本地版):各路召回先按文本去重留最高分,
@@ -1455,7 +2024,7 @@ public class PinyinEngine {
                 primary.add(c);
             }
         }
-        primary.sort(Comparator.comparingDouble((Cand c) -> c.score).reversed());
+        primary.sort(CAND_DESC);
         for (Cand c : primary) {
             out.putIfAbsent(c.text, c);
             if (out.size() >= limit) return trim(out, limit);
@@ -1474,22 +2043,22 @@ public class PinyinEngine {
                         String t = candText[hi][j];
                         if (t.length() < 2 && len > 3) continue;
                         if (!dictAllowed(t)) continue;
-                        heads.add(new Cand(t, len,
-                                candScore[hi][j] + dictBoost(t)
-                                        + learnBoost(head, t, smart)));
+                        heads.add(new Cand(t, len, unifiedScore(
+                                0, candScore[hi][j], head, t, smart, 0)));
                     }
                 } else if (smart && len >= 2 && abbrev.containsKey(head)) {
                     for (Cand c : abbrev.get(head)) {
                         if (!dictAllowed(c.text)) continue;
-                        heads.add(new Cand(c.text, len,
-                                c.score + dictBoost(c.text) - 0.5));
+                        heads.add(new Cand(c.text, len, unifiedScore(
+                                0, c.score, head, c.text, smart, 0.5,
+                                false, 1.0)));
                         if (heads.size() >= 2) break;
                     }
                 } else if (smart && len == 1 && initialTop.containsKey(head.charAt(0))) {
                     Cand c = initialTop.get(head.charAt(0));
                     heads.add(new Cand(c.text, 1, c.score - 2.0));
                 }
-                heads.sort(Comparator.comparingDouble((Cand c) -> c.score).reversed());
+                heads.sort(CAND_DESC);
                 for (int h = 0; h < Math.min(heads.size(), 2); h++) {
                     Cand c = heads.get(h);
                     boolean dupText = false; // 同字已以更长段出现就别重复
@@ -1503,18 +2072,12 @@ public class PinyinEngine {
             }
         }
 
-        // 5) 前缀补全(只上排):按各自首选分数排,只补在后面;
-        // 下排精准音不收没打完的音,不补全
+        // 5) 前缀补全(只上排)垫后补位;下排精准音不收没打完
+        // 的音,不补全。单字母前 12 个已进主池混排,这里靠
+        // putIfAbsent 去重,只补后面的
         if (smart && out.size() < limit) {
-            List<Cand> comp = new ArrayList<>();
-            int lo = lowerBound(py);
-            for (int i = lo; i < keys.length && i < lo + 400; i++) {
-                if (!keys[i].startsWith(py)) break;
-                if (keys[i].length() == py.length()) continue;
-                Cand top = topOf(keys[i], py.length(), smart);
-                if (top != null) comp.add(top);
-            }
-            comp.sort(Comparator.comparingDouble((Cand c) -> c.score).reversed());
+            List<Cand> comp = singleComp != null
+                    ? singleComp : prefixCompletions(py);
             for (Cand c : comp) {
                 out.putIfAbsent(c.text, c);
                 if (out.size() >= limit) break;
@@ -1602,6 +2165,13 @@ public class PinyinEngine {
      *  比词字数少的音节(hai=1 音节却出很爱 2 字),说明词的
      *  音节边界和用户打的字母对不齐,是混打形藏进了完整音节。 */
     private static int minSyllables(String py) {
+        // DP 里同一段字母(尤其模糊变体重叠的子串)会被反复问,
+        // 记忆化后只在首次真算;表超量清空,不会无界增长
+        Integer hit;
+        synchronized (MIN_SYL) {
+            hit = MIN_SYL.get(py);
+        }
+        if (hit != null) return hit;
         int n = py.length();
         int[] dp = new int[n + 1];
         java.util.Arrays.fill(dp, Integer.MAX_VALUE);
@@ -1614,7 +2184,36 @@ public class PinyinEngine {
                 }
             }
         }
-        return dp[n] == Integer.MAX_VALUE ? -1 : dp[n];
+        int out = dp[n] == Integer.MAX_VALUE ? -1 : dp[n];
+        synchronized (MIN_SYL) {
+            if (MIN_SYL.size() > 8192) MIN_SYL.clear();
+            MIN_SYL.put(py, out);
+        }
+        return out;
+    }
+
+    private static final java.util.Map<String, Integer> MIN_SYL =
+            new java.util.HashMap<>();
+
+    /** 有没有元音字母(替代每次按键 compile 的 .*[aeiou].* 正则)。 */
+    private static boolean containsVowel(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 纯小写字母(替代 [a-z]+ 正则)。 */
+    private static boolean isAsciiLower(String s) {
+        if (s == null || s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 'a' || c > 'z') return false;
+        }
+        return true;
     }
 
     /** 段尾的单首字母:段形如 全拼音节+首字母尾巴(yeh=ye+h
@@ -1677,8 +2276,9 @@ public class PinyinEngine {
                         for (Cand a : sorted) {
                             if (!dictAllowed(a.text)) continue;
                             options.add(new Cand(a.text, len,
-                                    a.score + dictBoost(a.text) - pen
-                                    + learnBoost(piece, a.text, smart, 0.3)));
+                                    unifiedScore(0, a.score, piece,
+                                            a.text, smart, pen,
+                                            false, 0.3)));
                             // 0.0.28 多看几个:压缩这类分不高但常用的词
                             // 在 ys 里排不进前6,yasl 就拼不出压缩了
                             if (++added >= 12) break;
@@ -1698,8 +2298,9 @@ public class PinyinEngine {
                             }
                             if (dup) continue;
                             options.add(new Cand(a.text, len,
-                                    a.score + dictBoost(a.text) - pen
-                                    + learnBoost(piece, a.text, smart, 0.3)));
+                                    unifiedScore(0, a.score, piece,
+                                            a.text, smart, pen,
+                                            false, 0.3)));
                             if (++added >= 6) break;
                         }
                     }
@@ -1722,15 +2323,18 @@ public class PinyinEngine {
                                     && !"先行累洗喜".contains(a.text)) {
                                 continue;
                             }
-                            options.add(new Cand(a.text, 1, a.score - 2.2
-                                    - (extra ? 0.8 : 0)
-                                    + learnBoost(piece, a.text, smart, 0.3)));
+                            options.add(new Cand(a.text, 1, unifiedScore(
+                                    0, a.score, piece, a.text, smart,
+                                    2.2 + (extra ? 0.8 : 0), false, 0.3)));
                         }
                     }
                     pieceCache.put(cacheKey, options);
                 }
                 if (options.isEmpty()) continue;
                 int pieceSyl = minSyllables(piece);
+                // 词典里有没有这个 key 整段:上面表达式只在段内循环用,
+                // 二分查找提到循环外,不再每个(路径×候选)都查一次
+                boolean pieceInDict = indexOf(piece) >= 0;
                 char[] optInitials = new char[options.size()];
                 if (abbrevStyle) {
                     for (int oi = 0; oi < options.size(); oi++) {
@@ -1820,7 +2424,7 @@ public class PinyinEngine {
                         // 抢也还看/就是(语料实测),简拼保持原条件
                         double s = prev.score + opt.score - penalty
                                 + (smart && COLLOQUIAL.contains(opt.text)
-                                        && (len == 1 || indexOf(piece) < 0
+                                        && (len == 1 || !pieceInDict
                                                 || (!abbrevStyle
                                                         && opt.text.length() >= 2))
                                         ? colloquialBoost(1.2) : 0)
@@ -1846,8 +2450,7 @@ public class PinyinEngine {
                 // (每段净加成为正),多段拼凑路径会把少段的
                 // 正确路径(也还+可以)挤出保留集,最后按平均分
                 // 排名时它已经没了(yehaiky 学习污染下实测)。
-                target.sort(Comparator.comparingDouble(
-                        (Path p) -> p.score / Math.max(1, p.parts)).reversed());
+                target.sort(PATH_DESC);
                 List<Path> kept = new ArrayList<>();
                 java.util.Set<String> seenWord = new java.util.HashSet<>();
                 for (Path p : target) {
@@ -1882,7 +2485,7 @@ public class PinyinEngine {
             double score = p.score / p.parts + 2.2;
             out.add(new Cand(text, n, score));
         }
-        out.sort(Comparator.comparingDouble((Cand c) -> c.score).reversed());
+        out.sort(CAND_DESC);
         return out.size() > k ? new ArrayList<>(out.subList(0, k)) : out;
     }
 
@@ -2071,7 +2674,7 @@ public class PinyinEngine {
             }
         }
         List<Cand> out = new ArrayList<>(found.values());
-        out.sort(Comparator.comparingDouble((Cand c) -> c.score).reversed());
+        out.sort(CAND_DESC);
         return out.size() > 8 ? new ArrayList<>(out.subList(0, 8)) : out;
     }
 
@@ -2079,6 +2682,74 @@ public class PinyinEngine {
         Cand adj = new Cand(c.text, c.consumed, c.score - penalty);
         Cand old = found.get(c.text);
         if (old == null || adj.score > old.score) found.put(c.text, adj);
+    }
+
+    /** QWERTY 相邻键表:左右同排 ±1,上下取相邻排最近列(约等距取两个)。 */
+    private static final String[] KEY_NEIGHBORS = buildKeyNeighbors();
+
+    private static String[] buildKeyNeighbors() {
+        String[] rows = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
+        float[] offsets = {0f, 0.5f, 1f};
+        String[] out = new String[26];
+        for (int r = 0; r < rows.length; r++) {
+            for (int c = 0; c < rows[r].length(); c++) {
+                char ch = rows[r].charAt(c);
+                StringBuilder nb = new StringBuilder();
+                if (c > 0) nb.append(rows[r].charAt(c - 1));
+                if (c + 1 < rows[r].length()) nb.append(rows[r].charAt(c + 1));
+                float x = offsets[r] + c;
+                for (int dr = -1; dr <= 1; dr += 2) {
+                    int rr = r + dr;
+                    if (rr < 0 || rr >= rows.length) continue;
+                    float best = Float.MAX_VALUE;
+                    for (int k = 0; k < rows[rr].length(); k++) {
+                        float d = Math.abs(offsets[rr] + k - x);
+                        if (d < best) best = d;
+                    }
+                    for (int k = 0; k < rows[rr].length(); k++) {
+                        if (Math.abs(offsets[rr] + k - x) <= best + 1e-4f) {
+                            nb.append(rows[rr].charAt(k));
+                        }
+                    }
+                }
+                out[ch - 'a'] = nb.toString();
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 相邻键按偏容错:每个字母只换一处成 QWERTY 左右/上下邻键,
+     * 查精确词表后重扣 2.2 分(与正常匹配明显拉开),不跑整句 DP。
+     * 每键最多 n*6 次二分查表,大多变体词典不存在直接跳过,
+     * 只对命中的少量 key 取首选词,开销很小。
+     */
+    List<Cand> keyNeighborCandidates(String py) {
+        int n = py.length();
+        if (n < 2 || n > 24) return new ArrayList<>();
+        Map<String, Cand> found = new LinkedHashMap<>();
+        for (int i = 0; i < n; i++) {
+            char orig = py.charAt(i);
+            if (orig < 'a' || orig > 'z') continue;
+            String nb = KEY_NEIGHBORS[orig - 'a'];
+            for (int j = 0; j < nb.length(); j++) {
+                char rep = nb.charAt(j);
+                if (rep == orig) continue;
+                String v = py.substring(0, i) + rep + py.substring(i + 1);
+                if (indexOf(v) < 0) continue;
+                for (Cand c : topKOf(v, n, 1, true)) {
+                    if (c.score < 3.0) continue;
+                    Cand adj = new Cand(c.text, c.consumed, c.score - 2.2);
+                    Cand old = found.get(c.text);
+                    if (old == null || adj.score > old.score) {
+                        found.put(c.text, adj);
+                    }
+                }
+            }
+        }
+        List<Cand> out = new ArrayList<>(found.values());
+        out.sort(CAND_DESC);
+        return out.size() > 8 ? new ArrayList<>(out.subList(0, 8)) : out;
     }
 
     /**

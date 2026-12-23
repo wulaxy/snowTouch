@@ -76,6 +76,66 @@ public class SettingsSelfTest {
         eq("merge带上限", ClipboardData.merge(list, null, 20).size(), 20);
         eq("merge默认上限50", ClipboardData.merge(list, null).size(), 50);
 
+        // 设置页一级/二级折叠:左栏一级分类,页内二级组小项可展开
+        try {
+            String src = new String(java.nio.file.Files.readAllBytes(
+                    java.nio.file.Paths.get(
+                            "src/com/wulaxy/xueqingime/SettingsActivity.java")),
+                    "UTF-8");
+            int folds = src.split("fold\\((enable|kb|input|dictSec|voiceSec"
+                    + "|polishSec|syncSec|data|about),", -1).length - 1;
+            check("二级折叠组>=20", folds >= 20);
+            for (String title : new String[]{"按键反馈", "键盘外观", "打字",
+                    "手势与长按", "常用短语", "分类开关与排序",
+                    "当前组合", "识别模型 · 基础 Paraformer",
+                    "识别模型 · 增强 Fun-ASR-Nano", "VAD 切段 · Silero",
+                    "本地标点 · 基础档用", "下载残文件",
+                    "服务配置", "同步设置",
+                    "坚果云账号", "剪贴板历史", "清理", "备份文件",
+                    "坚果云完全体"}) {
+                check("折叠组:" + title, src.contains("\"" + title));
+            }
+            check("再点一级整页展开收起",
+                    src.contains("再点当前一级分类"));
+            check("折叠展开收起文字", src.contains("\"展开\"") && src.contains("\"收起\""));
+            check("加行不强制露面收起组",
+                    !src.contains("currentGroup.setVisibility(View.VISIBLE)"));
+            check("切换模型先确认", src.contains("confirmVoiceTier")
+                    && src.contains("切换到"));
+            check("VAD标点单独下载", src.contains("downloadComponent(\"vad\")")
+                    && src.contains("downloadComponent(\"punct\")"));
+            // 容器滑动:滚动视口必须裁剪,卡片不能滑到页眉/左栏上;
+            // 阴影靠内边距留位,全页不许再关裁剪
+            check("设置页不关容器裁剪",
+                    !src.contains("setClipChildren(false)")
+                            && !src.contains("setClipToPadding(false)"));
+            check("滚动页关过拉伸与滚动条",
+                    src.contains("OVER_SCROLL_NEVER")
+                            && src.contains("setVerticalScrollBarEnabled(false)"));
+            // 去气泡:设置保存/主题/材质/选项 Toast 全部去掉,必要提示
+            // 缩成 LENGTH_SHORT 不挡操作
+            check("设置保存类Toast已去掉",
+                    !src.contains("toast(\"已保存\")")
+                            && !src.contains("toast(\"主题已保存")
+                            && !src.contains("toast(\"已选自定义主题")
+                            && !src.contains("已恢复蓝白默认主题\")")
+                            && !src.contains("自定义主题与材质已保存")
+                            && !src.contains("已保存,回键盘立即生效\""));
+            check("Toast全部短时且不再LONG",
+                    src.contains("Toast.LENGTH_SHORT")
+                            && !src.contains("Toast.LENGTH_LONG"));
+            check("保留必要错误提示",
+                    src.contains("Toast.makeText")
+                            && src.contains("备份失败:")
+                            && src.contains("导出失败:")
+                            && src.contains("导入失败:"));
+            check("输入页有模糊错键开关",
+                    src.contains("\"模糊错键\"")
+                            && src.contains("Prefs.keyNeighborOn(this)"));
+        } catch (java.io.IOException e) {
+            throw new AssertionError("读 SettingsActivity 失败:" + e);
+        }
+
         System.out.println("SETTINGS_SELFTEST_OK");
     }
 }

@@ -5,6 +5,13 @@ plugins {
     id 'com.android.application' version '8.13.2'
 }
 
+// 签名口令只放本地 local.properties(不进仓库),见 snowtouch.storePassword/keyPassword
+def localProps = new Properties()
+def localPropsFile = rootProject.file('local.properties')
+if (localPropsFile.exists()) {
+    localPropsFile.withInputStream { localProps.load(it) }
+}
+
 android {
     namespace 'com.wulaxy.xueqingime'
     compileSdk 35
@@ -16,8 +23,8 @@ android {
         minSdk 26
         targetSdk 35
         // 版本只在这里改;AndroidManifest 里不再写 package/version/uses-sdk。
-        versionCode 47
-        versionName '0.0.47'
+        versionCode 67
+        versionName '0.0.67'
         // 原生库只有 arm64-v8a(sherpa),别打包出空的其它 ABI 目录。
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -38,9 +45,9 @@ android {
         // 与手工构建同一把 debug.keystore,装机覆盖升级不断签名。
         debug {
             storeFile file('debug.keystore')
-            storePassword 'android'
+            storePassword localProps.getProperty('snowtouch.storePassword', '')
             keyAlias 'androiddebugkey'
-            keyPassword 'android'
+            keyPassword localProps.getProperty('snowtouch.keyPassword', '')
             // 手工 apksigner 实际是 v2+v3(v1 因 minSdk 26 没启用);
             // 显式对齐,同证书同签名形态,覆盖安装不断。
             enableV1Signing true

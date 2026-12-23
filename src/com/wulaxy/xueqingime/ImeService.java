@@ -32,6 +32,7 @@ import android.text.InputType;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
+import android.text.style.ReplacementSpan;
 import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -116,21 +117,91 @@ import java.util.List;
  * 与句中语气词段重罚,不抢切分。
  */
 public class ImeService extends InputMethodService {
-    // 蓝白色板:底浅蓝灰、字母键白、功能键蓝灰、动作键(换行)蓝,层次靠色阶不靠描边
-    private static final int BLUE = 0xFF2E7CD6;
-    private static final int BLUE_DEEP = 0xFF1F66B8;
-    private static final int INK = 0xFF1B2A3D;
-    private static final int MUTED = 0xFF6E84A0;
-    private static final int COMP_INK = 0xFF5E9BD8; // 组词拼音淡蓝
-    private static final int COMP_CURSOR = 0xFFF5B301; // 组词光标黄色,与淡蓝拼音区分
-    private static final int SUB = 0xFFB4C6DC;
-    private static final int LINE = 0xFFD8E3F0;
-    private static final int BG = 0xFFE7EDF5;
-    private static final int TOPBAR = 0xFFF2F6FC;
-    private static final int FUNC = 0xFFD2DEEE;
-    private static final int FUNC_PRESSED = 0xFFB7CBE4;
-    private static final int KEY_PRESSED = 0xFFDCE9F7;
-    private static final int TINT = 0xFFE1EDFA;
+    // 色板:构造视图时从 Theme 当前色板吸进实例字段;切换主题后
+    // 重建一次输入视图即可全部换色,不重启输入法进程。
+    private int BLUE = Theme.BLUE;
+    private int BLUE_DEEP = Theme.BLUE_DEEP;
+    private int INK = Theme.INK;
+    private int MUTED = Theme.MUTED;
+    private int COMP_INK = Theme.COMP_INK;
+    private int COMP_CURSOR = Theme.COMP_CURSOR;
+    private int SUB = Theme.SUB;
+    private int LINE = Theme.LINE;
+    private int BG = Theme.BG;
+    private int BG_TOP = Theme.BG_TOP;
+    private int TOPBAR = Theme.TOPBAR;
+    private int FUNC = Theme.FUNC;
+    private int FUNC_PRESSED = Theme.FUNC_PRESSED;
+    private int KEY_PRESSED = Theme.KEY_PRESSED;
+    private int TINT = Theme.TINT;
+    private int ICON = Theme.ICON;
+    private int DANGER = Theme.DANGER;
+    private int WARN = Theme.WARN;
+    private int KEY_FACE = Theme.KEY_FACE;
+    private int CARD = Theme.CARD;
+    private int OVERLAY = Theme.OVERLAY;
+    private int OVERLAY_SOFT = Theme.OVERLAY_SOFT;
+    private int ON_PRIMARY = Theme.ON_PRIMARY;
+    private int SHADOW = Theme.SHADOW;
+    private int KEY_RADIUS = Theme.KEY_RADIUS_DP;
+    private boolean THEME_OUTLINE = Theme.OUTLINE;
+    private boolean THEME_SHADOW = Theme.SHADOW_ON;
+    private int KEY_SHAPE = Theme.KEY_SHAPE;
+    private int KEY_TEXTURE = Theme.KEY_TEXTURE;
+    private int KEY_LAYER = Theme.KEY_LAYER;
+    private int KEY_MATERIAL = Theme.MATERIAL_ID;
+    private String builtThemeKey = "";
+    private boolean themeNeedsRebuild;
+    private MaterialBackdrop rootBackdrop;
+    private int rootInsetBottom;
+    private boolean floatingNow;
+    private FrameLayout topBarFrame;
+    private LinearLayout topMiddleBox;
+    private ScrollView voiceScroll;
+    private LinearLayout voiceScrollBox;
+    private int voiceTopBarH = TopBarLogic.TOPBAR_DP;
+    private String voiceScrollKey = "";
+    private final VoiceContextCache voiceContextCache =
+            new VoiceContextCache();
+
+    /**
+     * 服务实例构造时 Theme 静态快照可能还是初始 0(进程刚起)或
+     * 上一次设置页留下的旧值;onCreate/建视图前必须重新吸一次,
+     * 否则首帧会拿 0 当颜色。
+     */
+    private void assignThemeColors() {
+        BLUE = Theme.BLUE;
+        BLUE_DEEP = Theme.BLUE_DEEP;
+        INK = Theme.INK;
+        MUTED = Theme.MUTED;
+        COMP_INK = Theme.COMP_INK;
+        COMP_CURSOR = Theme.COMP_CURSOR;
+        SUB = Theme.SUB;
+        LINE = Theme.LINE;
+        BG = Theme.BG;
+        BG_TOP = Theme.BG_TOP;
+        TOPBAR = Theme.TOPBAR;
+        FUNC = Theme.FUNC;
+        FUNC_PRESSED = Theme.FUNC_PRESSED;
+        KEY_PRESSED = Theme.KEY_PRESSED;
+        TINT = Theme.TINT;
+        ICON = Theme.ICON;
+        DANGER = Theme.DANGER;
+        WARN = Theme.WARN;
+        KEY_FACE = Theme.KEY_FACE;
+        CARD = Theme.CARD;
+        OVERLAY = Theme.OVERLAY;
+        OVERLAY_SOFT = Theme.OVERLAY_SOFT;
+        ON_PRIMARY = Theme.ON_PRIMARY;
+        SHADOW = Theme.SHADOW;
+        KEY_RADIUS = Theme.KEY_RADIUS_DP;
+        THEME_OUTLINE = Theme.OUTLINE;
+        THEME_SHADOW = Theme.SHADOW_ON;
+        KEY_SHAPE = Theme.KEY_SHAPE;
+        KEY_TEXTURE = Theme.KEY_TEXTURE;
+        KEY_LAYER = Theme.KEY_LAYER;
+        KEY_MATERIAL = Theme.MATERIAL_ID;
+    }
 
     private static final String[] ROWS = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
 
@@ -147,16 +218,30 @@ public class ImeService extends InputMethodService {
     private boolean setDoubleSpace = true;
     private boolean setLearnOn = true;
     private String lastCommitted = ""; // 上一个上屏词,给候选做上下文搭配
+    private List<String> contextPredictions = new ArrayList<>(); // 光标处联想
+    private String contextTailCache = null; // 防 onUpdateSelection 反复刷新
     private long lastSpaceAtMs;
 
     // 后台线程发布、主线程读,volatile 保证看得见
     private volatile PinyinEngine engine;
+    // 进程内复用:隔久了服务被销毁重建、进程还在时,不重解析 4.5MB
+    // 词典+三张表(旧版每次 onCreate 都重来,键盘呼出半天没候选)。
+    // 进程真被回收时静态自然没了,照旧后台加载。
+    private static volatile PinyinEngine sharedEngine;
+    private static volatile boolean sharedEngineLoading;
     private volatile S2T s2t;
     private volatile boolean s2tLoading;
     private boolean traditional;
     private SyncManager sync;
     private VoiceEngine voice;
     private final Handler main = new Handler(Looper.getMainLooper());
+    // 语音预热延后:键盘刚呼出先让词典/界面跑,识别器建模是重活,
+    // 立刻预热会跟它们抢 CPU,键盘本身更慢。长按说话时仍立即预热。
+    private final Runnable delayedPrewarm = () -> {
+        if (!isPasswordField() && voice != null && voice.modelReady()) {
+            voice.prewarm();
+        }
+    };
 
     private boolean chinese = true;
     private int symbolPage; // 上滑浮现层固定第 1 页常用(完整符号走符号页)
@@ -182,8 +267,6 @@ public class ImeService extends InputMethodService {
     private FrameLayout langPopup;       // 语言选择弹窗浮层(0.0.29,键盘内)
     private final List<TextView> langPopupRows = new ArrayList<>();
     private float bodyDp = -1;           // 当前 body 高 dp(拖动连续可变)
-    private final TopBarLogic.NavStack navStack = new TopBarLogic.NavStack();
-    private boolean applyingState;       // 回退应用快照中,不再压栈
     private View handleBtn;              // 右上角 ∧○∨
     private IconView handleIcon;
     private boolean handleCloseArmed;    // 拖动接近关闭区:把手变色预警
@@ -198,21 +281,19 @@ public class ImeService extends InputMethodService {
     private View clipboardPanel;
     private LinearLayout clipboardList;
     private boolean clipCloudTab;       // 剪贴板页签:false=本地 true=云端
-    private TextView clipTabLocal;
-    private TextView clipTabCloud;
     private HorizontalScrollView candScroll;   // 顶栏第一行候选(剪贴板打开时让位给页签)
     private HorizontalScrollView candScroll2;  // 顶栏第二行候选(剪贴板打开时让位给同步/关闭)
     private LinearLayout clipTopTabs;          // 剪贴板打开:搜索+本地/云端页签占顶栏第一行
     private LinearLayout clipTopActions;       // 剪贴板打开:排序选择+同步占顶栏第二行
     private int clipSortMode = 1;              // 0优先 1最新 2常用 3固定;默认最新(时间降序)
-    private final float[] clipSortLineFrac = new float[4]; // 选中下划线生长进度
-    private final List<TextView> clipSortBtns = new ArrayList<>();
     private boolean clipSearchMode;            // 搜索态:面板缩到上半,键盘露出打字过滤
     private final StringBuilder clipQuery = new StringBuilder();
     private TextView clipSearchView;
     private TextView clipSearchClear;
-    private TextView funcAppContentBtn;        // 四宫格应用内容:抬高/遮盖
+    private TextView funcAppContentBtn;        // 四宫格应用内容:自动/抬高/遮盖
     private TextView funcFloatingBtn;          // 四宫格悬浮键盘:开/关
+    private LinearLayout funcAppContentTile;   // 应用内容瓷砖(选中态底色)
+    private LinearLayout funcFloatingTile;     // 悬浮键盘瓷砖(选中态底色)
     private View rootView;                     // 输入法根视图(悬浮圆角)
     private float floatXDp = Float.NaN;        // 悬浮位置(拖动中实时值)
     private float floatBottomDp = Float.NaN;
@@ -227,18 +308,13 @@ public class ImeService extends InputMethodService {
     private LinearLayout editPanel;
     private FrameLayout emojiPanel;
     private FrameLayout symbolPanel;      // 独立符号页(分类网格可滚动)
-    private ScrollView symbolScroll;
-    private final List<View> symbolSectionViews = new ArrayList<>(); // 各分类段头,点分类下滑定位
-    private boolean symbolScrollSync = true; // 滚动高亮跟随(重建恢复位置时关)
-    private final List<TextView> symbolTabViews = new ArrayList<>();
-    private final List<TextView> symbolSortViews = new ArrayList<>();
+    private SymbolGridView symbolGridView; // 自绘网格(只画可见行,不逐符号建 View)
+    private final String[][][] symbolBaseCache = new String[2][][]; // 六段基础符号(中/英各一份)
     private int symbolCat;  // 面板分类(下排):标点/数学/货币单位/箭头特殊/希腊
     private int symbolSort; // 排序(上排):常用/时间/自定义/默认
     private LinearLayout topBarView;
     private View topDivider;
     private EmojiGridView emojiGridView; // 自绘网格(0.0.22 滚动优化)
-    private final List<TextView> emojiTabViews = new ArrayList<>();
-    private final List<TextView> emojiSortViews = new ArrayList<>();
     private int emojiCat;  // 面板分类(下排):笑脸/手势/动物/食物/活动/物品/符号/颜文字
     private int emojiSort; // 排序(上排):常用/时间/自定义/默认
     // 表情/符号像剪贴板一样排版:面板区只剩网格,底栏类目栏删除。
@@ -249,8 +325,12 @@ public class ImeService extends InputMethodService {
     private LinearLayout emojiTopActions; // 表情顶栏第二行:分类选择框
     private LinearLayout symbolTopTabs;   // 符号顶栏第一行:排序(无搜索)
     private LinearLayout symbolTopActions;// 符号顶栏第二行:分类选择框
-    private CategoryPickerView emojiCatPicker;  // 表情分类选择框(中间固定框)
-    private CategoryPickerView symbolCatPicker; // 符号分类选择框(中间固定框)
+    private SwipePickView emojiCatPicker;  // 表情分类选择框(中间固定框)
+    private SwipePickView symbolCatPicker; // 符号分类选择框(中间固定框)
+    private SwipePickView emojiSortPicker; // 表情排序(滑动选择)
+    private SwipePickView symbolSortPicker;// 符号排序(滑动选择)
+    private SwipePickView clipSortPicker;  // 剪贴板排序(滑动选择)
+    private SwipePickView clipTabPicker;   // 剪贴板本地/云端(滑动二选一)
     // 表情搜索:搜索框恒占上栏第一行(组词不消失),下栏第二行
     // 是打字候选栏(拼音候选,没组词空着不放常用词),
     // 结果贴键盘区上方,退出回表情面板
@@ -303,9 +383,22 @@ public class ImeService extends InputMethodService {
     private volatile double recordMaxPeak;       // 本次录音最大峰值,判麦克风没声音
     private volatile boolean recordError;        // AudioRecord 启动失败/读取出错
     private int voiceErrorToken;                 // 错误气泡自动收起的代次,防误收新录音气泡
+    private VoiceEarlyRecognizer voiceEarly;     // 录音中后台分段提前识别会话
+    private static final long EARLY_AWAIT_MS = 60000L; // 宁可等后台分段跑完,也不把半截当结果
+    private String recordVoiceContext = "";      // 本次录音的动态热词话题上下文
+    private String recordVoiceCache = "";        // 本次录音的最近 100 字输出缓存
+    private volatile long voiceReleaseMs;        // 松手时刻,算松手→出字总耗时
+    private String voiceEditOriginal;            // 刚上屏的语音文本(等用户改后学习)
+    private String voiceEditAnchor;              // 上屏前光标前尾部,定位改后区段
+    private String[] voiceEditPending;           // 防抖中的待学改动对
+    private final Runnable voiceEditFinalizeRunnable = this::finalizeVoiceEdit;
+
+    // 屏幕密度缓存:dp() 在 onDraw/每键布局里被调几百次,
+    // 不必每次 getResources().getDisplayMetrics()
+    private float density = 1f;
 
     private int dp(float v) {
-        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+        return (int) (v * density + 0.5f);
     }
 
     /** 圆角底:fill 填充,stroke<=0 不描边。 */
@@ -318,50 +411,74 @@ public class ImeService extends InputMethodService {
         return g;
     }
 
-    /** 带按下态的圆角底。 */
+    /** 材质包只改键/按钮形状,不改卡片/弹窗的大圆角;默认材质原样返回。 */
+    private float materialShapeRadius(float radiusDp) {
+        if (KEY_MATERIAL == Theme.MATERIAL_DEFAULT) return radiusDp;
+        if (KEY_SHAPE == Theme.SHAPE_CAPSULE) return 999f;
+        if (KEY_SHAPE == Theme.SHAPE_SQUARE) return Math.min(radiusDp, 3f);
+        return radiusDp;
+    }
+
+    /**
+     * 带按下态的圆角底。注意必须每个 View 一份:Drawable 的 state/bounds
+     * 是实例属性,共享一份会串按下态、bounds 还会画成别的 View 的尺寸。
+     */
     private StateListDrawable pressBg(int fill, int pressed, float radiusDp) {
         StateListDrawable sd = new StateListDrawable();
+        float rad = materialShapeRadius(radiusDp);
         sd.addState(new int[]{android.R.attr.state_pressed},
-                roundedBg(pressed, 0, radiusDp));
-        sd.addState(new int[]{}, roundedBg(fill, 0, radiusDp));
+                roundedBg(pressed, 0, rad));
+        // 实心键带一圈细描边,白键在浅底上边缘更清爽;透明底不描
+        sd.addState(new int[]{}, roundedBg(fill,
+                fill == 0 || !THEME_OUTLINE ? 0 : LINE, rad));
         return sd;
     }
 
-    // ---------- 选中态 S2:蓝字+下划线,无底色(全局统一) ----------
+    // ---------- 选中态 S2:蓝字+蓝框,无底色无下划线(全局统一) ----------
     // 页签/排序/分类/候选首选/语言/搜索词等文字选中都走这里:
-    // 选中深蓝字+字下短线,未选灰字;按下才有浅蓝反馈(瞬时,
-    // 不是选中底)。旧浅蓝胶囊在窄格里圆弧溢出,全部撤掉。
+    // 选中深蓝字+统一圆角蓝色细框,未选灰/墨字无框;按下才有
+    // 瞬时浅蓝反馈。不再画文字下划线,各页选框胖瘦一致。
 
     private void styleSelectedText(TextView t, boolean sel,
                                    int selColor, int normalColor) {
         styleSelectedText(t, sel, selColor, normalColor, TINT);
     }
 
+    // 选中态字重:每次候选都 Typeface.create 会走一遍字型查找,
+    // 两种（中/常规）建一次全局复用
+    private static final Typeface TF_MEDIUM =
+            Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    private static final Typeface TF_NORMAL = Typeface.DEFAULT;
+
+    /** 全局统一样式选择框底:选中蓝框,未选无框,按下浅蓝瞬时反馈。 */
+    private StateListDrawable selectBoxBg(boolean sel, int pressedColor) {
+        StateListDrawable sd = new StateListDrawable();
+        sd.addState(new int[]{android.R.attr.state_pressed},
+                roundedBg(pressedColor, sel ? BLUE : 0,
+                        CategoryPicker.SEL_RADIUS_DP));
+        sd.addState(new int[]{}, sel
+                ? roundedBg(0x00000000, BLUE, CategoryPicker.SEL_RADIUS_DP)
+                : roundedBg(0x00000000, 0, CategoryPicker.SEL_RADIUS_DP));
+        return sd;
+    }
+
     private void styleSelectedText(TextView t, boolean sel,
                                    int selColor, int normalColor,
                                    int pressedColor) {
         t.setTextColor(sel ? selColor : normalColor);
-        t.setTypeface(sel
-                ? Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                : Typeface.DEFAULT);
-        int flags = t.getPaintFlags();
-        t.setPaintFlags(sel
-                ? flags | Paint.UNDERLINE_TEXT_FLAG
-                : flags & ~Paint.UNDERLINE_TEXT_FLAG);
-        t.setBackground(pressBg(0x00000000, pressedColor, 10));
+        t.setTypeface(sel ? TF_MEDIUM : TF_NORMAL);
+        // 去掉选中文字下划线:蓝字+蓝框已表明选中
+        int flags = t.getPaintFlags()
+                & ~Paint.UNDERLINE_TEXT_FLAG;
+        t.setPaintFlags(flags);
+        t.setBackground(selectBoxBg(sel, pressedColor));
     }
 
-    /** 图标/整行选中下划线:底部一小段蓝线,无底色;按下浅蓝反馈。 */
+    /** 行/图标选中态:改为统一蓝框样式(无下划线),按下浅蓝反馈。 */
     private StateListDrawable selLineBg(boolean sel, boolean center,
                                         float lineWDp, float bottomDp,
                                         float leftDp) {
-        StateListDrawable sd = new StateListDrawable();
-        sd.addState(new int[]{android.R.attr.state_pressed},
-                roundedBg(TINT, 0, 10));
-        sd.addState(new int[]{}, sel
-                ? new SelLineDrawable(center, lineWDp, bottomDp, leftDp)
-                : roundedBg(0x00000000, 0, 10));
-        return sd;
+        return selectBoxBg(sel, TINT);
     }
 
     private final class SelLineDrawable extends Drawable {
@@ -409,6 +526,9 @@ public class ImeService extends InputMethodService {
     @Override
     public void onCreate() {
         super.onCreate();
+        density = getResources().getDisplayMetrics().density;
+        Prefs.loadTheme(this); // 主题先就位,再建任何视图
+        assignThemeColors();
         CrashLog.install(this);
         traditional = Prefs.traditional(this);
         voice = new VoiceEngine(this);
@@ -421,7 +541,13 @@ public class ImeService extends InputMethodService {
             }
         });
         sync.start();
-        new Thread(() -> {
+        if (sharedEngine != null) {
+            engine = sharedEngine;
+            CrashLog.event(this, "pinyin-load", "复用进程内词典引擎");
+        } else if (!sharedEngineLoading) {
+            sharedEngineLoading = true;
+            long loadT0 = System.currentTimeMillis();
+            Thread loadThread = new Thread(() -> {
             try {
                 PinyinEngine e = new PinyinEngine(getAssets().open("pinyin.txt"));
                 e.setDictConfig(Prefs.dictConfig(this));
@@ -429,12 +555,18 @@ public class ImeService extends InputMethodService {
                 e.setLearned(Prefs.learnOn(this) ? Prefs.userWords(this)
                         : java.util.Collections.emptyMap());
                 e.setFuzzy(Prefs.fuzzyOn(this));
+                e.setKeyNeighbor(Prefs.keyNeighborOn(this));
                 e.setSortMode(Prefs.candSortIdx(this));
                 // 词典本体就绪先发布能打字,三张可选表随后补:
                 // 以前串行等全部解析完,切输入法立刻打字候选为空。
                 // 表在引擎里整表换引用发布,打字中补上也安全
                 engine = e;
+                sharedEngine = e;
+                CrashLog.event(this, "pinyin-load", "词典本体就绪 ms="
+                        + (System.currentTimeMillis() - loadT0));
                 main.post(this::updateCandidates);
+                // 三张可选表低优先级慢慢补,不跟打字/键盘呼出抢 CPU
+                Thread.currentThread().setPriority(Thread.MIN_PRIORITY + 1);
                 try {
                     e.loadBigrams(getAssets().open("bigram.txt"));
                 } catch (Throwable ignored) {
@@ -450,11 +582,18 @@ public class ImeService extends InputMethodService {
                 } catch (Throwable ignored) {
                     // 分类标签缺失不挡打字,分类功能整体不生效
                 }
+                CrashLog.event(this, "pinyin-load", "可选表补齐 ms="
+                        + (System.currentTimeMillis() - loadT0));
                 main.post(this::updateCandidates);
             } catch (Throwable t) {
                 CrashLog.write(this, "pinyin-load", t);
+            } finally {
+                sharedEngineLoading = false;
             }
-        }, "pinyin-load").start();
+            }, "pinyin-load");
+            loadThread.setPriority(Thread.MAX_PRIORITY - 1);
+            loadThread.start();
+        }
         // 简繁词典真懒加载:繁体默认关,以前每次启动都白解析
         // 1MB opencc 并常驻;开着繁体才在启动时加载
         if (traditional) ensureS2t();
@@ -483,13 +622,18 @@ public class ImeService extends InputMethodService {
 
     @Override
     public void onDestroy() {
-        stopRecording(false);
+        try { stopRecording(false); } catch (Throwable ignored) {}
         if (sync != null) sync.stop();
         if (voice != null) voice.release();
         super.onDestroy();
     }
 
     private void refreshSettings() {
+        Prefs.loadTheme(this);
+        if (rootView != null
+                && !Theme.currentKey().equals(builtThemeKey)) {
+            themeNeedsRebuild = true;
+        }
         traditional = Prefs.traditional(this);
         if (traditional) ensureS2t();
         setVibrateOn = Prefs.vibrateOn(this);
@@ -507,6 +651,7 @@ public class ImeService extends InputMethodService {
             engine.setLearned(setLearnOn ? Prefs.userWords(this)
                     : java.util.Collections.emptyMap());
             engine.setFuzzy(Prefs.fuzzyOn(this));
+            engine.setKeyNeighbor(Prefs.keyNeighborOn(this));
             engine.setSortMode(Prefs.candSortIdx(this));
             engine.setDictConfig(Prefs.dictConfig(this));
             engine.setPhrases(Prefs.phrases(this));
@@ -525,44 +670,75 @@ public class ImeService extends InputMethodService {
     }
 
     /**
-     * 应用内容开关:抬高(默认)不进全屏 extract,横竖屏都按
-     * 普通输入法报高度/insets,应用在键盘上方缩放让位;
-     * 遮盖只在横屏进 fullscreen extract 铺满盖住应用。
-     * 悬浮键盘开着恒不进 extract。横屏高度另在
-     * defaultBodyDp 按屏高封顶。
+     * 应用内容三档:自动(竖抬横遮)/抬高/遮盖。遮盖=横屏进
+     * fullscreen extract 铺满盖住应用;竖屏遮盖没有安全做法,
+     * 实际仍抬高并在四宫格状态字里明说「遮盖 · 抬高」,不静默。
+     * 悬浮键盘开着恒不进 extract。
      */
     @Override
     public boolean onEvaluateFullscreenMode() {
-        boolean landscape = getResources().getConfiguration().orientation
-                == Configuration.ORIENTATION_LANDSCAPE;
-        return TopBarLogic.useFullscreenExtract(
-                Prefs.appContentLift(this),
-                Prefs.floatingKeyboard(this), landscape);
+        try {
+            boolean landscape = getResources().getConfiguration().orientation
+                    == Configuration.ORIENTATION_LANDSCAPE;
+            return TopBarLogic.useFullscreenExtract(
+                    Prefs.appContentMode(this),
+                    Prefs.floatingKeyboard(this), landscape);
+        } catch (Throwable t) {
+            CrashLog.write(this, "fullscreen-mode", t);
+            return false; // 出错恒普通模式,键盘先出来
+        }
     }
 
     @Override
     public void onWindowShown() {
         super.onWindowShown();
-        applyFloatingWindow(); // 系统每次显示可能重置窗口属性
+        try {
+            applyFloatingWindow(); // 系统每次显示可能重置窗口属性
+            // 预热延后 1.2 秒:先让键盘/词典起来,不抢呼出那一下
+            main.removeCallbacks(delayedPrewarm);
+            main.postDelayed(delayedPrewarm, 1200);
+        } catch (Throwable t) {
+            CrashLog.write(this, "window-shown", t);
+        }
     }
 
     /** 旋转时重算高度:横屏封顶、竖屏恢复,不等下次打开键盘。 */
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        updateFullscreenMode();
-        bodyDp = defaultBodyDp();
-        if (clipSavedBodyDp > 0) clipSavedBodyDp = bodyDp;
-        applyBodyHeight();
-        applyFloatingWindow(); // 旋转后悬浮宽/位置按新屏钳制
+        try {
+            updateFullscreenMode();
+            bodyDp = defaultBodyDp();
+            if (clipSavedBodyDp > 0) clipSavedBodyDp = bodyDp;
+            applyBodyHeight();
+            // 横竖屏各记一份位置:旋转后重新按当前方向读取
+            floatXDp = Float.NaN;
+            floatBottomDp = Float.NaN;
+            applyFloatingWindow(); // 旋转后悬浮宽/位置按新屏钳制
+        } catch (Throwable t) {
+            CrashLog.write(this, "config-changed", t);
+        }
     }
 
     @Override
     public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
+        try {
+            onStartInputViewInner(info, restarting);
+        } catch (Throwable t) {
+            // 启动刷新出任何错都不许键盘呼不出来:记日志,键盘照常显示
+            CrashLog.write(this, "start-input-view", t);
+        }
+    }
+
+    private void onStartInputViewInner(EditorInfo info, boolean restarting) {
         refreshSettings();
+        // 设置页换了主题:整棵视图按新色板重建一次,键盘立即生效,
+        // 不用重开输入法(重建后 rootView/keysBox 等都指向新视图)
+        if (themeNeedsRebuild) {
+            setInputView(onCreateInputViewInner());
+        }
         bodyDp = defaultBodyDp(); // 每次打开回到默认高度,拖动只当次有效
-        navStack.clear();
         closePanels();
         if (keysBox != null) buildKeys(); // 高度等设置改完回来即生效
         applyBodyHeight();
@@ -572,24 +748,35 @@ public class ImeService extends InputMethodService {
         invalidatePolish();
         exitTranslateMode();
         lastCommitted = "";
-        if (engine != null) engine.setContext("");
+        contextTailCache = null;
+        clearVoiceEditWatch();
         composition.setLength(0);
+        refreshContextFromCursor();
         updateCandidates();
         if (!isPasswordField()) {
             sync.captureCurrent(); // 后台读不到,打开键盘补读刚复制的
             sync.pullIfStale();
-            voice.prewarm();
+            main.removeCallbacks(delayedPrewarm);
+            main.postDelayed(delayedPrewarm, 1200);
         }
     }
 
     @Override
     public void onFinishInputView(boolean finishingInput) {
-        navStack.clear();
-        closePanels();
-        invalidatePolish();
-        exitEmojiSearch(false);
-        exitTranslateMode();
+        // 任一步抛错都不许挡住 stopRecording:录音状态卡住后
+        // 长按空格会被 startVoiceFromSpace 静默吞掉,按了没反应
+        try { closePanels(); } catch (Throwable t) {
+            CrashLog.write(this, "finish-input-view", t);
+        }
+        try { invalidatePolish(); } catch (Throwable ignored) {}
+        try { exitEmojiSearch(false); } catch (Throwable ignored) {}
+        try { exitTranslateMode(); } catch (Throwable ignored) {}
+        try { finalizeVoiceEdit(); } catch (Throwable ignored) {}
+        try { clearVoiceEditWatch(); } catch (Throwable ignored) {}
         stopRecording(false);
+        main.removeCallbacks(delayedPrewarm);
+        try { if (voice != null) voice.scheduleIdleRelease(); }
+        catch (Throwable ignored) {}
         super.onFinishInputView(finishingInput);
     }
 
@@ -597,14 +784,46 @@ public class ImeService extends InputMethodService {
 
     @Override
     public View onCreateInputView() {
+        try {
+            return onCreateInputViewInner();
+        } catch (Throwable t) {
+            // 建键盘界面任何一处出错都不许键盘呼不出来:
+            // 记日志,给一个能看见的兜底面(点开设置看日志)。
+            CrashLog.write(this, "create-input-view", t);
+            TextView fallback = new TextView(this);
+            fallback.setText("雪Touch 键盘启动出错,点这里打开设置看崩溃日志");
+            fallback.setTextSize(16f);
+            fallback.setPadding(dp(20), dp(28), dp(20), dp(28));
+            fallback.setOnClickListener(v -> {
+                try {
+                    android.content.Intent it = new android.content.Intent(
+                            this, SettingsActivity.class);
+                    it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(it);
+                } catch (Throwable ignored) {}
+            });
+            return fallback;
+        }
+    }
+
+    private View onCreateInputViewInner() {
+        // 键盘视图可能因配置变化重建:密度按当前资源再取一次,dp() 缓存不失效
+        density = getResources().getDisplayMetrics().density;
+        Prefs.loadTheme(this);
+        assignThemeColors();
+        builtThemeKey = Theme.currentKey();
+        themeNeedsRebuild = false;
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(BG);
+        root.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{BG_TOP, BG}));
         // 底部安全边距: 不让手势条压住空格键
         root.setPadding(0, 0, 0, dp(16));
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             int bottom = insets.getSystemWindowInsetBottom();
-            v.setPadding(0, 0, 0, Math.max(dp(14), bottom + dp(4)));
+            rootInsetBottom = Math.max(dp(14), bottom + dp(4));
+            applyRootPadding(v);
             return insets;
         });
 
@@ -618,7 +837,9 @@ public class ImeService extends InputMethodService {
         // 无组词时拼音条隐藏、分隔线照常露。
         LinearLayout topBox = new LinearLayout(this);
         topBox.setOrientation(LinearLayout.HORIZONTAL);
-        topBox.setBackgroundColor(TOPBAR);
+        topBox.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{KEY_FACE, TOPBAR}));
         topBox.setPadding(dp(TopBarLogic.TOPBAR_SIDE_PAD_DP), 0,
                 dp(TopBarLogic.TOPBAR_SIDE_PAD_DP), 0);
         topBarView = topBox;
@@ -627,7 +848,6 @@ public class ImeService extends InputMethodService {
         leftGrid.setOrientation(LinearLayout.VERTICAL);
         translateTopBtn = iconButton(IconView.TRANSLATE, v -> {
             vibrate();
-            pushNav();
             if (translateMode.isActive()) exitTranslateMode();
             else enterTranslateMode();
         });
@@ -641,8 +861,8 @@ public class ImeService extends InputMethodService {
         tradTopBtn.setContentDescription("繁简切换");
         // 调换后:翻译↔剪贴板、表情↔繁简(符号仍底行)
         View[][] leftKeys = {
-            {iconButton(IconView.EDIT, v -> { pushNav(); togglePanel(editPanel); }),
-             iconButton(IconView.CLIPBOARD, v -> { pushNav(); toggleClipboardPanel(); })},
+            {iconButton(IconView.EDIT, v -> { togglePanel(editPanel); }),
+             iconButton(IconView.CLIPBOARD, v -> { toggleClipboardPanel(); })},
             {tradTopBtn, translateTopBtn}};
         for (View[] rowKeys : leftKeys) {
             LinearLayout lr = new LinearLayout(this);
@@ -664,14 +884,14 @@ public class ImeService extends InputMethodService {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         View leftInnerV = new View(this);
-        leftInnerV.setBackgroundColor(TopBarLogic.TOP_DIVIDER_COLOR);
+        leftInnerV.setBackgroundColor(Theme.DIVIDER);
         FrameLayout.LayoutParams innerVLp = new FrameLayout.LayoutParams(
                 Math.max(1, dp(TopBarLogic.TOP_DIVIDER_THICKNESS_DP)),
                 dp(TopBarLogic.TOP_DIVIDER_V_LEN_DP));
         innerVLp.gravity = Gravity.CENTER;
         leftBox.addView(leftInnerV, innerVLp);
         View leftInnerH = new View(this);
-        leftInnerH.setBackgroundColor(TopBarLogic.TOP_DIVIDER_COLOR);
+        leftInnerH.setBackgroundColor(Theme.DIVIDER);
         FrameLayout.LayoutParams innerHLp = new FrameLayout.LayoutParams(
                 dp(TopBarLogic.LEFT_BLOCK_W_DP),
                 Math.max(1, dp(TopBarLogic.TOP_DIVIDER_THICKNESS_DP)));
@@ -716,7 +936,7 @@ public class ImeService extends InputMethodService {
         LinearLayout searchField = new LinearLayout(this);
         searchField.setOrientation(LinearLayout.HORIZONTAL);
         searchField.setGravity(Gravity.CENTER_VERTICAL);
-        searchField.setBackground(roundedBg(Color.WHITE, LINE, 999));
+        searchField.setBackground(roundedBg(KEY_FACE, LINE, 999));
         searchField.setPadding(dp(10), 0, dp(2), 0);
         searchField.setContentDescription("搜索剪贴板");
         searchField.addView(new IconView(IconView.SEARCH, MUTED),
@@ -746,16 +966,33 @@ public class ImeService extends InputMethodService {
             refreshClipboardList();
         });
         searchField.addView(clipSearchClear,
-                new LinearLayout.LayoutParams(dp(28), dp(28)));
+                new LinearLayout.LayoutParams(dp(Theme.MIN_TOUCH_DP), dp(Theme.MIN_TOUCH_DP)));
         searchField.setOnClickListener(v -> enterClipSearch());
         LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(
                 0, dp(32), 1f);
         searchLp.setMargins(0, 0, dp(8), 0);
         clipTopTabs.addView(searchField, searchLp);
-        clipTabLocal = clipTab("本地", false);
-        clipTabCloud = clipTab("云端", true);
-        clipTopTabs.addView(clipTabLocal);
-        clipTopTabs.addView(clipTabCloud);
+        // 本地/云端二选一也走同款滑动选择:窗格放得下(约 124dp),
+        // 不挤搜索框;滑动中只预览选中样式,松手才重建列表
+        clipTabPicker = new SwipePickView(this,
+                new String[]{"本地", "云端"}, null, 62, 66,
+                SwipePickView.MODE_SETTLE);
+        clipTabPicker.setSelected(0);
+        clipTabPicker.setListener(new SwipePickView.Listener() {
+            @Override
+            public void onPreview(int index) {
+                // 选中样式由 SwipePickView 自己刷,不重建卡片
+            }
+
+            @Override
+            public void onCommit(int index) {
+                clipCloudTab = index == 1;
+                refreshClipboardList();
+            }
+        });
+        LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(
+                dp(140), ViewGroup.LayoutParams.MATCH_PARENT);
+        clipTopTabs.addView(clipTabPicker, tabLp);
         FrameLayout.LayoutParams tabsLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT);
@@ -783,44 +1020,33 @@ public class ImeService extends InputMethodService {
         clipTopActions.setBackgroundColor(TOPBAR);
         clipTopActions.setClickable(true);
         clipTopActions.setVisibility(View.GONE);
-        // 排序点击切换(不下滑找):最新=时间降序(默认,排最前),
-        // 优先=固定+常用+新鲜综合,常用=粘贴次数,固定=只看固定。
-        // 输入视图会重建,按钮列表先清空——不清会把选中态刷到
-        // 已脱离界面的旧按钮上,新按钮看不到选中(真机反馈)。
-        clipSortBtns.clear();
-        String[] sortLabels = {"最新", "优先", "常用", "固定"};
-        int[] sortModes = {1, 0, 2, 3};
-        for (int i = 0; i < sortLabels.length; i++) {
-            final int mode = sortModes[i];
-            TextView chip = new TextView(this);
-            chip.setText(sortLabels[i]);
-            chip.setTextSize(13);
-            chip.setGravity(Gravity.CENTER);
-            chip.setSingleLine(true);
-            chip.setIncludeFontPadding(false);
-            chip.setPadding(dp(13), 0, dp(13), 0);
-            LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
-            chipLp.setMargins(dp(1), 0, dp(1), 0);
-            chip.setLayoutParams(chipLp);
-            chip.setOnClickListener(v -> {
-                vibrate();
-                clipSortMode = mode;
-                refreshClipSortBtns(true);
+        // 排序也走同款滑动选择:最新/优先/常用/固定,滑进框选中,
+        // 松手吸附后提交重建一次;点选立即生效
+        final int[] sortModes = {1, 0, 2, 3};
+        clipSortPicker = new SwipePickView(this,
+                new String[]{"最新", "优先", "常用", "固定"}, null,
+                56, 60, SwipePickView.MODE_SETTLE);
+        clipSortPicker.setSelected(1);
+        clipSortPicker.setListener(new SwipePickView.Listener() {
+            @Override
+            public void onPreview(int index) {
+                // 滑动中只预览选中样式,不重排卡片
+            }
+
+            @Override
+            public void onCommit(int index) {
+                clipSortMode = sortModes[Math.max(0,
+                        Math.min(sortModes.length - 1, index))];
                 refreshClipboardList();
-            });
-            clipSortBtns.add(chip);
-            clipTopActions.addView(chip);
-        }
-        refreshClipSortBtns();
-        View clipSpacer = new View(this);
-        clipTopActions.addView(clipSpacer, new LinearLayout.LayoutParams(
-                0, 1, 1f));
+            }
+        });
+        clipTopActions.addView(clipSortPicker,
+                new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         // 返回键盘走右下四宫格返回态,这里不再放关闭;
         // 原位放同步入口,进剪贴板同步瓷砖(立即同步/自动/账号)
         TextView syncBtn = toolButton("同步", v -> {
             vibrate();
-            pushNav();
             funcClipboardContext = true;
             showPanel(funcPanel);
         });
@@ -828,7 +1054,7 @@ public class ImeService extends InputMethodService {
         syncBtn.setBackground(pressBg(0x00000000, TINT, 999));
         syncBtn.setTextColor(MUTED);
         LinearLayout.LayoutParams cbp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
         cbp.setMargins(dp(8), 0, dp(4), 0);
         syncBtn.setLayoutParams(cbp);
         syncBtn.setPadding(dp(14), 0, dp(14), 0);
@@ -889,7 +1115,26 @@ public class ImeService extends InputMethodService {
             }
         });
         FrameLayout middleFrame = new FrameLayout(this);
+        topMiddleBox = middleBox;
         middleFrame.addView(middleBox, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        // 长语音打通块:平时隐藏,顶栏两排变成一块约五排高、
+        // 内部上下滑动看全文(不设 maxLines/ellipsize);短文本
+        // 与打字候选仍走原两排,不展开不跳高。
+        voiceScroll = new ScrollView(this);
+        voiceScroll.setVerticalScrollBarEnabled(false);
+        voiceScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        voiceScroll.setFillViewport(false);
+        voiceScroll.setBackgroundColor(TOPBAR);
+        voiceScroll.setVisibility(View.GONE);
+        voiceScrollBox = new LinearLayout(this);
+        voiceScrollBox.setOrientation(LinearLayout.VERTICAL);
+        voiceScrollBox.setPadding(dp(8), dp(4), dp(8), dp(4));
+        voiceScroll.addView(voiceScrollBox, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        middleFrame.addView(voiceScroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         topBox.addView(middleFrame, new LinearLayout.LayoutParams(
@@ -916,40 +1161,23 @@ public class ImeService extends InputMethodService {
                 else onOptimizeClicked();
                 return;
             }
-            // 表情搜索:四宫格返回态,点按退回表情面板
-            if (emojiSearchMode) {
-                navStack.clear();
-                exitEmojiSearch(true);
-                return;
-            }
-            // 表情/符号页:四宫格变返回(右上格半圆弧回退),与剪贴板
-            // 一致点按直接退回键盘(底栏不再放 ABC)
-            if ((emojiPanel != null
+            // 返回态(表情搜索/表情/符号/剪贴板/剪贴板同步):
+            // 点按直接回默认键盘,不逐层返回
+            if (emojiSearchMode
+                    || (emojiPanel != null
                     && emojiPanel.getVisibility() == View.VISIBLE)
                     || (symbolPanel != null
-                    && symbolPanel.getVisibility() == View.VISIBLE)) {
-                navStack.clear();
-                closePanels();
-                updateCandidates();
+                    && symbolPanel.getVisibility() == View.VISIBLE)
+                    || (clipboardPanel != null
+                    && clipboardPanel.getVisibility() == View.VISIBLE)
+                    || (funcPanel != null
+                    && funcPanel.getVisibility() == View.VISIBLE
+                    && funcClipboardContext)) {
+                returnToDefaultKeyboard();
                 return;
             }
-            // 剪贴板面板:四宫格同样是返回态,点按直接退回键盘
-            // (替代原第二行关闭按钮;同步入口在第二行右侧)
-            if (clipboardPanel != null
-                    && clipboardPanel.getVisibility() == View.VISIBLE) {
-                navStack.clear();
-                closePanels();
-                updateCandidates();
-                return;
-            }
-            pushNav();
-            if (candExpanded) closePanels();
-            else if (funcPanel.getVisibility() == View.VISIBLE
-                    && funcClipboardContext) {
-                // 剪贴板四宫格再点四宫格:回剪贴板卡片
-                refreshClipboardList();
-                showPanel(clipboardPanel);
-            } else if (!candidates.isEmpty()) showPanel(candPanel);
+            if (candExpanded) returnToDefaultKeyboard();
+            else if (!candidates.isEmpty()) showPanel(candPanel);
             else {
                 funcClipboardContext = false; // 空闲点四宫格=通用功能
                 togglePanel(funcPanel);
@@ -1010,6 +1238,7 @@ public class ImeService extends InputMethodService {
         // FrameLayout,拼音条从最左压在两排中间分隔线处,
         // 宽度随拼音长度伸缩(refreshCompositionStatus 里定)
         FrameLayout topFrame = new FrameLayout(this);
+        topBarFrame = topFrame;
         topFrame.addView(topBox, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1097,39 +1326,101 @@ public class ImeService extends InputMethodService {
         applyBodyHeight();
         refreshHandle();
         rootView = root;
+        // 悬浮时把手是拖动窗口的唯一入口:热区比视觉再放一圈
+        // (左/下各多几 dp),不抢候选与四宫格按钮
+        topBox.post(() -> {
+            if (topBox == null || handleBtn == null) return;
+            android.graphics.Rect r = new android.graphics.Rect();
+            handleBtn.getHitRect(r);
+            int[] hp = new int[2];
+            int[] tp = new int[2];
+            handleBtn.getLocationInWindow(hp);
+            topBox.getLocationInWindow(tp);
+            r.offset(hp[0] - tp[0], hp[1] - tp[1]);
+            r.inset(-dp(8), -dp(3));
+            topBox.setTouchDelegate(
+                    new android.view.TouchDelegate(r, handleBtn));
+        });
         applyFloatingWindow();
         updateCandidates();
         return root;
     }
 
     /**
-     * 悬浮键盘窗口:开=收窄居中、离底悬空、圆角透明窗边,
-     * 应用在两侧下方露出来;关=恢复整宽贴底方角。位置存
-     * Prefs(把手拖动改),每次应用都按当前屏钳制不出屏。
+     * 悬浮键盘窗口:开=按宽度档位收窄居中、离底悬空、圆角透明窗边,
+     * 应用在两侧下方露出来;关=恢复整宽贴底方角。横竖屏位置
+     * 分别存(旋转后各回各的),每次应用都按当前屏与宽度档位钳制。
      */
+    /** 悬浮外框留边(外阴影余量)+内边距,非悬浮=0 贴边。 */
+    private static final int FLOAT_OUTER_PAD_DP = 5;
+    private static final int FLOAT_INNER_PAD_DP = 4;
+    private static final int FLOAT_RADIUS_DP = 20;
+
+    private void applyRootPadding(View v) {
+        int bottom = rootInsetBottom > 0 ? rootInsetBottom : dp(16);
+        if (floatingNow) {
+            int side = dp(FLOAT_OUTER_PAD_DP + FLOAT_INNER_PAD_DP);
+            v.setPadding(side, side, side,
+                    bottom + dp(FLOAT_OUTER_PAD_DP));
+        } else {
+            v.setPadding(0, 0, 0, bottom);
+        }
+    }
+
+    /**
+     * 根背景:非悬浮=原渐变(材质包非默认时叠纹理/层次);
+     * 悬浮=外框圆角 20dp + 1dp 细描边 + 渐变/纹理 + 外留 5dp 给
+     * 系统阴影,内再留 4dp 内边距,不再糊一块纯色方边。
+     */
+    private void applyRootChrome(boolean floating) {
+        if (rootView == null) return;
+        if (floating) {
+            int outer = dp(FLOAT_OUTER_PAD_DP);
+            MaterialBackdrop bd = new MaterialBackdrop();
+            bd.configure(BG_TOP, BG, Theme.mix(LINE, BG, 0.12),
+                    FLOAT_RADIUS_DP, 1.1f, KEY_TEXTURE, MUTED,
+                    ON_PRIMARY, KEY_LAYER, density, true);
+            rootBackdrop = bd;
+            rootView.setBackground(new android.graphics.drawable.InsetDrawable(
+                    bd, outer));
+            rootView.setClipToOutline(true);
+            rootView.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(outer, outer,
+                            view.getWidth() - outer,
+                            view.getHeight() - outer,
+                            dp(FLOAT_RADIUS_DP));
+                }
+            });
+            rootView.setElevation(dp(10));
+        } else {
+            if (KEY_TEXTURE == Theme.TEXTURE_NONE
+                    && KEY_LAYER == Theme.LAYER_FLAT) {
+                rootBackdrop = null;
+                rootView.setBackground(new GradientDrawable(
+                        GradientDrawable.Orientation.TOP_BOTTOM,
+                        new int[]{BG_TOP, BG}));
+            } else {
+                MaterialBackdrop bd = new MaterialBackdrop();
+                bd.configure(BG_TOP, BG, 0, 0, 0, KEY_TEXTURE, MUTED,
+                        ON_PRIMARY, KEY_LAYER, density, false);
+                rootBackdrop = bd;
+                rootView.setBackground(bd);
+            }
+            rootView.setClipToOutline(false);
+            rootView.setOutlineProvider(null);
+            rootView.setElevation(0);
+        }
+        rootView.requestLayout();
+    }
+
     private void applyFloatingWindow() {
         boolean floating = Prefs.floatingKeyboard(this);
+        floatingNow = floating;
         if (rootView != null) {
-            if (floating) {
-                GradientDrawable bg = new GradientDrawable();
-                bg.setColor(BG);
-                bg.setCornerRadius(dp(18));
-                rootView.setBackground(bg);
-                rootView.setClipToOutline(true);
-                rootView.setOutlineProvider(new ViewOutlineProvider() {
-                    @Override
-                    public void getOutline(View view, Outline outline) {
-                        outline.setRoundRect(0, 0, view.getWidth(),
-                                view.getHeight(), dp(18));
-                    }
-                });
-                rootView.setElevation(dp(12));
-            } else {
-                rootView.setBackgroundColor(BG);
-                rootView.setClipToOutline(false);
-                rootView.setOutlineProvider(null);
-                rootView.setElevation(0);
-            }
+            applyRootPadding(rootView);
+            applyRootChrome(floating);
         }
         if (getWindow() == null) return;
         Window window = getWindow().getWindow();
@@ -1141,13 +1432,17 @@ public class ImeService extends InputMethodService {
                 getResources().getDisplayMetrics();
         float screenWDp = dm.widthPixels / dm.density;
         float screenHDp = dm.heightPixels / dm.density;
+        boolean landscape = TopBarLogic.isLandscape(screenWDp, screenHDp);
+        int widthIdx = Prefs.floatWidthIdx(this);
         if (floating) {
-            if (Float.isNaN(floatXDp)) floatXDp = Prefs.floatXDp(this);
+            if (Float.isNaN(floatXDp)) {
+                floatXDp = Prefs.floatXDp(this, landscape);
+            }
             if (Float.isNaN(floatBottomDp)) {
-                floatBottomDp = Prefs.floatBottomDp(this);
+                floatBottomDp = Prefs.floatBottomDp(this, landscape);
             }
             float xDp = TopBarLogic.clampFloatXDp(
-                    floatXDp, screenWDp, screenHDp);
+                    floatXDp, screenWDp, screenHDp, widthIdx);
             float totalDp = TopBarLogic.totalHeightDp(
                     bodyDp < 0 ? defaultBodyDp() : bodyDp);
             float bottomDp = TopBarLogic.clampFloatBottomDp(
@@ -1155,7 +1450,7 @@ public class ImeService extends InputMethodService {
             floatXDp = xDp;
             floatBottomDp = bottomDp;
             lp.width = dp(TopBarLogic.floatingWidthDp(
-                    screenWDp, screenHDp));
+                    screenWDp, screenHDp, widthIdx));
             lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
             lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
             lp.x = dp(xDp);
@@ -1168,12 +1463,20 @@ public class ImeService extends InputMethodService {
             lp.y = 0;
         }
         window.setAttributes(lp);
+        window.getDecorView().requestLayout();
     }
 
     private float screenHeightDp() {
         android.util.DisplayMetrics dm =
                 getResources().getDisplayMetrics();
         return dm.heightPixels / dm.density;
+    }
+
+    private boolean isLandscapeNow() {
+        android.util.DisplayMetrics dm =
+                getResources().getDisplayMetrics();
+        return TopBarLogic.isLandscape(dm.widthPixels / dm.density,
+                dm.heightPixels / dm.density);
     }
 
     private float defaultBodyDp() {
@@ -1204,13 +1507,13 @@ public class ImeService extends InputMethodService {
         if (handleBtn == null || handleIcon == null) return;
         boolean custom = Math.abs(bodyDp - defaultBodyDp()) > 2f;
         if (handleCloseArmed) {
-            handleBtn.setBackground(pressBg(0xFFC93B3B, 0xFFA82E2E, 10));
-            handleIcon.setColor(Color.WHITE);
+            handleBtn.setBackground(pressBg(DANGER, Theme.shift(DANGER, -0.2), 10));
+            handleIcon.setColor(ON_PRIMARY);
         } else {
             handleBtn.setBackground(custom
                     ? pressBg(BLUE, BLUE_DEEP, 10)
                     : pressBg(0x00000000, TINT, 10));
-            handleIcon.setColor(custom ? Color.WHITE : 0xFF42597A);
+            handleIcon.setColor(custom ? ON_PRIMARY : ICON);
         }
     }
 
@@ -1246,109 +1549,32 @@ public class ImeService extends InputMethodService {
         return false;
     }
 
-    // ---------- 状态栈:∧○∨ 点击返回上一次状态(0.0.20) ----------
-
-    private int currentPanelId() {
-        if (funcPanel != null && funcPanel.getVisibility() == View.VISIBLE)
-            return TopBarLogic.PANEL_FUNC;
-        if (editPanel != null && editPanel.getVisibility() == View.VISIBLE)
-            return TopBarLogic.PANEL_EDIT;
-        if (emojiPanel != null && emojiPanel.getVisibility() == View.VISIBLE)
-            return TopBarLogic.PANEL_EMOJI;
-        if (clipboardPanel != null
-                && clipboardPanel.getVisibility() == View.VISIBLE)
-            return TopBarLogic.PANEL_CLIPBOARD;
-        if (symbolPanel != null && symbolPanel.getVisibility() == View.VISIBLE)
-            return TopBarLogic.PANEL_SYMBOLS;
-        if (candPanel != null && candPanel.getVisibility() == View.VISIBLE)
-            return TopBarLogic.PANEL_CANDIDATES;
-        return TopBarLogic.PANEL_NONE;
-    }
-
-    private View panelById(int id) {
-        switch (id) {
-            case TopBarLogic.PANEL_FUNC: return funcPanel;
-            case TopBarLogic.PANEL_EDIT: return editPanel;
-            case TopBarLogic.PANEL_EMOJI: return emojiPanel;
-            case TopBarLogic.PANEL_CLIPBOARD: return clipboardPanel;
-            case TopBarLogic.PANEL_SYMBOLS: return symbolPanel;
-            case TopBarLogic.PANEL_CANDIDATES: return candPanel;
-            default: return null;
-        }
-    }
-
-    private TopBarLogic.Snapshot snapshot() {
-        return new TopBarLogic.Snapshot(currentPanelId(),
-                bodyDp < 0 ? defaultBodyDp() : bodyDp,
-                translateMode.isActive(), translateMode.source(),
-                translateMode.pairIndex(), translateMode.dirLocked(),
-                translateMode.langIndex(0), translateMode.langIndex(1),
-                translateMode.inputRow(),
-                emojiSearchMode,
-                emojiQuery.toString(),
-                funcPanel != null
-                        && funcPanel.getVisibility() == View.VISIBLE
-                        && funcClipboardContext);
-    }
-
-    /** 显式导航前压入当前状态,返回键可逐步回退。 */
-    private void pushNav() {
-        if (!applyingState) navStack.push(snapshot());
-    }
-
-    /** 回退一步:恢复板块+高度+翻译/表情搜索子状态;栈空收起。 */
-    private void handleTapBack() {
-        TopBarLogic.Snapshot s = navStack.pop();
-        if (s == null) {
-            requestHideSelf(0);
-            return;
-        }
-        applyingState = true;
-        try {
-            // 快照可能是旋转前存的竖屏高,横屏恢复也封顶
-            bodyDp = Math.min(s.bodyDp, TopBarLogic.maxBodyDp(
-                    defaultBodyDp(), screenHeightDp()));
-            applyBodyHeight();
-            // 翻译子状态
-            if (s.translate && !translateMode.isActive()) {
-                translateMode.enter(s.translateSource);
-                translateMode.restoreSlots(s.translateTopLang,
-                        s.translateBottomLang, s.translateInputRow,
-                        s.translateDirLocked);
-                refreshTranslateUi();
-                if (translateMode.hasSource()) doTranslateNow();
-            } else if (!s.translate && translateMode.isActive()) {
-                exitTranslateMode();
-            }
-            // 表情搜索子状态(进入会关面板,故在恢复板块之前)
-            if (s.emojiSearch && !emojiSearchMode) {
-                emojiSearchMode = true;
-                emojiQuery.setLength(0);
-                emojiQuery.append(s.emojiQuery);
-                composition.setLength(0);
-                closePanels();
-                emojiSearchResults.setVisibility(View.VISIBLE);
-                refreshEmojiChrome();
-                refreshEmojiSearch();
-            } else if (!s.emojiSearch && emojiSearchMode) {
-                exitEmojiSearch(false);
-            }
-            if (!s.emojiSearch) {
-                funcClipboardContext = s.funcClipboard;
-                View panel = panelById(s.panel);
-                if (panel == clipboardPanel) refreshClipboardList();
-                showPanel(panel);
-            }
-        } finally {
-            applyingState = false;
-        }
+    /**
+     * 返回直接回默认键盘,不逐层返回:关全部面板、退表情搜索、
+     * 退翻译、关语言弹窗、清导航历史,一步到位。
+     * 已在默认键盘时不调用(返回键交给系统收键盘)。
+     */
+    private void returnToDefaultKeyboard() {
+        hideLangPopup();
+        if (emojiSearchMode) exitEmojiSearch(false);
+        if (translateMode.isActive()) exitTranslateMode();
+        funcClipboardContext = false;
+        closePanels();
         updateCandidates();
     }
 
-    /** 退出类按钮:有历史先回退一步,没有才直接退出当前子状态。 */
-    private void backOrDirect(Runnable direct) {
-        if (navStack.size() > 0) handleTapBack();
-        else direct.run();
+    /** 是否不在默认键盘(有面板/搜索/翻译/弹窗开着)。 */
+    private boolean nonDefaultState() {
+        if (emojiSearchMode || translateMode.isActive()) return true;
+        if (langPopup != null
+                && langPopup.getVisibility() == View.VISIBLE) return true;
+        for (View p : new View[]{clipboardPanel, funcPanel, editPanel,
+                emojiPanel, symbolPanel, candPanel}) {
+            if (p != null && p.getVisibility() == View.VISIBLE) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1372,7 +1598,7 @@ public class ImeService extends InputMethodService {
     private View buildHandleButton() {
         FrameLayout f = new FrameLayout(this);
         f.setContentDescription("点击回到默认高度,上下拖动调整高度;悬浮时拖动移动键盘,点击回默认位置");
-        handleIcon = new IconView(IconView.HANDLE, 0xFF42597A);
+        handleIcon = new IconView(IconView.HANDLE, ICON);
         FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(dp(24), dp(24));
         ip.gravity = Gravity.CENTER;
         f.addView(handleIcon, ip);
@@ -1382,7 +1608,6 @@ public class ImeService extends InputMethodService {
         final long[] downTime = new long[1];
         final float[] startBody = new float[1];
         final float[] maxAbsDy = new float[1];
-        final TopBarLogic.Snapshot[] startSnap = new TopBarLogic.Snapshot[1];
         // 整段手势采样(手势意图:时长+停留,快甩关闭 vs 调整高度)
         final java.util.List<Long> sampleTimes = new ArrayList<>();
         final java.util.List<Float> sampleY = new ArrayList<>();
@@ -1393,14 +1618,15 @@ public class ImeService extends InputMethodService {
                     downX[0] = e.getRawX();
                     downY[0] = e.getRawY();
                     startFloat[0] = Float.isNaN(floatXDp)
-                            ? Prefs.floatXDp(ImeService.this) : floatXDp;
+                            ? Prefs.floatXDp(ImeService.this, isLandscapeNow())
+                            : floatXDp;
                     startFloat[1] = Float.isNaN(floatBottomDp)
-                            ? Prefs.floatBottomDp(ImeService.this)
+                            ? Prefs.floatBottomDp(ImeService.this,
+                                    isLandscapeNow())
                             : floatBottomDp;
                     downTime[0] = e.getEventTime();
                     startBody[0] = bodyDp < 0 ? defaultBodyDp() : bodyDp;
                     maxAbsDy[0] = 0;
-                    startSnap[0] = snapshot();
                     sampleTimes.clear();
                     sampleY.clear();
                     sampleTimes.add(e.getEventTime());
@@ -1480,12 +1706,13 @@ public class ImeService extends InputMethodService {
                     vibrate();
                     if (intent == TopBarLogic.HANDLE_INTENT_TAP) {
                         // 点击调整键:回到默认高度(板块不动);
-                        // 悬浮时回默认位置;回退上一步走返回键
+                        // 悬浮时回默认位置
                         if (Prefs.floatingKeyboard(ImeService.this)) {
                             floatXDp = 0;
                             floatBottomDp =
                                     TopBarLogic.FLOAT_DEFAULT_BOTTOM_DP;
-                            Prefs.setFloatPosDp(ImeService.this, 0,
+                            Prefs.setFloatPosDp(ImeService.this,
+                                    isLandscapeNow(), 0,
                                     (int) floatBottomDp);
                             applyFloatingWindow();
                         } else {
@@ -1499,19 +1726,16 @@ public class ImeService extends InputMethodService {
                         applyBodyHeight();
                         requestHideSelf(0);
                     } else if (Prefs.floatingKeyboard(ImeService.this)) {
-                        // 悬浮拖动结束:位置记住,下次打开还在原地
+                        // 悬浮拖动结束:按当前横竖屏记住位置
                         Prefs.setFloatPosDp(ImeService.this,
+                                isLandscapeNow(),
                                 Math.round(floatXDp),
                                 Math.round(floatBottomDp));
                         updateCandidates();
                     } else {
-                        // 调整高度:停在拖到的高度,拖前状态压栈
+                        // 调整高度:停在拖到的高度
                         refreshHandle();
                         updateCandidates(); // 清「松手关闭」提示
-                        if (Math.abs(bodyDp - startBody[0]) > 2f
-                                && !applyingState) {
-                            navStack.push(startSnap[0]);
-                        }
                     }
                     return true;
                 }
@@ -1551,7 +1775,7 @@ public class ImeService extends InputMethodService {
     /** 顶部横分隔线:与竖线/左四键十字同一套颜色粗细。 */
     private View divider() {
         View v = new View(this);
-        v.setBackgroundColor(TopBarLogic.TOP_DIVIDER_COLOR);
+        v.setBackgroundColor(Theme.DIVIDER);
         v.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 Math.max(1, dp(TopBarLogic.TOP_DIVIDER_THICKNESS_DP))));
@@ -1569,7 +1793,7 @@ public class ImeService extends InputMethodService {
         int inset = Math.max(0, (slot - line) / 2);
         v.setBackground(new android.graphics.drawable.InsetDrawable(
                 new android.graphics.drawable.ColorDrawable(
-                        TopBarLogic.TOP_DIVIDER_COLOR),
+                        Theme.DIVIDER),
                 inset, 0, slot - line - inset, 0));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 slot, dp(TopBarLogic.TOP_DIVIDER_V_LEN_DP));
@@ -1584,8 +1808,8 @@ public class ImeService extends InputMethodService {
         t.setTextColor(BLUE_DEEP);
         t.setTextSize(13);
         t.setGravity(Gravity.CENTER);
-        t.setBackground(pressBg(Color.WHITE, KEY_PRESSED, 999));
-        t.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(32)));
+        t.setBackground(pressBg(KEY_FACE, KEY_PRESSED, 999));
+        t.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(36)));
         t.setOnClickListener(click);
         return t;
     }
@@ -1597,7 +1821,7 @@ public class ImeService extends InputMethodService {
         f.setBackground(pressBg(0x00000000, TINT, 10));
         f.setLayoutParams(new LinearLayout.LayoutParams(
                 dp(TopBarLogic.ICON_W_DP), dp(TopBarLogic.ICON_H_DP)));
-        IconView icon = new IconView(type, 0xFF42597A);
+        IconView icon = new IconView(type, ICON);
         FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(dp(17), dp(17));
         ip.gravity = Gravity.CENTER;
         f.addView(icon, ip);
@@ -1614,7 +1838,7 @@ public class ImeService extends InputMethodService {
         for (int i = 0; i < letters.length(); i++) {
             char c = letters.charAt(i);
             String up = i < ups.length ? ups[i] : "";
-            KeyView k = new KeyView(String.valueOf(c), up, false);
+            KeyView k = new KeyView(String.valueOf(capsLock ? Character.toUpperCase(c) : c), up, false);
             k.setOnKey((id, gesture) -> onLetter(c, up, gesture));
             row.addView(k, keyParams(1f));
         }
@@ -1641,7 +1865,7 @@ public class ImeService extends InputMethodService {
         for (int i = 0; i < letters.length(); i++) {
             char c = letters.charAt(i);
             String up = i < ups.length ? ups[i] : "";
-            KeyView k = new KeyView(String.valueOf(c), up, false);
+            KeyView k = new KeyView(String.valueOf(capsLock ? Character.toUpperCase(c) : c), up, false);
             k.setOnKey((id, gesture) -> onLetter(c, up, gesture));
             row.addView(k, keyParams(1f));
         }
@@ -1657,61 +1881,60 @@ public class ImeService extends InputMethodService {
     private LinearLayout bottomRow() {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        // 底行左下两个按键:左表情(与繁简调换,繁简去左上2×2),
-        // 右符号(打开独立符号页,分类网格可滚动、拉高调整键多露)。
-        // 字母键上滑仍保留第一页常用符号浮现层,不再翻页。
-        KeyView emojiKey = new KeyView("表情", "", true);
-        emojiKey.icon = KeyView.ICON_EMOJI;
-        emojiKey.active = emojiPanel != null
-                && emojiPanel.getVisibility() == View.VISIBLE;
-        emojiKey.setOnKey((id, gesture) -> {
-            vibrate();
-            pushNav();
-            togglePanel(emojiPanel);
-        });
-        row.addView(emojiKey, keyParams(1.08f));
+        // 底行左下就是符号、表情两个入口,不藏长按:
+        // 符号 / 表情 / , / 空格 / . / 中英 / 换行。
         KeyView symbolKey = new KeyView("符号", "", true);
-        symbolKey.labelTextSize = 13f;
+        symbolKey.labelTextSize = 15f;
         symbolKey.active = symbolPanel != null
                 && symbolPanel.getVisibility() == View.VISIBLE;
         symbolKey.setOnKey((id, gesture) -> {
             vibrate();
-            pushNav();
             togglePanel(symbolPanel);
         });
-        row.addView(symbolKey, keyParams(1.08f));
-
-        // 空格左右两键的上滑是常用层槽位(《》,
-        // 中英跟随;空槽上滑无动作
-        String[] bottomUps = Punct.bottomUps(symbolPage, chinese);
-        KeyView comma = new KeyView(Punct.comma(chinese), bottomUps[0], true);
-        comma.setOnKey((id, gesture) -> {
-            if (gesture == 1 && bottomUps[0].isEmpty()) return;
-            commitSymbol(gesture == 1 ? bottomUps[0] : Punct.comma(chinese));
+        symbolKey.setContentDescription("符号");
+        row.addView(symbolKey, keyParams(1.22f));
+        KeyView emojiKey = new KeyView("表情", "", true);
+        emojiKey.labelTextSize = 15f;
+        emojiKey.active = emojiPanel != null
+                && emojiPanel.getVisibility() == View.VISIBLE;
+        emojiKey.setOnKey((id, gesture) -> {
+            vibrate();
+            togglePanel(emojiPanel);
         });
-        row.addView(comma, keyParams(0.9f));
+        emojiKey.setContentDescription("表情");
+        row.addView(emojiKey, keyParams(1.22f));
 
-        spaceKey = new KeyView("", chinese ? "中文 · 长按说话" : "EN · Hold to talk", false);
+        // 空格左右两键:点按逗号/句号,上滑书名号《》(中文)
+        // 或尖括号 <>(英文),键面小字露出来,不依赖符号翻页层。
+        String commaUp = chinese ? "《" : "<";
+        String periodUp = chinese ? "》" : ">";
+        KeyView comma = new KeyView(Punct.comma(chinese), commaUp, true);
+        comma.setOnKey((id, gesture) ->
+                commitSymbol(gesture == 1 ? commaUp
+                        : Punct.comma(chinese)));
+        row.addView(comma, keyParams(0.98f));
+
+        spaceKey = new KeyView("", "", false); // 豆包截图空格中央波形,长按说话不变
         spaceKey.space = true;
         spaceKey.longPressVoice = true;
         spaceKey.setOnKey((id, gesture) -> onSpaceKey(gesture));
-        row.addView(spaceKey, keyParams(3.54f));
+        row.addView(spaceKey, keyParams(2.82f));
 
-        KeyView period = new KeyView(Punct.period(chinese), bottomUps[1], true);
-        period.setOnKey((id, gesture) -> {
-            if (gesture == 1 && bottomUps[1].isEmpty()) return;
-            commitSymbol(gesture == 1 ? bottomUps[1] : Punct.period(chinese));
-        });
-        row.addView(period, keyParams(0.9f));
+        KeyView period = new KeyView(Punct.period(chinese), periodUp, true);
+        period.setOnKey((id, gesture) ->
+                commitSymbol(gesture == 1 ? periodUp
+                        : Punct.period(chinese)));
+        row.addView(period, keyParams(0.98f));
 
-        langKey = new KeyView(chinese ? "中" : "En", chinese ? "En" : "中", true);
+        langKey = new KeyView("中", "英", true);
+        langKey.langChinese = chinese;
         langKey.setOnKey((id, gesture) -> toggleLanguage());
-        row.addView(langKey, keyParams(1.2f));
+        row.addView(langKey, keyParams(1.22f));
 
         KeyView enter = new KeyView("换行", "", true);
-        enter.accent = true;
+        enter.labelTextSize = 15f; // 豆包截图灰底黑字,不用蓝底
         enter.setOnKey((id, gesture) -> onEnter());
-        row.addView(enter, keyParams(1.3f));
+        row.addView(enter, keyParams(1.36f));
         return row;
     }
 
@@ -1739,7 +1962,7 @@ public class ImeService extends InputMethodService {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         clipActionOverlay = new FrameLayout(this);
-        clipActionOverlay.setBackgroundColor(0x402E4A6B);
+        clipActionOverlay.setBackgroundColor(OVERLAY_SOFT);
         clipActionOverlay.setVisibility(View.GONE);
         clipActionOverlay.setOnClickListener(v -> clipActionOverlay.setVisibility(View.GONE));
         panel.addView(clipActionOverlay, new FrameLayout.LayoutParams(
@@ -1760,259 +1983,13 @@ public class ImeService extends InputMethodService {
         return row;
     }
 
-    /** 类目页签:第一行同剪贴板本地/云端(32 高),第二行同排序(30 高)。 */
-    private TextView categoryTab(String label, boolean firstRow,
-                                 Runnable onClick) {
-        TextView tab = new TextView(this);
-        tab.setText(label);
-        tab.setTextSize(firstRow ? 13.5f : 13);
-        tab.setGravity(Gravity.CENTER);
-        tab.setSingleLine(true);
-        tab.setIncludeFontPadding(false);
-        tab.setPadding(dp(firstRow ? 11 : 13), 0, dp(firstRow ? 11 : 13), 0);
-        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(firstRow ? 32 : 30));
-        tp.setMargins(dp(1), 0, dp(1), 0);
-        tab.setLayoutParams(tp);
-        tab.setOnClickListener(v -> {
-            vibrate();
-            onClick.run();
-        });
-        return tab;
-    }
-
-    private void styleCategoryTabs(List<TextView> tabs, int selected) {
-        for (int i = 0; i < tabs.size(); i++) {
-            styleSelectedText(tabs.get(i), i == selected,
-                    BLUE_DEEP, MUTED);
-        }
-    }
-
-    /** 排序页签(上排):常用/时间/自定义/默认,同剪贴板页签样式。 */
-    private TextView sortTab(int mode, boolean emoji) {
-        TextView tab = categoryTab(SortOrder.LABELS[mode], true, () -> {
-            if (emoji) {
-                emojiSort = mode;
-                Prefs.setEmojiSortMode(this, mode);
-                refreshEmojiBar();
-                refreshEmojiGrid(); // 段内排序,段高不变,滚动位置不跳
-            } else {
-                symbolSort = mode;
-                Prefs.setSymbolSortMode(this, mode);
-                refreshSymbolTabs();
-                refreshSymbolPanel(true);
-            }
-        });
-        tab.setPadding(dp(7), 0, dp(7), 0); // 紧凑些,表情行搜索+四排序一屏放下
-        tab.setContentDescription("排序 " + SortOrder.LABELS[mode]);
-        (emoji ? emojiSortViews : symbolSortViews).add(tab);
-        return tab;
-    }
-
-
-    /**
-     * 分类选择框(表情/符号下排):中间固定一个框,分类格横滑穿过。
-     * 横滑时哪个分类滑入框中心就选中并定位内容到该段,松手/惯性
-     * 停下后吸附居中;不滑分类、正常下滑内容时,当前分类自动
-     * 滑入框中。点分类也定位。两端留白让首尾也能进框正中。
-     * 防打架:用户滑分类期间内容滚动回调不许反过来挪框;
-     * 程序挪框(内容跟随/吸附/点选)期间不按位置重选分类。
-     */
-    private final class CategoryPickerView {
-        private final HorizontalScrollView scroll;
-        private final LinearLayout tabsBox;
-        private final List<TextView> tabs;
-        private final java.util.function.IntConsumer onSelect;
-        private int selected;
-        private boolean touching;      // 手指正滑分类行
-        private boolean programmatic;  // 程序在挪框,位置变化不重选
-        private int programmaticTargetX; // 程序挪框目标,到达才解除保护
-        private long driveUntilMs;     // 分类驱动内容定位的保护期
-        private final Runnable snap = this::snapToSelected;
-        private final Runnable clearProgrammatic =
-                () -> programmatic = false;
-
-        CategoryPickerView(String[] labels, String[] descriptions,
-                           List<TextView> tabSink,
-                           java.util.function.IntConsumer onSelect) {
-            this.tabs = tabSink;
-            this.onSelect = onSelect;
-            scroll = new HorizontalScrollView(ImeService.this);
-            scroll.setHorizontalScrollBarEnabled(false);
-            scroll.setHorizontalFadingEdgeEnabled(true);
-            scroll.setFadingEdgeLength(dp(28));
-            tabsBox = new LinearLayout(ImeService.this);
-            tabsBox.setOrientation(LinearLayout.HORIZONTAL);
-            tabsBox.setGravity(Gravity.CENTER_VERTICAL);
-            for (int i = 0; i < labels.length; i++) {
-                final int idx = i;
-                TextView tab = new TextView(ImeService.this);
-                tab.setText(labels[i]);
-                tab.setTextSize(13);
-                tab.setGravity(Gravity.CENTER);
-                tab.setSingleLine(true);
-                tab.setIncludeFontPadding(false);
-                if (descriptions != null && i < descriptions.length) {
-                    tab.setContentDescription(descriptions[i]);
-                }
-                tab.setLayoutParams(new LinearLayout.LayoutParams(
-                        dp(CategoryPicker.ITEM_W_DP), dp(30)));
-                tab.setOnClickListener(v -> {
-                    vibrate();
-                    selectFromPicker(idx, true);
-                });
-                tabs.add(tab);
-                tabsBox.addView(tab);
-            }
-            scroll.addView(tabsBox);
-            // 视口宽定下来才知道两端留白;变宽(旋转/抬高)重算并回正
-            scroll.addOnLayoutChangeListener(
-                    (v, l, t, r, b, ol, ot, orr, ob) -> {
-                        int w = r - l;
-                        if (w <= 0 || w == orr - ol) return;
-                        int pad = CategoryPicker.sidePad(
-                                w, dp(CategoryPicker.ITEM_W_DP));
-                        tabsBox.setPadding(pad, 0, pad, 0);
-                        center(selected, false);
-                    });
-            scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
-                if (programmatic) {
-                    if (Math.abs(x - programmaticTargetX) <= 2) {
-                        programmatic = false;
-                        main.removeCallbacks(clearProgrammatic);
-                    }
-                    return;
-                }
-                if (scroll.getWidth() <= 0) return;
-                int near = CategoryPicker.nearest(x, tabs.size(),
-                        scroll.getWidth(),
-                        dp(CategoryPicker.ITEM_W_DP));
-                if (near != selected) selectFromPicker(near, false);
-                if (!touching) scheduleSnap(); // 惯性滑动停下后吸附
-            });
-            scroll.setOnTouchListener((v, e) -> {
-                switch (e.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        touching = true;
-                        programmatic = false; // 用户接管,程序挪框作废
-                        main.removeCallbacks(snap);
-                        main.removeCallbacks(clearProgrammatic);
-                        break;
-                    case MotionEvent.ACTION_UP:
-                    case MotionEvent.ACTION_CANCEL:
-                        touching = false;
-                        scheduleSnap();
-                        break;
-                    default:
-                        break;
-                }
-                return false; // 不吞事件,横滑/点选照常
-            });
-            styleSelected();
-        }
-
-        /** 组装:横滑分类行 + 中间固定选择框(不挡触摸)。 */
-        FrameLayout build() {
-            FrameLayout frame = new FrameLayout(ImeService.this);
-            frame.addView(scroll, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT));
-            View box = new View(ImeService.this);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setShape(GradientDrawable.RECTANGLE);
-            bg.setCornerRadius(dp(16));
-            bg.setColor(0x00000000); // 框只描边无底色(S2),选中靠蓝字+下划线
-            bg.setStroke(Math.max(1, dp(1.5f)), BLUE);
-            box.setBackground(bg);
-            box.setClickable(false);
-            box.setFocusable(false);
-            box.setContentDescription("分类选择框");
-            FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(
-                    dp(CategoryPicker.BOX_W_DP),
-                    dp(CategoryPicker.BOX_H_DP));
-            bp.gravity = Gravity.CENTER;
-            frame.addView(box, bp);
-            return frame;
-        }
-
-        /** 用户滑/点分类:选中、定位内容;点选再把该分类滑进框。 */
-        private void selectFromPicker(int idx, boolean centerIt) {
-            selected = idx;
-            styleSelected();
-            driveUntilMs = System.currentTimeMillis() + 500;
-            if (centerIt) center(idx, true);
-            onSelect.accept(idx);
-        }
-
-        /** 内容下滑到哪段,哪个分类自动滑入框中(用户滑分类时不抢)。 */
-        void syncFromContent(int cat, boolean animate) {
-            syncFromContent(cat, animate, false);
-        }
-
-        void syncFromContent(int cat, boolean animate, boolean force) {
-            if (!force && isUserDriving()) return;
-            selected = cat;
-            styleSelected();
-            center(cat, animate);
-        }
-
-        /** 只刷选中样式,不挪位置(排序切换/重建时用)。 */
-        void styleSelected() {
-            for (int i = 0; i < tabs.size(); i++) {
-                styleSelectedText(tabs.get(i), i == selected,
-                        BLUE_DEEP, MUTED);
-            }
-        }
-
-        void setSelected(int cat) {
-            selected = cat;
-            styleSelected();
-        }
-
-        boolean isUserDriving() {
-            return touching
-                    || System.currentTimeMillis() < driveUntilMs;
-        }
-
-        private void scheduleSnap() {
-            main.removeCallbacks(snap);
-            main.postDelayed(snap, 140);
-        }
-
-        /** 松手吸附:最近的分类滑到框正中。 */
-        private void snapToSelected() {
-            if (touching || scroll.getWidth() <= 0) return;
-            driveUntilMs = System.currentTimeMillis() + 500;
-            center(selected, true);
-        }
-
-        private void center(int idx, boolean animate) {
-            // 宽还没定(刚露面)先记下选中,布局回调会回正
-            if (scroll.getWidth() <= 0) return;
-            int x = CategoryPicker.scrollXFor(idx, tabs.size(),
-                    scroll.getWidth(), dp(CategoryPicker.ITEM_W_DP));
-            if (Math.abs(x - scroll.getScrollX()) <= 1) return;
-            programmatic = true;
-            programmaticTargetX = x;
-            main.removeCallbacks(clearProgrammatic);
-            if (animate) {
-                scroll.smoothScrollTo(x, 0);
-                // 到达目标在滚动回调里解除,这里只是兜底超时
-                main.postDelayed(clearProgrammatic, 900);
-            } else {
-                scroll.scrollTo(x, 0);
-                main.postDelayed(clearProgrammatic, 60);
-            }
-        }
-    }
-
-    /** 表情第一行:搜索框(同剪贴板)+排序页签横滑。 */
+    /** 表情第一行:搜索框(同剪贴板)+ 滑动排序(常用/时间/自定义/默认)。 */
     private LinearLayout buildEmojiTopTabs() {
         LinearLayout row = topOverlayRow();
         LinearLayout field = new LinearLayout(this);
         field.setOrientation(LinearLayout.HORIZONTAL);
         field.setGravity(Gravity.CENTER_VERTICAL);
-        field.setBackground(roundedBg(Color.WHITE, LINE, 999));
+        field.setBackground(roundedBg(KEY_FACE, LINE, 999));
         field.setPadding(dp(10), 0, dp(6), 0);
         field.setContentDescription("搜索表情");
         field.addView(new IconView(IconView.SEARCH, MUTED),
@@ -2029,100 +2006,129 @@ public class ImeService extends InputMethodService {
                 0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         field.setOnClickListener(v -> enterEmojiSearch());
         LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(
-                dp(84), dp(32)); // 搜索框收窄,给四排序页签让位一屏放下
-        fp.setMargins(0, 0, dp(8), 0);
+                dp(80), dp(32));
+        fp.setMargins(0, 0, dp(6), 0);
         row.addView(field, fp);
-        HorizontalScrollView scroll = new HorizontalScrollView(this);
-        scroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout tabs = new LinearLayout(this);
-        tabs.setOrientation(LinearLayout.HORIZONTAL);
-        tabs.setGravity(Gravity.CENTER_VERTICAL);
-        for (int i = 0; i < SortOrder.LABELS.length; i++) {
-            tabs.addView(sortTab(i, true));
-        }
-        scroll.addView(tabs);
-        row.addView(scroll, new LinearLayout.LayoutParams(
+        emojiSortPicker = new SwipePickView(this, SortOrder.LABELS,
+                sortDescriptions(), 58, 62, SwipePickView.MODE_SETTLE);
+        emojiSortPicker.setSelected(emojiSort);
+        emojiSortPicker.setListener(new SwipePickView.Listener() {
+            @Override
+            public void onPreview(int index) {
+                // 滑动中只预览选中样式,不重排表情
+            }
+
+            @Override
+            public void onCommit(int index) {
+                emojiSort = Math.max(0,
+                        Math.min(SortOrder.LABELS.length - 1, index));
+                Prefs.setEmojiSortMode(ImeService.this, emojiSort);
+                refreshEmojiGrid(); // 段内排序,段高不变,滚动位置不跳
+            }
+        });
+        row.addView(emojiSortPicker, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         return row;
+    }
+
+    private static String[] sortDescriptions() {
+        String[] out = new String[SortOrder.LABELS.length];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = "排序 " + SortOrder.LABELS[i];
+        }
+        return out;
     }
 
     /** 表情第二行:分类选择框(横滑进框选中定位,下滑内容自动进框)。 */
     private LinearLayout buildEmojiTopActions() {
         LinearLayout row = topOverlayRow();
-        String[] desc = new String[EmojiData.PANEL_CATEGORIES.length];
-        for (int i = 0; i < desc.length; i++) {
-            desc[i] = EmojiData.CATEGORIES[i + 1];
-        }
-        emojiCatPicker = new CategoryPickerView(
-                EmojiData.PANEL_CATEGORIES, desc, emojiTabViews, idx -> {
-                    // 分类不硬拆:连续滚动全量,进框即下滑定位到该段
-                    emojiCat = idx;
-                    refreshEmojiBar();
-                    if (emojiGridView != null) {
-                        emojiGridView.smoothToCat(idx);
-                    }
-                });
-        row.addView(emojiCatPicker.build(),
-                new LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        // 描述与面板分类同表同长,禁止再拿旧 CATEGORIES 偏移一位取
+        // (面板10类/旧表10项,旧写法末项 index=10 越界,键盘建不出来)
+        String[] desc = EmojiData.PANEL_DESCRIPTIONS;
+        emojiCatPicker = new SwipePickView(this,
+                EmojiData.PANEL_CATEGORIES, desc,
+                CategoryPicker.ITEM_W_DP, CategoryPicker.BOX_W_DP,
+                SwipePickView.MODE_IMMEDIATE);
+        emojiCatPicker.setSelected(emojiCat);
+        emojiCatPicker.setListener(new SwipePickView.Listener() {
+            @Override
+            public void onPreview(int index) {
+                // 分类模式进框即提交,这里不做事
+            }
+
+            @Override
+            public void onCommit(int index) {
+                // 分类不硬拆:连续滚动全量,进框即下滑定位到该段
+                emojiCat = index;
+                refreshEmojiBar();
+                if (emojiGridView != null) {
+                    emojiGridView.smoothToCat(index);
+                }
+            }
+        });
+        row.addView(emojiCatPicker, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         return row;
     }
 
 
-    /** 符号第一行:无搜索不放搜索框,只放排序页签。 */
+    /** 符号第一行:无搜索不放搜索框,只放滑动排序。 */
     private LinearLayout buildSymbolTopTabs() {
         LinearLayout row = topOverlayRow();
-        for (int i = 0; i < SortOrder.LABELS.length; i++) {
-            row.addView(sortTab(i, false));
-        }
+        symbolSortPicker = new SwipePickView(this, SortOrder.LABELS,
+                sortDescriptions(), 58, 62, SwipePickView.MODE_SETTLE);
+        symbolSortPicker.setSelected(symbolSort);
+        symbolSortPicker.setListener(new SwipePickView.Listener() {
+            @Override
+            public void onPreview(int index) {
+                // 滑动中只预览选中样式,不重排符号
+            }
+
+            @Override
+            public void onCommit(int index) {
+                symbolSort = Math.max(0,
+                        Math.min(SortOrder.LABELS.length - 1, index));
+                Prefs.setSymbolSortMode(ImeService.this, symbolSort);
+                refreshSymbolPanel(true);
+            }
+        });
+        row.addView(symbolSortPicker, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         return row;
     }
 
     /** 符号第二行:分类选择框(同表情,常用是排序不在这里)。 */
     private LinearLayout buildSymbolTopActions() {
         LinearLayout row = topOverlayRow();
-        symbolCatPicker = new CategoryPickerView(
-                Punct.PANEL_CATEGORY_NAMES, null, symbolTabViews, idx -> {
-                    // 分类不硬拆:连续滚动全量,进框即下滑定位到该段
-                    symbolCat = idx;
-                    refreshSymbolTabs();
-                    scrollSymbolToCat(idx);
-                });
-        row.addView(symbolCatPicker.build(),
-                new LinearLayout.LayoutParams(
-                        0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        symbolCatPicker = new SwipePickView(this,
+                Punct.PANEL_CATEGORY_NAMES, null,
+                CategoryPicker.ITEM_W_DP, CategoryPicker.BOX_W_DP,
+                SwipePickView.MODE_IMMEDIATE);
+        symbolCatPicker.setSelected(symbolCat);
+        symbolCatPicker.setListener(new SwipePickView.Listener() {
+            @Override
+            public void onPreview(int index) {
+                // 分类模式进框即提交,这里不做事
+            }
+
+            @Override
+            public void onCommit(int index) {
+                // 分类不硬拆:连续滚动全量,进框即下滑定位到该段
+                symbolCat = index;
+                refreshSymbolTabs();
+                scrollSymbolToCat(index);
+            }
+        });
+        row.addView(symbolCatPicker, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         return row;
     }
 
-    /** 页签:选中蓝字+下划线无底色(S2),点击切换。 */
-    private TextView clipTab(String label, boolean cloud) {
-        TextView tab = new TextView(this);
-        tab.setText(label);
-        tab.setTextSize(13.5f);
-        tab.setGravity(Gravity.CENTER);
-        tab.setSingleLine(true);
-        tab.setIncludeFontPadding(false);
-        tab.setPadding(dp(16), 0, dp(16), 0);
-        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
-        tp.setMargins(dp(1), 0, dp(1), 0);
-        tab.setLayoutParams(tp);
-        tab.setOnClickListener(v -> {
-            vibrate();
-            clipCloudTab = cloud;
-            refreshClipboardList();
-        });
-        return tab;
-    }
-
     private void refreshClipTabs(int localCount, int cloudCount) {
-        if (clipTabLocal == null) return;
-        clipTabLocal.setText("本地 " + localCount);
-        clipTabCloud.setText("云端 " + cloudCount);
-        for (TextView tab : new TextView[]{clipTabLocal, clipTabCloud}) {
-            boolean sel = (tab == clipTabCloud) == clipCloudTab;
-            styleSelectedText(tab, sel, BLUE_DEEP, MUTED);
-        }
+        if (clipTabPicker == null) return;
+        clipTabPicker.setLabel(0, "本地 " + localCount);
+        clipTabPicker.setLabel(1, "云端 " + cloudCount);
+        clipTabPicker.setSelected(clipCloudTab ? 1 : 0);
     }
 
     /** 云端条目=手动上传过的;本地条目不同步。 */
@@ -2201,8 +2207,7 @@ public class ImeService extends InputMethodService {
             clipboardList.addView(empty);
             return;
         }
-        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat(
-                "MM-dd HH:mm", java.util.Locale.CHINA);
+        java.text.SimpleDateFormat fmt = clipTimeFmt;
         java.util.Map<String, Integer> use = Prefs.clipUseCounts(this);
         long now = System.currentTimeMillis();
         List<ClipItem> sorted = new ArrayList<>(entries);
@@ -2250,66 +2255,6 @@ public class ImeService extends InputMethodService {
             score += Math.max(0.0, 7.0 - days);
         }
         return score;
-    }
-
-    private void refreshClipSortBtns() {
-        refreshClipSortBtns(false);
-    }
-
-    /**
-     * 剪贴板排序选中态(S2):蓝字+底部短下划线,无底色。
-     * 下划线不用文字下划线(太细看不见),走 SelLineDrawable
-     * 2dp 圆头线;切换时新选中线从中心生长、旧选中线收缩,
-     * 字色同步过渡,180ms。按钮顺序最新/优先/常用/固定,
-     * 与模式 1/0/2/3 对应。
-     */
-    private void refreshClipSortBtns(boolean animate) {
-        int[] modes = {1, 0, 2, 3};
-        for (int i = 0; i < clipSortBtns.size() && i < modes.length; i++) {
-            TextView chip = clipSortBtns.get(i);
-            boolean sel = modes[i] == clipSortMode;
-            int fromColor = chip.getCurrentTextColor();
-            styleSelectedText(chip, sel, BLUE_DEEP, MUTED);
-            // 去掉文字下划线,换底部短线(与本地/云端页签同粗细)
-            chip.setPaintFlags(chip.getPaintFlags()
-                    & ~Paint.UNDERLINE_TEXT_FLAG);
-            SelLineDrawable line = new SelLineDrawable(true, 26, 3, 0);
-            StateListDrawable bg = new StateListDrawable();
-            bg.addState(new int[]{android.R.attr.state_pressed},
-                    roundedBg(TINT, 0, 10));
-            bg.addState(new int[]{}, line);
-            chip.setBackground(bg);
-            float target = sel ? 1f : 0f;
-            if (!animate) {
-                clipSortLineFrac[i] = target;
-                line.frac = target;
-                continue;
-            }
-            final int idx = i;
-            int toColor = sel ? BLUE_DEEP : MUTED;
-            ValueAnimator anim = ValueAnimator.ofFloat(
-                    clipSortLineFrac[idx], target);
-            anim.setDuration(180);
-            anim.addUpdateListener(a -> {
-                float f = (float) a.getAnimatedValue();
-                clipSortLineFrac[idx] = f;
-                line.frac = f;
-                chip.invalidate();
-                float t = a.getAnimatedFraction();
-                chip.setTextColor(blendColor(fromColor, toColor, t));
-            });
-            anim.start();
-        }
-    }
-
-    private static int blendColor(int from, int to, float t) {
-        t = Math.max(0f, Math.min(1f, t));
-        int r = (int) (Color.red(from) + (Color.red(to) - Color.red(from)) * t);
-        int g = (int) (Color.green(from)
-                + (Color.green(to) - Color.green(from)) * t);
-        int b = (int) (Color.blue(from)
-                + (Color.blue(to) - Color.blue(from)) * t);
-        return Color.rgb(r, g, b);
     }
 
     private void refreshClipSearchField() {
@@ -2455,7 +2400,7 @@ public class ImeService extends InputMethodService {
                           java.text.SimpleDateFormat fmt) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(pressBg(Color.WHITE, KEY_PRESSED, 12));
+        card.setBackground(pressBg(KEY_FACE, KEY_PRESSED, 12));
         card.setElevation(dp(1));
         card.setPadding(dp(11), dp(8), dp(11), dp(6));
         if (item.image != null) {
@@ -2541,7 +2486,6 @@ public class ImeService extends InputMethodService {
                 Prefs.bumpClipUse(this, item.key());
                 if (clipSearchMode) exitClipSearch();
                 commitText(item.text.text);
-                navStack.clear();
                 closePanels();
                 updateCandidates();
             }
@@ -2598,7 +2542,6 @@ public class ImeService extends InputMethodService {
         }
         Prefs.bumpClipUse(this, item.key());
         if (clipSearchMode) exitClipSearch();
-        navStack.clear();
         closePanels();
         updateCandidates();
     }
@@ -2609,7 +2552,7 @@ public class ImeService extends InputMethodService {
         clipActionOverlay.removeAllViews();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(roundedBg(Color.WHITE, 0, 16));
+        box.setBackground(roundedBg(KEY_FACE, 0, 16));
         box.setElevation(dp(6));
         box.setPadding(dp(16), dp(12), dp(16), dp(8));
         TextView preview = new TextView(this);
@@ -2641,7 +2584,7 @@ public class ImeService extends InputMethodService {
                 moveClipOutOfCloud(item);
             }));
         }
-        box.addView(clipActionRow("删除", 0xFFC93B3B, v -> {
+        box.addView(clipActionRow("删除", DANGER, v -> {
             deleteClip(item);
             clipActionOverlay.setVisibility(View.GONE);
             refreshClipboardList();
@@ -2765,7 +2708,8 @@ public class ImeService extends InputMethodService {
             // 不记上次页签/排序
             clipCloudTab = false;
             clipSortMode = 1;
-            refreshClipSortBtns();
+            if (clipSortPicker != null) clipSortPicker.setSelected(1, true);
+            if (clipTabPicker != null) clipTabPicker.setSelected(0, true);
             refreshClipboardList();
             showPanel(clipboardPanel);
             if (!isPasswordField()) sync.pullIfStale();
@@ -2805,15 +2749,21 @@ public class ImeService extends InputMethodService {
                 ? View.VISIBLE : View.GONE);
         clipTopActions.setVisibility(clipOpen && !composing
                 ? View.VISIBLE : View.GONE);
+        // 逐个判空:建界面中途失败时上行已赋值、下行仍 null,
+        // 不能只判上行就碰下行(refreshPanelChrome NPE 连环)
         if (emojiTopTabs != null) {
             emojiTopTabs.setVisibility(emojiOpen && !emojiSearchMode
                     ? View.VISIBLE : View.GONE);
+        }
+        if (emojiTopActions != null) {
             emojiTopActions.setVisibility(emojiOpen && !emojiSearchMode
                     ? View.VISIBLE : View.GONE);
         }
         if (symbolTopTabs != null) {
             symbolTopTabs.setVisibility(symbolOpen
                     ? View.VISIBLE : View.GONE);
+        }
+        if (symbolTopActions != null) {
             symbolTopActions.setVisibility(symbolOpen
                     ? View.VISIBLE : View.GONE);
         }
@@ -2863,7 +2813,7 @@ public class ImeService extends InputMethodService {
         refreshPanelChrome(panel == clipboardPanel && panel != null);
         // 四宫格三态:表情/符号=返回,组词=展开,语音=优化,其余普通
         refreshExpandBtn();
-        if (keysBox != null) buildKeys(); // 底行表情/符号激活态随面板刷新
+        if (keysBox != null) buildKeys(); // 底行符号激活态随面板刷新
         // 正常顶栏常驻:表情面板打开时候选/工具图标照常显示可用,
         // 面板只占键盘区高度(默认统一,抬高态跟着抬),总高不跳
         if (topBarView != null) topBarView.setVisibility(View.VISIBLE);
@@ -2902,31 +2852,11 @@ public class ImeService extends InputMethodService {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if (keyCode == KeyEvent.KEYCODE_BACK) {
-            if (langPopup != null
-                    && langPopup.getVisibility() == View.VISIBLE) {
-                hideLangPopup(); // 返回键先关语言弹窗,不退翻译不回退
-                return true;
-            }
-            if (navStack.size() > 0) {
-                handleTapBack(); // 返回键回上一次状态
-                return true;
-            }
-            if (emojiSearchMode) {
-                exitEmojiSearch(true); // 返回键先退搜索回表情面板
-                return true;
-            }
-            for (View p : new View[]{clipboardPanel, funcPanel, editPanel,
-                    emojiPanel, symbolPanel, candPanel}) {
-                if (p != null && p.getVisibility() == View.VISIBLE) {
-                    closePanels();
-                    return true;
-                }
-            }
-            if (translateMode.isActive()) {
-                exitTranslateMode(); // 返回键先退出翻译模式,不收键盘
-                return true;
-            }
+        if (keyCode == KeyEvent.KEYCODE_BACK && nonDefaultState()) {
+            // 返回直接回默认键盘,不逐层返回;已在默认键盘
+            // 才交给系统收起键盘
+            returnToDefaultKeyboard();
+            return true;
         }
         return super.onKeyDown(keyCode, event);
     }
@@ -2953,13 +2883,13 @@ public class ImeService extends InputMethodService {
                                  View.OnClickListener click) {
         TextView t = new TextView(this);
         t.setText(label);
-        t.setTextColor(primary ? Color.WHITE : INK);
+        t.setTextColor(primary ? ON_PRIMARY : INK);
         t.setTextSize(14f);
         t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         t.setGravity(Gravity.CENTER);
         t.setSingleLine(true);
         t.setBackground(primary ? pressBg(BLUE, BLUE_DEEP, 8)
-                : pressBg(Color.WHITE, KEY_PRESSED, 8));
+                : pressBg(KEY_FACE, KEY_PRESSED, 8));
         t.setElevation(dp(1)); // 同键盘键面极轻底影
         t.setPadding(dp(4), dp(8), dp(4), dp(8));
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
@@ -2988,31 +2918,36 @@ public class ImeService extends InputMethodService {
 
         generalFuncGrid = new LinearLayout(this);
         generalFuncGrid.setOrientation(LinearLayout.VERTICAL);
-        // 中列两格是开关:应用内容(抬高/遮盖)与悬浮键盘(开/关),
-        // 替掉表情/符号瓷砖——两入口底行左下本来就有,不丢;
-        // 设置保留。点开关不离面板,状态当场变(S2 蓝字下划线)。
+        // 中列两格是开关:应用内容(自动/抬高/遮盖)与悬浮键盘
+        // (开/关),替掉表情/符号瓷砖——符号、表情都在底行左下,
+        // 不丢;设置保留。点开关不离面板,状态当场变(S2 蓝字下划线),
+        // 状态字同时写清「存的档位 · 当前方向实际效果」。
         LinearLayout grow1 = funcGridRow();
         grow1.addView(funcTile(IconView.EDIT, "编辑", null,
-                v -> { pushNav(); showPanel(editPanel); }));
+                v -> { showPanel(editPanel); }));
         funcAppContentBtn = new TextView(this);
-        funcAppContentBtn.setTextSize(12.5f);
-        grow1.addView(funcTile(IconView.APP_LIFT, "应用内容",
+        funcAppContentTile = funcTile(IconView.APP_LIFT, "应用内容",
                 funcAppContentBtn, v -> {
                     vibrate();
-                    Prefs.setAppContentLift(this,
-                            !Prefs.appContentLift(this));
+                    int next = (Prefs.appContentMode(this) + 1)
+                            % TopBarLogic.APP_CONTENT_LABELS.length;
+                    Prefs.setAppContentMode(this, next);
                     refreshFuncSwitches();
                     updateFullscreenMode();
-                }));
+                    // 全屏 extract 切换后窗口属性会重置,补一次
+                    main.postDelayed(this::applyFloatingWindow, 60);
+                });
+        grow1.addView(funcAppContentTile);
+        funcAppContentTile.setContentDescription(
+                "应用内容,点按切换 自动/抬高/遮盖");
         grow1.addView(funcTile(IconView.TRANSLATE, "翻译模式", null,
-                v -> { pushNav(); enterTranslateMode(); }));
+                v -> { enterTranslateMode(); }));
         generalFuncGrid.addView(grow1);
         LinearLayout grow2 = funcGridRow();
         grow2.addView(funcTile(IconView.CLIPBOARD, "剪贴板", null,
-                v -> { pushNav(); toggleClipboardPanel(); }));
+                v -> { toggleClipboardPanel(); }));
         funcFloatingBtn = new TextView(this);
-        funcFloatingBtn.setTextSize(12.5f);
-        grow2.addView(funcTile(IconView.FLOATING, "悬浮键盘",
+        funcFloatingTile = funcTile(IconView.FLOATING, "悬浮键盘",
                 funcFloatingBtn, v -> {
                     vibrate();
                     Prefs.setFloatingKeyboard(this,
@@ -3020,7 +2955,10 @@ public class ImeService extends InputMethodService {
                     refreshFuncSwitches();
                     updateFullscreenMode();
                     applyFloatingWindow();
-                }));
+                    main.postDelayed(this::applyFloatingWindow, 60);
+                });
+        grow2.addView(funcFloatingTile);
+        funcFloatingTile.setContentDescription("悬浮键盘,点按开关");
         grow2.addView(funcTile(IconView.SETTINGS, "设置", null,
                 v -> openSettings()));
         generalFuncGrid.addView(grow2);
@@ -3031,10 +2969,13 @@ public class ImeService extends InputMethodService {
         // 账号设置入口;通用四宫格不混同步,剪贴板四宫格不混其他功能
         clipFuncGrid = new LinearLayout(this);
         clipFuncGrid.setOrientation(LinearLayout.VERTICAL);
-        clipFuncGrid.setGravity(Gravity.CENTER_VERTICAL);
-        // 上下留白让单排瓷砖接近方形,不拉满成三条高柱
-        clipFuncGrid.setPadding(0, dp(34), 0, dp(34));
+        clipFuncGrid.setGravity(Gravity.CENTER);
+        // 单排三块瓷砖定高居中,不再拉满整栏成三条高柱显空;
+        // 上下留白与通用两排网格视觉分量一致。
+        clipFuncGrid.setPadding(dp(0), dp(12), dp(0), dp(12));
         LinearLayout crow = funcGridRow();
+        crow.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(104)));
         funcSyncStatus = new TextView(this);
         funcSyncStatus.setTextSize(12f);
         crow.addView(funcTile(IconView.CLIPBOARD, "同步剪贴板",
@@ -3084,44 +3025,51 @@ public class ImeService extends InputMethodService {
         return row;
     }
 
-    /** 方块瓷砖按钮:白底圆角,图标+文字居中,状态在文字下。 */
+    /**
+     * 方块瓷砖按钮:图标/标题/状态三层完整显示,不裁切。
+     * 三层总高约 61dp,横屏压缩后的瓷砖(约 65dp)也放得下;
+     * 竖屏高一些时整体居中留白,不靠裁掉状态字硬塞。
+     */
     private LinearLayout funcTile(int iconType, String title,
                                   TextView status,
                                   View.OnClickListener click) {
         LinearLayout tile = new LinearLayout(this);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setGravity(Gravity.CENTER);
-        tile.setPadding(dp(6), dp(8), dp(6), dp(8));
-        tile.setBackground(pressBg(Color.WHITE, KEY_PRESSED, 16));
+        tile.setPadding(dp(5), dp(3), dp(5), dp(4));
+        tile.setBackground(pressBg(KEY_FACE, KEY_PRESSED, 16));
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-        p.setMargins(dp(4), dp(4), dp(4), dp(4));
+        p.setMargins(dp(3), dp(3), dp(3), dp(3));
         tile.setLayoutParams(p);
-        tile.addView(new IconView(iconType, 0xFF42597A),
-                new LinearLayout.LayoutParams(dp(30), dp(30)));
+        tile.addView(new IconView(iconType, ICON),
+                new LinearLayout.LayoutParams(dp(22), dp(22)));
         TextView t = new TextView(this);
         t.setText(title);
         t.setTextColor(INK);
-        t.setTextSize(14.5f);
+        t.setTextSize(12.5f);
         t.setSingleLine(true);
         t.setIncludeFontPadding(false);
         t.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        tp.topMargin = dp(7);
+        tp.topMargin = dp(1);
         tile.addView(t, tp);
         if (status != null) {
             status.setGravity(Gravity.CENTER);
-            status.setSingleLine(true);
-            status.setEllipsize(android.text.TextUtils.TruncateAt.START);
-            status.setMaxWidth(dp(110));
+            // 状态小字占内宽可折两行,不再用固定单行+maxWidth 裁字
+            status.setSingleLine(false);
+            status.setMaxLines(2);
+            status.setEllipsize(null);
+            status.setTextSize(10f);
             status.setIncludeFontPadding(false);
-            status.setPadding(dp(12), dp(4), dp(12), dp(4));
+            status.setLineSpacing(0f, 0.95f);
+            status.setPadding(dp(2), dp(1), dp(2), dp(1));
             LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
-            sp.topMargin = dp(7);
+            sp.topMargin = dp(1);
             tile.addView(status, sp);
         }
         tile.setOnClickListener(click);
@@ -3140,19 +3088,34 @@ public class ImeService extends InputMethodService {
         }
     }
 
-    /** 四宫格两开关状态:抬高/开=S2 蓝字下划线,遮盖/关=灰字。 */
+    /** 四宫格两开关状态:写清档位与实际效果,选中/关闭一眼可辨。 */
     private void refreshFuncSwitches() {
+        boolean landscape = isLandscapeNow();
+        boolean floating = Prefs.floatingKeyboard(this);
         if (funcAppContentBtn != null) {
-            boolean lift = Prefs.appContentLift(this);
-            funcAppContentBtn.setText(lift ? "抬高" : "遮盖");
-            styleSelectedText(funcAppContentBtn, lift,
-                    BLUE_DEEP, MUTED);
+            int mode = Prefs.appContentMode(this);
+            int actual = TopBarLogic.appContentActual(mode, floating,
+                    landscape);
+            funcAppContentBtn.setText(
+                    (actual == TopBarLogic.APP_LIFT ? "● " : "○ ")
+                            + TopBarLogic.appContentStatus(mode, floating,
+                                    landscape));
+            styleSelectedText(funcAppContentBtn,
+                    actual == TopBarLogic.APP_LIFT, BLUE_DEEP, MUTED);
+            if (funcAppContentTile != null) {
+                funcAppContentTile.setBackground(pressBg(
+                        actual == TopBarLogic.APP_COVER
+                                ? TINT : KEY_FACE,
+                        KEY_PRESSED, 16));
+            }
         }
         if (funcFloatingBtn != null) {
-            boolean on = Prefs.floatingKeyboard(this);
-            funcFloatingBtn.setText(on ? "开" : "关");
-            styleSelectedText(funcFloatingBtn, on,
-                    BLUE_DEEP, MUTED);
+            funcFloatingBtn.setText(floating ? "● 开" : "○ 关");
+            styleSelectedText(funcFloatingBtn, floating, BLUE_DEEP, MUTED);
+            if (funcFloatingTile != null) {
+                funcFloatingTile.setBackground(pressBg(
+                        floating ? TINT : KEY_FACE, KEY_PRESSED, 16));
+            }
         }
     }
 
@@ -3185,14 +3148,14 @@ public class ImeService extends InputMethodService {
             boolean on = translateMode.isActive();
             translateTopBtn.setBackground(selLineBg(on, true, 16, 4, 0));
             if (translateTopIcon != null) {
-                translateTopIcon.setColor(on ? BLUE_DEEP : 0xFF42597A);
+                translateTopIcon.setColor(on ? BLUE_DEEP : ICON);
             }
         }
         if (tradTopBtn != null) {
             tradTopBtn.setBackground(
                     selLineBg(traditional, true, 16, 4, 0));
             if (tradTopIcon != null) {
-                tradTopIcon.setColor(traditional ? BLUE_DEEP : 0xFF42597A);
+                tradTopIcon.setColor(traditional ? BLUE_DEEP : ICON);
             }
         }
     }
@@ -3206,30 +3169,37 @@ public class ImeService extends InputMethodService {
         updateCandidates();
     }
 
-    // ----- 编辑面板(0.0.8:选区预览 + 十字键 + 长按连移,不再 4x4 网格) -----
+    // ----- 编辑面板(0.0.61:预览高亮 + 分组动作条 + 底行发丝线) -----
 
+    /**
+     * 编辑面板重做视觉层次,功能不变:顶部预览条显示光标上下文
+     * (选中部分圆角高亮),中间左十字方向键、右 2×2 动作组,
+     * 底行六个功能键。分组内用发丝线分隔,不堆卡片框;总高与
+     * 各页一致,窄悬浮/横屏靠权重和单行文字不裁切。
+     */
     private LinearLayout buildEditPanel() {
         LinearLayout panel = panelBase();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(4), dp(4), dp(4), dp(3)); // 同 keysBox
+        box.setPadding(dp(6), dp(6), dp(6), dp(4)); // 同 keysBox 留白
 
-        // 顶部选区预览条:选了什么一眼看见,操作后实时刷新
+        // 顶部选区预览条:白键面 + 细描边,选中内容圆角高亮
         editPreview = new TextView(this);
         editPreview.setTextColor(INK);
         editPreview.setTextSize(13);
         editPreview.setSingleLine(true);
         editPreview.setEllipsize(android.text.TextUtils.TruncateAt.END);
         editPreview.setGravity(Gravity.CENTER_VERTICAL);
-        editPreview.setBackground(roundedBg(Color.WHITE, 0, 8));
-        editPreview.setElevation(dp(1));
-        editPreview.setPadding(dp(12), 0, dp(12), 0);
+        editPreview.setBackground(roundedBg(KEY_FACE,
+                THEME_OUTLINE ? LINE : 0, 10));
+        editPreview.setPadding(dp(14), 0, dp(14), 0);
+        editPreview.setContentDescription("光标上下文与选中内容");
         LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.6f);
-        previewLp.setMargins(dp(2), dp(2.5f), dp(2), dp(2.5f));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(30));
+        previewLp.setMargins(dp(2), dp(2), dp(2), dp(4));
         box.addView(editPreview, previewLp);
 
-        // 中间:左边十字键,右边常用动作 2x2 大按钮
+        // 中间:左边十字键(一组),右边常用动作 2×2(一组)
         LinearLayout middle = new LinearLayout(this);
         middle.setOrientation(LinearLayout.HORIZONTAL);
         middle.setGravity(Gravity.CENTER_VERTICAL);
@@ -3238,67 +3208,84 @@ public class ImeService extends InputMethodService {
 
         LinearLayout cross = new LinearLayout(this);
         cross.setOrientation(LinearLayout.VERTICAL);
-        cross.addView(crossRow(null, dirButton("↑", KeyEvent.KEYCODE_DPAD_UP), null));
+        TextView up = dirButton("↑", KeyEvent.KEYCODE_DPAD_UP, "上移光标");
+        TextView left = dirButton("←", KeyEvent.KEYCODE_DPAD_LEFT, "左移光标");
+        TextView right = dirButton("→", KeyEvent.KEYCODE_DPAD_RIGHT, "右移光标");
+        TextView down = dirButton("↓", KeyEvent.KEYCODE_DPAD_DOWN, "下移光标");
+        cross.addView(crossRow(null, up, null));
         selectBtn = new TextView(this);
         selectBtn.setGravity(Gravity.CENTER);
         selectBtn.setTextSize(12.5f);
+        selectBtn.setIncludeFontPadding(false);
+        selectBtn.setSingleLine(true);
+        selectBtn.setContentDescription("选择模式开关");
         selectBtn.setOnClickListener(v -> {
             vibrate();
             selectMode = !selectMode;
             refreshSelectBtn();
             refreshEdit();
         });
-        cross.addView(crossRow(
-                dirButton("←", KeyEvent.KEYCODE_DPAD_LEFT), selectBtn,
-                dirButton("→", KeyEvent.KEYCODE_DPAD_RIGHT)));
-        cross.addView(crossRow(null, dirButton("↓", KeyEvent.KEYCODE_DPAD_DOWN), null));
+        cross.addView(crossRow(left, selectBtn, right));
+        cross.addView(crossRow(null, down, null));
         middle.addView(cross, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.MATCH_PARENT, 3f));
 
+        // 动作组:一个圆角容器 + 发丝线,不四张卡片拼块
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.VERTICAL);
-        
-        editCopyBtn = panelButton("复制", false, v -> editCopyCut(false));
-        editCutBtn = panelButton("剪切", false, v -> editCopyCut(true));
-        editPasteBtn = panelButton("粘贴", false, v -> {
+        actions.setPadding(dp(2), dp(2), dp(2), dp(2));
+        actions.setBackground(roundedBg(CARD,
+                THEME_OUTLINE ? LINE : 0, 12));
+        editCopyBtn = flatAction("复制", v -> editCopyCut(false));
+        editCutBtn = flatAction("剪切", v -> editCopyCut(true));
+        editPasteBtn = flatAction("粘贴", v -> {
             editAction(android.R.id.paste);
             refreshEditDelayed();
         });
-        actions.addView(actionRow(
-                panelButton("全选", false, v -> {
-                    editAction(android.R.id.selectAll);
-                    refreshEditDelayed();
-                }), editCopyBtn));
-        actions.addView(actionRow(editCutBtn, editPasteBtn));
+        TextView selectAll = flatAction("全选", v -> {
+            editAction(android.R.id.selectAll);
+            refreshEditDelayed();
+        });
+        actions.addView(actionPair(selectAll, editCopyBtn));
+        actions.addView(hairLine(dp(8)));
+        actions.addView(actionPair(editCutBtn, editPasteBtn));
         middle.addView(actions, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.MATCH_PARENT, 4f));
         box.addView(middle);
 
-        // 底行六个功能键:同键盘底行特殊键(FUNC 底),占一整行键高
-        editTradBtn = smallButton("转繁", v -> editConvert(true));
-        editSimpBtn = smallButton("转简", v -> editConvert(false));
+        // 底行六个功能键:一组容器,发丝线分隔;移动/编辑用墨色,
+        // 转换用主色,和动作区形成两级层次
         LinearLayout secondary = new LinearLayout(this);
         secondary.setOrientation(LinearLayout.HORIZONTAL);
         secondary.setGravity(Gravity.CENTER_VERTICAL);
-        secondary.addView(smallButton("行首", v -> {
+        secondary.setPadding(dp(2), dp(2), dp(2), dp(2));
+        secondary.setBackground(roundedBg(Theme.mix(FUNC, CARD, 0.3),
+                THEME_OUTLINE ? LINE : 0, 12));
+        secondary.addView(flatSmall("行首", INK, v -> {
             editKey(KeyEvent.KEYCODE_MOVE_HOME);
             refreshEditDelayed();
         }));
-        secondary.addView(smallButton("行尾", v -> {
+        secondary.addView(vertLine());
+        secondary.addView(flatSmall("行尾", INK, v -> {
             editKey(KeyEvent.KEYCODE_MOVE_END);
             refreshEditDelayed();
         }));
-        secondary.addView(smallButton("删除", v -> {
+        secondary.addView(vertLine());
+        secondary.addView(flatSmall("删除", INK, v -> {
             onBackspace();
             refreshEditDelayed();
         }));
-        secondary.addView(smallButton("清空", v -> editClear()));
+        secondary.addView(vertLine());
+        secondary.addView(flatSmall("清空", INK, v -> editClear()));
+        secondary.addView(groupGap());
+        editTradBtn = flatSmall("转繁", BLUE_DEEP, v -> editConvert(true));
+        editSimpBtn = flatSmall("转简", BLUE_DEEP, v -> editConvert(false));
         secondary.addView(editTradBtn);
+        secondary.addView(vertLine());
         secondary.addView(editSimpBtn);
         box.addView(secondary, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // 不滚动:内容等权填满统一面板高,抬高态中间区拉开
         panel.addView(box, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         refreshSelectBtn();
@@ -3314,55 +3301,121 @@ public class ImeService extends InputMethodService {
             View cell = v != null ? v : new View(this);
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-            p.setMargins(dp(2), dp(2.5f), dp(2), dp(2.5f));
+            p.setMargins(dp(2), dp(2), dp(2), dp(2));
             row.addView(cell, p);
         }
         return row;
     }
 
-    private LinearLayout actionRow(TextView a, TextView b) {
+    private LinearLayout actionPair(TextView a, TextView b) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        for (TextView t : new TextView[]{a, b}) {
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-            p.setMargins(dp(2), dp(2.5f), dp(2), dp(2.5f));
-            t.setLayoutParams(p);
-            t.setTextSize(14f);
-            row.addView(t);
-        }
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        row.addView(a, p);
+        row.addView(vertLine());
+        row.addView(b, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         return row;
     }
 
-    /** 底行功能键:蓝灰 FUNC 底+深蓝字,与选择关态同套,按下加深。 */
-    private TextView smallButton(String label, View.OnClickListener click) {
+    /** 分组内发丝线:1dp,两端内缩,不抢视线。 */
+    private View hairLine(int inset) {
+        View v = new View(this);
+        v.setBackgroundColor(LINE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Math.max(1, dp(0.6f)));
+        lp.setMargins(inset, 0, inset, 0);
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    private View vertLine() {
+        View v = new View(this);
+        v.setBackgroundColor(LINE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                Math.max(1, dp(0.6f)),
+                ViewGroup.LayoutParams.MATCH_PARENT);
+        lp.setMargins(0, dp(7), 0, dp(7));
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    private View groupGap() {
+        View v = new View(this);
+        v.setLayoutParams(new LinearLayout.LayoutParams(dp(5), 1));
+        return v;
+    }
+
+    /** 动作格:容器内透明底,按下浅蓝;不使用独立卡片/阴影。 */
+    private TextView flatAction(String label, View.OnClickListener click) {
         TextView t = new TextView(this);
         t.setText(label);
-        t.setTextColor(BLUE_DEEP);
-        t.setTextSize(13f);
+        t.setTextColor(INK);
+        t.setTextSize(14f);
         t.setGravity(Gravity.CENTER);
         t.setSingleLine(true);
-        t.setBackground(pressBg(FUNC, FUNC_PRESSED, 8));
-        t.setElevation(dp(1));
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-        p.setMargins(dp(2), dp(2.5f), dp(2), dp(2.5f));
-        t.setLayoutParams(p);
+        t.setIncludeFontPadding(false);
+        t.setBackground(pressBg(0x00000000, TINT, 10));
+        t.setTag(INK);
         t.setOnClickListener(click);
         return t;
     }
 
+    /** 底行功能格:一组内平分,透明底 + 细线分隔。 */
+    private TextView flatSmall(String label, int color,
+                               View.OnClickListener click) {
+        TextView t = new TextView(this);
+        t.setText(label);
+        t.setTextColor(color);
+        t.setTextSize(12.5f);
+        t.setGravity(Gravity.CENTER);
+        t.setSingleLine(true);
+        t.setIncludeFontPadding(false);
+        t.setBackground(pressBg(0x00000000, TINT, 8));
+        t.setTag(color);
+        t.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        t.setOnClickListener(click);
+        return t;
+    }
+
+    /** 选择开关:开=蓝底白字(模式态),关=浅蓝底深蓝字。 */
+    private void refreshSelectBtn() {
+        if (selectBtn == null) return;
+        selectBtn.setText("选择");
+        selectBtn.setTextColor(selectMode ? ON_PRIMARY : BLUE_DEEP);
+        selectBtn.setBackground(selectMode
+                ? pressBg(BLUE, BLUE_DEEP, 10)
+                : pressBg(TINT, FUNC_PRESSED, 10));
+        selectBtn.setSelected(selectMode);
+    }
+
+    /** 禁用态:字色降到第三级,不整块发灰;保留可读但不抢眼。 */
+    private void setBtnEnabled(TextView t, boolean enabled) {
+        if (t == null) return;
+        t.setEnabled(enabled);
+        Object tag = t.getTag();
+        int base = tag instanceof Integer ? (Integer) tag : INK;
+        t.setTextColor(enabled ? base : SUB);
+        t.setAlpha(enabled ? 1f : 0.9f);
+        t.setClickable(enabled);
+    }
+
     /** 方向键:点按移一格,长按连续移动(400ms 后每 70ms 一格)。 */
-    private TextView dirButton(String label, int keyCode) {
+    private TextView dirButton(String label, int keyCode, String desc) {
         TextView t = new TextView(this);
         t.setText(label);
         t.setTextColor(INK);
-        t.setTextSize(16);
+        t.setTextSize(15.5f);
         t.setGravity(Gravity.CENTER);
-        t.setBackground(pressBg(Color.WHITE, KEY_PRESSED, 8));
-        t.setElevation(dp(1));
+        t.setIncludeFontPadding(false);
+        t.setSingleLine(true);
+        t.setContentDescription(desc);
+        t.setBackground(pressBg(KEY_FACE, KEY_PRESSED, 10));
         final Runnable[] repeat = new Runnable[1];
         repeat[0] = () -> {
             editKey(keyCode);
@@ -3390,22 +3443,6 @@ public class ImeService extends InputMethodService {
         return t;
     }
 
-    private void refreshSelectBtn() {
-        if (selectBtn == null) return;
-        selectBtn.setText("选择");
-        selectBtn.setTextColor(selectMode ? Color.WHITE : BLUE_DEEP);
-        selectBtn.setBackground(selectMode
-                ? pressBg(BLUE, BLUE_DEEP, 8)
-                : pressBg(FUNC, FUNC_PRESSED, 8));
-        selectBtn.setElevation(dp(1));
-    }
-
-    private void setBtnEnabled(TextView t, boolean enabled) {
-        if (t == null) return;
-        t.setEnabled(enabled);
-        t.setAlpha(enabled ? 1f : 0.38f);
-    }
-
     /** 刷新选区预览与按钮置灰:复制/剪切/转繁简没选中或密码框置灰。 */
     private void refreshEdit() {
         if (editPreview == null) return;
@@ -3420,8 +3457,45 @@ public class ImeService extends InputMethodService {
             before = b == null ? "" : b.toString();
             after = a == null ? "" : a.toString();
         }
-        editPreview.setText(PanelLogic.previewText(sel, before, after, password));
-        editPreview.setTextColor(password ? MUTED : INK);
+        int mode = PanelLogic.previewMode(sel, before, after, password);
+        if (mode == PanelLogic.PREVIEW_PASSWORD) {
+            editPreview.setText("密码框 · 内容不显示");
+            editPreview.setTextColor(MUTED);
+        } else if (mode == PanelLogic.PREVIEW_SELECTION) {
+            String label = "已选中 " + PanelLogic.selectionChars(sel) + " 字  ";
+            String shown = PanelLogic.previewSelected(sel);
+            SpannableString ss = new SpannableString(label + shown);
+            ss.setSpan(new ForegroundColorSpan(MUTED), 0, label.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            ss.setSpan(new RoundHighlightSpan(TINT, BLUE_DEEP),
+                    label.length(), label.length() + shown.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            editPreview.setText(ss);
+            editPreview.setTextColor(INK);
+        } else if (mode == PanelLogic.PREVIEW_CONTEXT) {
+            String b = PanelLogic.previewBefore(before);
+            String a = PanelLogic.previewAfter(after);
+            String label = "光标  ";
+            int caret = label.length() + b.length();
+            SpannableString ss = new SpannableString(label + b + "｜" + a);
+            ss.setSpan(new ForegroundColorSpan(SUB), 0, label.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            ss.setSpan(new ForegroundColorSpan(MUTED), label.length(), caret,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            ss.setSpan(new ForegroundColorSpan(BLUE), caret, caret + 1,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            ss.setSpan(new StyleSpan(Typeface.BOLD), caret, caret + 1,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if (a.length() > 0) {
+                ss.setSpan(new ForegroundColorSpan(INK), caret + 1,
+                        ss.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            editPreview.setText(ss);
+            editPreview.setTextColor(INK);
+        } else {
+            editPreview.setText("未选中 · 光标在空处");
+            editPreview.setTextColor(SUB);
+        }
         boolean hasSel = sel != null && !sel.isEmpty();
         setBtnEnabled(editCopyBtn, PanelLogic.copyCutEnabled(hasSel, password));
         setBtnEnabled(editCutBtn, PanelLogic.copyCutEnabled(hasSel, password));
@@ -3430,6 +3504,47 @@ public class ImeService extends InputMethodService {
         String clip = clipboardText();
         setBtnEnabled(editPasteBtn,
                 PanelLogic.pasteEnabled(clip != null && !clip.isEmpty()));
+    }
+
+    /** 选中内容圆角高亮:底色 TINT + 主色字,不撑高整行。 */
+    private final class RoundHighlightSpan extends ReplacementSpan {
+        private final int bg;
+        private final int fg;
+
+        RoundHighlightSpan(int bg, int fg) {
+            this.bg = bg;
+            this.fg = fg;
+        }
+
+        @Override
+        public int getSize(Paint paint, CharSequence text, int start, int end,
+                           Paint.FontMetricsInt fm) {
+            if (fm != null) {
+                Paint.FontMetricsInt m = paint.getFontMetricsInt();
+                fm.ascent = m.ascent;
+                fm.descent = m.descent;
+                fm.top = m.top;
+                fm.bottom = m.bottom;
+                fm.leading = m.leading;
+            }
+            return (int) (paint.measureText(text, start, end) + dp(8));
+        }
+
+        @Override
+        public void draw(Canvas canvas, CharSequence text, int start, int end,
+                         float x, int top, int y, int bottom, Paint paint) {
+            float w = paint.measureText(text, start, end) + dp(8);
+            int old = paint.getColor();
+            Paint.Style oldStyle = paint.getStyle();
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(bg);
+            canvas.drawRoundRect(x, top + dp(1), x + w, bottom - dp(1),
+                    dp(5), dp(5), paint);
+            paint.setColor(fg);
+            canvas.drawText(text, start, end, x + dp(4), y, paint);
+            paint.setColor(old);
+            paint.setStyle(oldStyle);
+        }
     }
 
     /** 操作后宿主 App 更新选区可能慢半拍,延迟一帧再刷新预览。 */
@@ -3443,8 +3558,14 @@ public class ImeService extends InputMethodService {
                                   int candidatesStart, int candidatesEnd) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd,
                 candidatesStart, candidatesEnd);
+        try { checkVoiceEditWatch(); } catch (Throwable ignored) {}
         if (editPanel != null && editPanel.getVisibility() == View.VISIBLE) {
             refreshEdit();
+        }
+        // 光标移动到哪,联想就跟到哪(大厂式上下文联想);
+        // 组词中不打扰,候选排序已吃 engine context
+        if (composition.length() == 0 && refreshContextFromCursor()) {
+            updateCandidates();
         }
     }
 
@@ -3498,7 +3619,9 @@ public class ImeService extends InputMethodService {
             setStatus("简繁词典还在加载");
             return;
         }
-        ic.commitText(s2t.convert(sel.toString(), toTraditional), 1);
+        String converted = s2t.convert(sel.toString(), toTraditional);
+        ic.commitText(converted, 1);
+        if (!isPasswordField()) voiceContextCache.append(converted);
         setStatus(toTraditional ? "已转繁體" : "已转简体");
         refreshEditDelayed();
     }
@@ -3507,8 +3630,9 @@ public class ImeService extends InputMethodService {
     // ----- 符号页(独立面板,像表情一样分类网格滚动找) -----
 
     /**
-     * 独立符号页:下排分类(标点/数学/货币单位/箭头特殊/希腊,
-     * 原常用并入标点)不硬拆,全部分类连续段网格(8 列)滚动,
+     * 独立符号页:下滑滚动,只分标点/数学/货币单位/箭头特殊/
+     * 希腊/其他文字六大段,不照分页硬拆小类,同一符号全页只
+     * 出现一次不重复凑数;六段连续网格(8 列)滚动,
      * 点分类下滑定位到该段、滚动高亮跟随;上排排序(常用次数/
      * 时间/自定义固定在前/默认),无搜索不放搜索框,返回走右下
      * 四宫格。右下悬浮退格长按连删。点符号上屏留在面板可连发
@@ -3521,17 +3645,21 @@ public class ImeService extends InputMethodService {
         panel.setClickable(true);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        symbolScroll = new ScrollView(this);
-        symbolScroll.setVerticalScrollBarEnabled(false);
-        symbolScroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
-            if (!symbolScrollSync) return;
+        // 0.0.59 自绘符号网格:沿用表情网格路子,只画可见行+触摸命中,
+        // 打开/切排序只换数据列表,不再逐符号建 TextView/FrameLayout。
+        symbolGridView = new SymbolGridView();
+        symbolGridView.setOnPick(this::commitSymbol);
+        symbolGridView.setOnLongPick(sym -> {
+            vibrate();
+            boolean pinned = Prefs.toggleSymbolPin(this, sym);
+            Toast.makeText(this, pinned ? "已固定到前面" : "已取消固定",
+                    Toast.LENGTH_SHORT).show();
+            refreshSymbolPanel(true);
+        });
+        symbolGridView.setOnCatChanged(cat -> {
             // 用户正滑分类选择框定位内容时,不反过来挪框打架
             if (symbolCatPicker != null
                     && symbolCatPicker.isUserDriving()) return;
-            int cat = 0;
-            for (int i = 0; i < symbolSectionViews.size(); i++) {
-                if (y + dp(10) >= symbolSectionViews.get(i).getTop()) cat = i;
-            }
             if (cat != symbolCat) {
                 symbolCat = cat;
                 refreshSymbolTabs();
@@ -3541,12 +3669,7 @@ public class ImeService extends InputMethodService {
                 }
             }
         });
-        LinearLayout grid = new LinearLayout(this);
-        grid.setOrientation(LinearLayout.VERTICAL);
-        grid.setPadding(dp(4), dp(2), dp(4), dp(58)); // 底部留白避悬浮退格
-        grid.setTag("symbolGrid");
-        symbolScroll.addView(grid);
-        content.addView(symbolScroll, new LinearLayout.LayoutParams(
+        content.addView(symbolGridView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         panel.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -3556,7 +3679,7 @@ public class ImeService extends InputMethodService {
         back.setTextColor(INK);
         back.setTextSize(19);
         back.setGravity(Gravity.CENTER);
-        back.setBackground(pressBg(Color.WHITE, KEY_PRESSED, 999));
+        back.setBackground(pressBg(KEY_FACE, KEY_PRESSED, 999));
         back.setElevation(dp(5));
         back.setContentDescription("退格,长按连删");
         final Runnable[] repeat = new Runnable[1];
@@ -3587,104 +3710,52 @@ public class ImeService extends InputMethodService {
         return panel;
     }
 
-    /** 点分类下滑定位到该段(连续滚动,不重建不硬拆)。 */
+    /** 点分类下滑定位到该段(自绘网格平滑滚动,不重建不硬拆)。 */
     private void scrollSymbolToCat(int idx) {
-        if (symbolScroll == null || idx < 0
-                || idx >= symbolSectionViews.size()) return;
-        View head = symbolSectionViews.get(idx);
-        symbolScroll.post(() ->
-                symbolScroll.smoothScrollTo(0, Math.max(0, head.getTop())));
+        if (symbolGridView != null) symbolGridView.smoothToCat(idx);
+    }
+
+    /** 六段基础符号按中/英各算一次(全局去重已由 Punct 做),打开只排序。 */
+    private String[][] symbolBase(boolean cn) {
+        int slot = cn ? 1 : 0;
+        String[][] cache = symbolBaseCache[slot];
+        if (cache == null) {
+            cache = new String[Punct.PANEL_CATEGORY_NAMES.length][];
+            for (int cat = 0; cat < cache.length; cat++) {
+                cache[cat] = Punct.panelCategorySymbols(cat, cn);
+            }
+            symbolBaseCache[slot] = cache;
+        }
+        return cache;
     }
 
     /**
-     * 重建全部符号连续段(中英跟随+段内排序:排序只在各分类段内
-     * 排,段顺序和定位不动)。keepScroll 时恢复滚动位置(切排序/
-     * 长按固定不跳),否则回顶部。
+     * 刷新符号数据(中英跟随+段内排序:排序只在各分类段内排,段顺序
+     * 和定位不动)。只换数据列表,不建 View。keepScroll 时保持当前
+     * 滚动位置(切排序/长按固定不跳),否则回顶部。
      */
     private void refreshSymbolPanel(boolean keepScroll) {
-        if (symbolPanel == null || symbolScroll == null) return;
-        LinearLayout grid = symbolPanel.findViewWithTag("symbolGrid");
-        if (grid == null) return;
-        int keepY = keepScroll ? symbolScroll.getScrollY() : 0;
-        grid.removeAllViews();
-        symbolSectionViews.clear();
+        if (symbolGridView == null) return;
         symbolCat = Math.floorMod(symbolCat,
                 Punct.PANEL_CATEGORY_NAMES.length);
         java.util.Map<String, SortOrder.Stat> stats =
                 Prefs.symbolStats(this);
+        String[][] base = symbolBase(chinese);
+        List<String> titles = new ArrayList<>();
+        List<List<String>> sections = new ArrayList<>();
         for (int cat = 0; cat < Punct.PANEL_CATEGORY_NAMES.length; cat++) {
-            TextView head = new TextView(this);
-            head.setText(Punct.PANEL_CATEGORY_NAMES[cat]);
-            head.setTextColor(MUTED);
-            head.setTextSize(11);
-            head.setIncludeFontPadding(false);
-            head.setGravity(Gravity.CENTER_VERTICAL);
-            head.setPadding(dp(8), 0, 0, 0);
-            grid.addView(head, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(17)));
-            symbolSectionViews.add(head);
-            List<String> symbols = SortOrder.sort(
-                    java.util.Arrays.asList(
-                            Punct.panelCategorySymbols(cat, chinese)),
-                    symbolSort, stats);
-            for (int start = 0; start < symbols.size(); start += 8) {
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                for (int col = 0; col < 8; col++) {
-                    int idx = start + col;
-                    FrameLayout cellWrap = new FrameLayout(this);
-                    if (idx < symbols.size()) {
-                        String sym = symbols.get(idx);
-                        TextView cell = new TextView(this);
-                        cell.setGravity(Gravity.CENTER);
-                        cell.setIncludeFontPadding(false);
-                        cell.setText(sym);
-                        cell.setTextColor(INK);
-                        cell.setTextSize(sym.length() > 1 ? 14 : 19);
-                        cell.setBackground(pressBg(0x00000000, TINT, 10));
-                        cell.setContentDescription("符号 " + sym
-                                + (SortOrder.isPinned(stats, sym)
-                                ? ",已固定,长按取消" : ",长按固定"));
-                        cell.setOnClickListener(v -> commitSymbol(sym));
-                        cell.setOnLongClickListener(v -> {
-                            vibrate();
-                            boolean pinned = Prefs.toggleSymbolPin(this, sym);
-                            Toast.makeText(this,
-                                    pinned ? "已固定到前面" : "已取消固定",
-                                    Toast.LENGTH_SHORT).show();
-                            refreshSymbolPanel(true);
-                            return true;
-                        });
-                        cellWrap.addView(cell, new FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT));
-                        if (SortOrder.isPinned(stats, sym)) {
-                            View dot = new View(this);
-                            dot.setBackground(roundedBg(BLUE, 0, 999));
-                            FrameLayout.LayoutParams dpLp =
-                                    new FrameLayout.LayoutParams(dp(5), dp(5));
-                            dpLp.gravity = Gravity.TOP | Gravity.END;
-                            dpLp.setMargins(0, dp(4), dp(4), 0);
-                            cellWrap.addView(dot, dpLp);
-                        }
-                    }
-                    row.addView(cellWrap, new LinearLayout.LayoutParams(
-                            0, dp(40), 1f));
-                }
-                grid.addView(row, new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
-            }
+            titles.add(Punct.PANEL_CATEGORY_NAMES[cat]);
+            sections.add(SortOrder.sort(
+                    java.util.Arrays.asList(base[cat]), symbolSort, stats));
         }
+        symbolGridView.setPinned(pinnedSet(stats));
+        symbolGridView.setSections(titles, sections);
+        if (!keepScroll) symbolGridView.scrollToTop();
         refreshSymbolTabs();
-        symbolScrollSync = false;
-        symbolScroll.post(() -> {
-            symbolScroll.scrollTo(0, keepY);
-            symbolScrollSync = true;
-        });
     }
 
     private void refreshSymbolTabs() {
-        styleCategoryTabs(symbolSortViews, symbolSort);
+        if (symbolSortPicker != null) symbolSortPicker.setSelected(symbolSort);
         if (symbolCatPicker != null) {
             symbolCatPicker.setSelected(symbolCat);
         }
@@ -3738,7 +3809,7 @@ public class ImeService extends InputMethodService {
         back.setTextColor(INK);
         back.setTextSize(19);
         back.setGravity(Gravity.CENTER);
-        back.setBackground(pressBg(Color.WHITE, KEY_PRESSED, 999));
+        back.setBackground(pressBg(KEY_FACE, KEY_PRESSED, 999));
         back.setElevation(dp(5));
         back.setContentDescription("退格,长按连删");
         final Runnable[] repeat = new Runnable[1];
@@ -3771,7 +3842,7 @@ public class ImeService extends InputMethodService {
 
     /** 顶栏上排排序+下排分类页签高亮。 */
     private void refreshEmojiBar() {
-        styleCategoryTabs(emojiSortViews, emojiSort);
+        if (emojiSortPicker != null) emojiSortPicker.setSelected(emojiSort);
         if (emojiCatPicker != null) {
             emojiCatPicker.setSelected(emojiCat);
         }
@@ -3826,7 +3897,7 @@ public class ImeService extends InputMethodService {
         LinearLayout field = new LinearLayout(this);
         field.setOrientation(LinearLayout.HORIZONTAL);
         field.setGravity(Gravity.CENTER_VERTICAL);
-        field.setBackground(roundedBg(Color.WHITE, LINE, 999));
+        field.setBackground(roundedBg(KEY_FACE, LINE, 999));
         field.setPadding(dp(12), 0, dp(6), 0);
         IconView mag = new IconView(IconView.SEARCH, MUTED);
         field.addView(mag, new LinearLayout.LayoutParams(dp(18), dp(18)));
@@ -3852,7 +3923,7 @@ public class ImeService extends InputMethodService {
             updateCandidates();
             refreshEmojiSearch();
         });
-        field.addView(clear, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        field.addView(clear, new LinearLayout.LayoutParams(dp(Theme.MIN_TOUCH_DP), dp(Theme.MIN_TOUCH_DP)));
         LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(
                 0, dp(32), 1f);
         bar.addView(field, fp);
@@ -3867,7 +3938,6 @@ public class ImeService extends InputMethodService {
 
     private void enterEmojiSearch() {
         vibrate();
-        pushNav();
         emojiSearchMode = true;
         emojiQuery.setLength(0);
         composition.setLength(0);
@@ -3931,7 +4001,7 @@ public class ImeService extends InputMethodService {
         if (emojiQuery.length() == 0) {
             // 空查询直接露最近+常用,不放提示行
             results = new java.util.ArrayList<>(Prefs.recentEmoji(this));
-            for (String e : EmojiData.COMMON.split(" ")) {
+            for (String e : EmojiData.COMMON_LIST) {
                 if (!results.contains(e)) results.add(e);
             }
         } else {
@@ -3966,7 +4036,10 @@ public class ImeService extends InputMethodService {
             return;
         }
         InputConnection ic = getCurrentInputConnection();
-        if (ic != null) ic.commitText(e, 1);
+        if (ic != null) {
+            ic.commitText(e, 1);
+            if (!isPasswordField()) voiceContextCache.append(e);
+        }
     }
 
     // ----- 键盘内翻译模式(0.0.9:不换屏,打字即译,参照 Gboard 翻译模式交互) -----
@@ -4001,11 +4074,11 @@ public class ImeService extends InputMethodService {
     /** 语言选择弹窗浮层:遮罩+右上卡片,四种语言 2×2 点选。 */
     private FrameLayout buildLangPopup() {
         FrameLayout overlay = new FrameLayout(this);
-        overlay.setBackgroundColor(0x551B2A3D);
+        overlay.setBackgroundColor(OVERLAY);
         overlay.setOnClickListener(v -> hideLangPopup()); // 点外关闭
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(roundedBg(0xFFF8FBFE, LINE, 16));
+        card.setBackground(roundedBg(CARD, THEME_OUTLINE ? LINE : 0, 16));
         card.setPadding(dp(6), dp(6), dp(6), dp(6));
         card.setOnClickListener(v -> { }); // 卡片内点按不穿透到遮罩
         // 2 列×2 行:中文/English/日本語/한국어,给目标行选一种
@@ -4140,7 +4213,10 @@ public class ImeService extends InputMethodService {
         vibrate();
         main.removeCallbacks(translateDebounce);
         InputConnection ic = getCurrentInputConnection();
-        if (ic != null) ic.commitText(out, 1);
+        if (ic != null) {
+            ic.commitText(out, 1);
+            if (!isPasswordField()) voiceContextCache.append(out);
+        }
         refreshTranslateUi();
     }
 
@@ -4230,7 +4306,7 @@ public class ImeService extends InputMethodService {
             t.setTextColor(MUTED);
         } else if (!translateMode.error().isEmpty()) {
             t.setText(translateMode.error() + " · 点按重试");
-            t.setTextColor(0xFFC93B3B);
+            t.setTextColor(DANGER);
             t.setEllipsize(android.text.TextUtils.TruncateAt.END);
             t.setOnClickListener(v -> {
                 vibrate();
@@ -4268,7 +4344,7 @@ public class ImeService extends InputMethodService {
         } else if (!input && translateMode.hasResult()) {
             TextView commit = new TextView(this);
             commit.setText("上屏");
-            commit.setTextColor(Color.WHITE);
+            commit.setTextColor(ON_PRIMARY);
             commit.setTextSize(12.5f);
             commit.setGravity(Gravity.CENTER);
             commit.setIncludeFontPadding(false);
@@ -4312,20 +4388,54 @@ public class ImeService extends InputMethodService {
     // ---------- 输入逻辑 ----------
 
     /** 按键反馈:震动开关/强度、按键音开关都在设置里(0.0.13)。 */
+    private Vibrator vibrator;
+    private AudioManager audioManager;
+
     private void vibrate() {
         try {
             if (setVibrateOn) {
-                Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
-                if (v != null) v.vibrate(setVibrateMs);
+                if (vibrator == null) {
+                    vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+                }
+                if (vibrator != null) vibrator.vibrate(setVibrateMs);
             }
             if (setKeySound) {
-                AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-                if (am != null) {
-                    am.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD, 0.4f);
+                if (audioManager == null) {
+                    audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
+                }
+                if (audioManager != null) {
+                    audioManager.playSoundEffect(
+                            AudioManager.FX_KEYPRESS_STANDARD, 0.4f);
                 }
             }
         } catch (Exception ignored) {
         }
+    }
+
+    /**
+     * 按光标前文本刷新上下文:engine context(组词排序用)+
+     * 空闲联想词。密码框/特殊模式不读。尾巴没变返回 false 防抖。
+     */
+    private boolean refreshContextFromCursor() {
+        if (engine == null || isPasswordField() || emojiSearchMode
+                || clipSearchMode || translateMode.isActive()
+                || recording || voiceText != null) {
+            if (!contextPredictions.isEmpty()) {
+                contextPredictions = new ArrayList<>();
+                contextTailCache = null;
+                return true;
+            }
+            return false;
+        }
+        String before = textBeforeCursor(30);
+        String tail = PinyinEngine.tailContext(before);
+        if (tail.equals(contextTailCache)) return false;
+        contextTailCache = tail;
+        engine.setContext(tail);
+        if (!tail.isEmpty()) lastCommitted = tail;
+        contextPredictions = chinese
+                ? engine.predictNext(before, 10) : new ArrayList<>();
+        return true;
     }
 
     private String textBeforeCursor(int n) {
@@ -4338,6 +4448,15 @@ public class ImeService extends InputMethodService {
             return null;
         }
     }
+
+    // 标点/换行断句判定:原来每次上屏都 text.matches(...) 现编一次正则
+    private static final java.util.regex.Pattern PUNCT_BREAK =
+            java.util.regex.Pattern.compile("[，。！？；：、,.!?;:\\n]");
+
+    // 剪贴板卡片时间:原来每刷一次列表 new 一个 SimpleDateFormat
+    private final java.text.SimpleDateFormat clipTimeFmt =
+            new java.text.SimpleDateFormat("MM-dd HH:mm",
+                    java.util.Locale.CHINA);
 
     private void commitText(String text) {
         if (text == null || text.isEmpty()) return;
@@ -4370,9 +4489,17 @@ public class ImeService extends InputMethodService {
             return;
         }
         InputConnection ic = getCurrentInputConnection();
-        if (ic != null) ic.commitText(text, 1);
+        if (ic != null) {
+            ic.commitText(text, 1);
+            // 热词上下文缓存:打字/选词/表情/标点上屏都记最近约 100 字;
+            // 密码框不记,只在本机内存里用(重启清空),不写日志内容。
+            if (!isPasswordField()) voiceContextCache.append(text);
+        }
+        if (voiceEditOriginal != null) {
+            try { checkVoiceEditWatch(); } catch (Throwable ignored) {}
+        }
         // 标点/换行断句,上下文搭配清掉;普通文字不更新(选词路径单独记)
-        if (text.matches(".*[，。！？；：、,.!?;:\\n].*")) {
+        if (PUNCT_BREAK.matcher(text).find()) {
             lastCommitted = "";
             if (engine != null) engine.setContext("");
         }
@@ -4491,6 +4618,7 @@ public class ImeService extends InputMethodService {
             if (repl != null && ic != null) {
                 ic.deleteSurroundingText(1, 0);
                 ic.commitText(repl, 1);
+                if (!isPasswordField()) voiceContextCache.replaceTail(" ", repl);
                 lastSpaceAtMs = 0;
             } else {
                 commitText(" ");
@@ -4645,10 +4773,36 @@ public class ImeService extends InputMethodService {
         updateCandidates();
     }
 
+    // 候选 TextView 复用池:候选行每次按键都重建,原来每键 new 二三十个
+    // TextView(+LayoutParams);现在回收再用,只改文本/样式/监听。
+    private final java.util.ArrayList<TextView> candViewPool = new ArrayList<>();
+    private static final Object CAND_VIEW_TAG = new Object();
+
+    /** 清空两排候选:本服务建的候选 TextView 收回池里,其它内容直接丢。 */
+    private void clearCandidateRows() {
+        recycleCandRow(candidateRow);
+        recycleCandRow(candidateRow2);
+    }
+
+    private void recycleCandRow(LinearLayout row) {
+        if (row == null) return;
+        for (int i = row.getChildCount() - 1; i >= 0; i--) {
+            View v = row.getChildAt(i);
+            if (v instanceof TextView && v.getTag() == CAND_VIEW_TAG) {
+                row.removeViewAt(i);
+                if (candViewPool.size() < 64) {
+                    ((TextView) v).setPressed(false);
+                    candViewPool.add((TextView) v);
+                }
+            }
+        }
+        row.removeAllViews();
+    }
+
     private void updateCandidates() {
         if (candidateRow == null) return;
-        candidateRow.removeAllViews();
-        if (candidateRow2 != null) candidateRow2.removeAllViews();
+        clearCandidateRows();
+        if (voiceText == null) collapseVoiceBar();
         candidates = (chinese && engine != null && composition.length() > 0)
                 ? engine.candidates(composition.toString(), setCandCount)
                 : new ArrayList<>();
@@ -4767,7 +4921,11 @@ public class ImeService extends InputMethodService {
 
     /** 单个候选(S2):首选蓝字+下划线无底色,其余墨字。 */
     private TextView candidateView(PinyinEngine.Cand cand, boolean first) {
-        TextView t = new TextView(this);
+        // 复用池里的 TextView:下面每一项都会重设,不残留上一个候选的状态
+        TextView t = candViewPool.isEmpty()
+                ? new TextView(this)
+                : candViewPool.remove(candViewPool.size() - 1);
+        t.setTag(CAND_VIEW_TAG);
         t.setText(maybeTraditional(cand.text));
         t.setTextSize(setCandSizeSp);
         styleSelectedText(t, first, BLUE_DEEP, INK,
@@ -4778,7 +4936,7 @@ public class ImeService extends InputMethodService {
         t.setPadding(dp(CandidateLayout.CAND_PAD_DP), 0,
                 dp(CandidateLayout.CAND_PAD_DP), 0);
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(Theme.CAND_TOUCH_H_DP));
         cp.setMargins(dp(CandidateLayout.CAND_MARGIN_DP), 0,
                 dp(CandidateLayout.CAND_MARGIN_DP), 0);
         t.setLayoutParams(cp);
@@ -4794,6 +4952,38 @@ public class ImeService extends InputMethodService {
      */
     private void addIdleRow() {
         if (candidateRow2 == null || isPasswordField()) return;
+        // 光标处联想排最前(蓝字),后面接常用短语横滑
+        for (String pred : contextPredictions) {
+            TextView t = new TextView(this);
+            t.setText(maybeTraditional(pred));
+            t.setTextSize(15);
+            t.setTextColor(BLUE_DEEP);
+            t.setSingleLine(true);
+            t.setIncludeFontPadding(false);
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(dp(CandidateLayout.CAND_PAD_DP), 0,
+                    dp(CandidateLayout.CAND_PAD_DP), 0);
+            t.setBackground(pressBg(0x00000000, TINT, 10));
+            LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+            pp.setMargins(dp(1), 0, dp(1), 0);
+            t.setLayoutParams(pp);
+            t.setOnClickListener(v -> {
+                vibrate();
+                String prev = lastCommitted;
+                commitText(maybeTraditional(pred));
+                if (engine != null && setLearnOn && !prev.isEmpty()) {
+                    engine.learnContext(prev, pred);
+                    Prefs.saveUserWords(this, engine.learned());
+                }
+                lastCommitted = pred;
+                if (engine != null) engine.setContext(pred);
+                contextTailCache = null;
+                refreshContextFromCursor();
+                updateCandidates();
+            });
+            candidateRow.addView(t);
+        }
         List<String> phrases = Prefs.phrases(this);
         for (String phrase : phrases) {
             TextView t = new TextView(this);
@@ -4807,7 +4997,7 @@ public class ImeService extends InputMethodService {
                     dp(CandidateLayout.CAND_PAD_DP), 0);
             t.setBackground(pressBg(0x00000000, TINT, 10));
             LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
             pp.setMargins(dp(1), 0, dp(1), 0);
             t.setLayoutParams(pp);
             t.setOnClickListener(v -> {
@@ -4822,7 +5012,7 @@ public class ImeService extends InputMethodService {
             items.addAll(recent.subList(0,
                     Math.min(TopBarLogic.IDLE_EMOJI_COUNT, recent.size())));
         }
-        for (String e : EmojiData.COMMON.split(" ")) {
+        for (String e : EmojiData.COMMON_LIST) {
             if (items.size() >= TopBarLogic.IDLE_EMOJI_COUNT) break;
             if (!e.isEmpty() && !items.contains(e)) items.add(e);
         }
@@ -4834,7 +5024,7 @@ public class ImeService extends InputMethodService {
             t.setIncludeFontPadding(false);
             t.setBackground(pressBg(0x00000000, TINT, 10));
             t.setLayoutParams(new LinearLayout.LayoutParams(
-                    dp(TopBarLogic.IDLE_EMOJI_W_DP), dp(34)));
+                    dp(TopBarLogic.IDLE_EMOJI_W_DP), dp(Theme.CAND_TOUCH_H_DP)));
             t.setOnClickListener(v -> {
                 vibrate();
                 commitText(e);
@@ -4937,7 +5127,7 @@ public class ImeService extends InputMethodService {
                 : expand ? IconView.MENU_EXPAND : IconView.MENU;
         candExpandIcon.setType(type);
         candExpandIcon.setColor(voice
-                ? (polishBusy ? MUTED : BLUE_DEEP) : 0xFF42597A);
+                ? (polishBusy ? MUTED : BLUE_DEEP) : ICON);
         candExpandBtn.setContentDescription(voice
                 ? (voiceNoticeSettings && !polishBusy && polishPreview == null
                         ? "去设置开启云端优化" : "用云端 API 优化这段话")
@@ -4945,10 +5135,50 @@ public class ImeService extends InputMethodService {
                 : expand ? "展开全部候选" : "更多");
     }
 
+    /** 长语音才把顶栏两排打通成约五排滚动块;短文本/打字恢复两排原高。 */
+    private void applyVoiceBarExpanded(boolean expanded) {
+        int want = expanded ? TopBarLogic.voiceBlockHeightDp()
+                : TopBarLogic.TOPBAR_DP;
+        if (voiceTopBarH != want) {
+            voiceTopBarH = want;
+            if (topBarFrame != null) {
+                ViewGroup.LayoutParams lp = topBarFrame.getLayoutParams();
+                if (lp != null) {
+                    lp.height = dp(want);
+                    topBarFrame.setLayoutParams(lp);
+                }
+            }
+        }
+        if (topMiddleBox != null) {
+            topMiddleBox.setVisibility(expanded ? View.GONE : View.VISIBLE);
+        }
+        if (voiceScroll != null) {
+            voiceScroll.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void collapseVoiceBar() {
+        boolean wasExpanded = voiceTopBarH != TopBarLogic.TOPBAR_DP
+                || (voiceScroll != null
+                && voiceScroll.getVisibility() == View.VISIBLE);
+        if (!wasExpanded) return;
+        applyVoiceBarExpanded(false);
+        if (voiceScrollBox != null) voiceScrollBox.removeAllViews();
+    }
+
     private void addVoiceRows() {
         int screenDp = (int) (getResources().getDisplayMetrics().widthPixels
                 / getResources().getDisplayMetrics().density);
         int avail = TopBarLogic.rowContentAvailDp(screenDp, 0);
+        // 长语音(原文或优化结果超过两排)才展开约五排上下滑看全文;
+        // 优化中/提示/占位文案不算长文本,保持两排不跳。
+        boolean expanded = TopBarLogic.voiceNeedsExpand(voiceText,
+                polishPreview, Math.max(1, avail - 20));
+        applyVoiceBarExpanded(expanded);
+        if (expanded) {
+            buildExpandedVoiceBlock();
+            return;
+        }
         // 上排:原文
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
@@ -4995,7 +5225,7 @@ public class ImeService extends InputMethodService {
             result.setOnClickListener(v -> applyPolish());
         } else if (voiceNotice != null) {
             result.setText(voiceNotice);
-            result.setTextColor(voiceNoticeSettings ? 0xFFC93B3B : MUTED);
+            result.setTextColor(voiceNoticeSettings ? DANGER : MUTED);
             result.setTextSize(13.5f);
         } else {
             result.setText("点右下图标优化,结果显示在这里");
@@ -5007,6 +5237,55 @@ public class ImeService extends InputMethodService {
                 dp(Math.max(60, avail)), dp(34));
         bp.setMargins(dp(2), 0, dp(2), 0);
         candidateRow2.addView(bottom, bp);
+    }
+
+    /** 展开态内容:原文+优化结果整段不截断,块内上下滑动看全文。 */
+    private void buildExpandedVoiceBlock() {
+        if (voiceScrollBox == null) return;
+        voiceScrollBox.removeAllViews();
+        TextView orig = new TextView(this);
+        orig.setText(voiceText);
+        orig.setTextColor(INK);
+        orig.setTextSize(TopBarLogic.VOICE_TEXT_SP);
+        orig.setLineSpacing(dp(1), 1f);
+        orig.setIncludeFontPadding(false);
+        orig.setGravity(Gravity.CENTER_VERTICAL);
+        orig.setPadding(dp(10), dp(2), dp(4), dp(2));
+        orig.setContentDescription("语音识别原文,已上屏,上下滑动看全文");
+        voiceScrollBox.addView(orig, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView result = new TextView(this);
+        result.setLineSpacing(dp(1), 1f);
+        result.setIncludeFontPadding(false);
+        result.setGravity(Gravity.CENTER_VERTICAL);
+        result.setPadding(dp(10), dp(2), dp(6), dp(2));
+        if (polishBusy) {
+            result.setText("优化中…");
+            result.setTextColor(MUTED);
+            result.setTextSize(14);
+        } else if (polishPreview != null) {
+            result.setText(polishPreview);
+            result.setTextColor(BLUE_DEEP);
+            result.setTextSize(TopBarLogic.VOICE_TEXT_SP);
+            result.setTypeface(TF_MEDIUM);
+            result.setBackground(pressBg(0x00000000, TINT, 10));
+            result.setContentDescription("优化结果,点按替换上屏");
+            result.setOnClickListener(v -> applyPolish());
+        } else if (voiceNotice != null) {
+            result.setText(voiceNotice);
+            result.setTextColor(voiceNoticeSettings ? DANGER : MUTED);
+            result.setTextSize(13.5f);
+        } else {
+            result.setText("点右下图标优化,结果显示在这里");
+            result.setTextColor(MUTED);
+            result.setTextSize(13.5f);
+        }
+        voiceScrollBox.addView(result, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (voiceScroll != null) voiceScroll.scrollTo(0, 0);
     }
 
     /** 点右下优化图标:没开/没填 Key 先在下排提示去设置,不直接发请求。 */
@@ -5035,6 +5314,7 @@ public class ImeService extends InputMethodService {
         vibrate();
         String original = voiceText;
         String corrected = polishPreview;
+        clearVoiceEditWatch(); // 云端优化替换不算用户改错,不学
         polishTracker.invalidate();
         polishBusy = false;
         polishPreview = null;
@@ -5045,6 +5325,9 @@ public class ImeService extends InputMethodService {
                 && original.equals(before)) {
             ic.deleteSurroundingText(original.length(), 0);
             ic.commitText(corrected, 1);
+            if (!isPasswordField()) {
+                voiceContextCache.replaceTail(original, corrected);
+            }
             // 上排换成优化文,下排报已上屏,双行留着可再优化
             voiceText = corrected;
             voiceNotice = "已替换上屏";
@@ -5253,6 +5536,15 @@ public class ImeService extends InputMethodService {
 
     /** 空格键:短按=空格/选首选;长按约300ms开始录音,松手识别,上滑松手取消。 */
     private void onSpaceKey(int gesture) {
+        try {
+            onSpaceKeyInner(gesture);
+        } catch (Throwable t) {
+            CrashLog.write(this, "voice-space", t);
+            showVoiceErrorBubble("语音启动出错", "日志在设置-数据页");
+        }
+    }
+
+    private void onSpaceKeyInner(int gesture) {
         switch (gesture) {
             case 0: onSpace(); break;
             case 3: startVoiceFromSpace(); break;
@@ -5265,19 +5557,45 @@ public class ImeService extends InputMethodService {
     }
 
     private void startVoiceFromSpace() {
-        if (recording) return;
+        if (recording) {
+            // 录音线程已死/超时还没停=状态卡死,重置后继续,
+            // 不能静默 return 让长按永远没反应
+            Thread t = recordThread;
+            boolean stuck = t == null || !t.isAlive()
+                    || System.currentTimeMillis() - recordStartMs > 70000;
+            CrashLog.event(this, "voice-start",
+                    "已在录音 stuck=" + stuck);
+            if (!stuck) {
+                showVoiceErrorBubble("已在录音", "松手识别,上滑取消");
+                return;
+            }
+            recording = false;
+            tailCapture = false;
+            recordThread = null;
+            VoiceEarlyRecognizer old = voiceEarly;
+            voiceEarly = null;
+            if (old != null) old.cancel();
+            clearRecordUi();
+        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
+            CrashLog.event(this, "voice-start", "无麦克风权限");
             Toast.makeText(this, "先在设置里给麦克风权限", Toast.LENGTH_LONG).show();
             openSettings();
             return;
         }
         if (!voice.modelReady()) {
-            Toast.makeText(this, "语音模型还没下载,去设置里下载(约319MB)",
+            CrashLog.event(this, "voice-start", "模型未就绪 tier="
+                    + voice.effectiveTier());
+            Toast.makeText(this, "语音模型还没下载,去设置里下载",
                     Toast.LENGTH_LONG).show();
             openSettings();
             return;
         }
+        CrashLog.event(this, "voice-start",
+                "开始录音 tier=" + voice.effectiveTier());
+        // 闲置被释放后长按说话也能边录边后台重建识别器,不白等
+        voice.prewarm();
         flushComposition(true);
         invalidatePolish();
         startRecording();
@@ -5293,6 +5611,8 @@ public class ImeService extends InputMethodService {
             recorder = openRecorder(MediaRecorder.AudioSource.MIC, minBuf);
         }
         if (recorder == null) {
+            CrashLog.event(this, "voice-record",
+                    "AudioRecord 打不开 minBuf=" + minBuf);
             showVoiceErrorBubble("麦克风打不开", "可能被别的 App 占用");
             return;
         }
@@ -5304,7 +5624,36 @@ public class ImeService extends InputMethodService {
         recordMaxPeak = 0;
         recordError = false;
         recordStartMs = System.currentTimeMillis();
+        voiceReleaseMs = 0;
         recordCancelArmed = false;
+        // 动态热词的话题来源在开录时就定下:优先最近约 100 字输出缓存,
+        // 再并光标前文本+上一句语音/上屏词;密码框不读不记。后台提前识别
+        // 与松手后的末段识别用同一份上下文。
+        boolean password = isPasswordField();
+        String beforeCursor = password ? null : textBeforeCursor(120);
+        String cached = password ? "" : voiceContextCache.text();
+        recordVoiceCache = cached;
+        recordVoiceContext = VoiceContextCache.composeContext(
+                cached, beforeCursor, voiceText, lastCommitted);
+        final String earlyContext = recordVoiceContext;
+        final String earlyCache = cached;
+        final VoiceEarlyRecognizer early = new VoiceEarlyRecognizer(
+                (segSamples, idx) -> {
+                    long t0 = System.currentTimeMillis();
+                    // 分段已由切段器按静音切好并留了余量,不再过第二遍
+                    // VAD 裁剪:Silero 会把段内小声词裁掉再拼,识别就
+                    // 截断/错字,拼完还被当可信结果。整段音频的 VAD
+                    // 拒识守卫在松手后照旧跑。
+                    String s = voice.transcribe(segSamples, segSamples,
+                            earlyContext, earlyCache);
+                    CrashLog.event(this, "voice-asr", "分段识别 index=" + idx
+                            + " samples=" + segSamples.length
+                            + " decodeMs=" + (System.currentTimeMillis() - t0)
+                            + " textLen=" + s.length());
+                    return s;
+                });
+        voiceEarly = early;
+        early.start();
         vibrate();
         updateCandidates(); // 录音态第二行清空,不留最近表情
         refreshRecordUi();
@@ -5314,6 +5663,9 @@ public class ImeService extends InputMethodService {
                 rec.startRecording();
                 if (rec.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
                     recordError = true; // 被占用时可能初始化成功但录不起来
+                    CrashLog.event(this, "voice-record",
+                            "startRecording 后状态异常 state="
+                                    + rec.getRecordingState());
                 }
                 short[] buf = new short[800]; // 50ms 一读,电平显示跟手
                 while (recording) {
@@ -5337,8 +5689,12 @@ public class ImeService extends InputMethodService {
                                 recordLen += copy;
                             }
                         }
+                        // 流式切段:静音停顿切出的完整段交给后台先识别,不上屏
+                        early.accept(buf, 0, n);
                     } else if (n < 0) {
                         recordError = true;
+                        CrashLog.event(this, "voice-record",
+                                "read 出错 code=" + n);
                         break;
                     }
                 }
@@ -5534,6 +5890,9 @@ public class ImeService extends InputMethodService {
 
     private void stopRecording(boolean transcribe) {
         if (!recording) return;
+        if (transcribe && voiceReleaseMs == 0) {
+            voiceReleaseMs = System.currentTimeMillis();
+        }
         // 松手多录 300ms 收字尾:人说话和松手几乎同时,立刻停会切尾字。
         // 界面先切「识别中」,录音线程继续收尾巴,到点再真停。
         if (transcribe && !tailCapture
@@ -5553,19 +5912,31 @@ public class ImeService extends InputMethodService {
     private void doStopRecording(boolean transcribe) {
         if (!recording) return;
         recording = false;
+        tailCapture = false;
         long heldMs = System.currentTimeMillis() - recordStartMs;
         Thread t = recordThread;
         recordThread = null;
+        VoiceEarlyRecognizer early = voiceEarly;
+        voiceEarly = null;
         if (!transcribe) {
+            // 上滑取消:丢弃全部后台提前识别结果与队列,不上屏
+            if (early != null) early.cancel();
             clearRecordUi();
             updateCandidates();
             setStatus("");
+            voice.scheduleIdleRelease();
+            CrashLog.event(this, "voice-stop", "cancelled heldMs=" + heldMs);
             return;
         }
+        CrashLog.event(this, "voice-stop", "heldMs=" + heldMs
+                + " recordError=" + recordError);
         if (heldMs < 500) {
+            if (early != null) early.cancel();
             clearRecordUi();
             updateCandidates();
-            setStatus(""); // 太短不提示,顶栏保持原样
+            voice.scheduleIdleRelease();
+            // 以前静默:按了松手什么都没有,像没反应。明说太短
+            showVoiceErrorBubble("太短了", "按住空格说话,松手识别");
             return;
         }
         main.removeCallbacks(recordTicker);
@@ -5576,55 +5947,137 @@ public class ImeService extends InputMethodService {
         showRecognizingBubble();
         updateCandidates();
         // 表情搜索/密码框不加本地标点(搜索词/口令加句号只会碍事)
-        final boolean punctOk = !emojiSearchMode && !isPasswordField();
+        final boolean punctOk = !emojiSearchMode && !isPasswordField()
+                && VoiceTier.needsLocalPunct(voice.effectiveTier());
+        final String voiceContext = recordVoiceContext;
+        final String voiceCache = recordVoiceCache;
+        final VoiceEarlyRecognizer earlySession = early;
         new Thread(() -> {
+            long t0 = System.currentTimeMillis();
+            boolean earlyCancelled = false;
             try {
                 if (t != null) t.join(3000);
+                long joinMs = System.currentTimeMillis() - t0;
                 float[] samples;
                 synchronized (recordBuf) {
                     samples = new float[recordLen];
                     for (int i = 0; i < recordLen; i++) samples[i] = recordBuf[i] / 32768f;
                 }
+                CrashLog.event(this, "voice-asr", "samples="
+                        + samples.length + " peak="
+                        + String.format(java.util.Locale.CHINA, "%.4f",
+                                recordMaxPeak)
+                        + " recordError=" + recordError
+                        + " joinMs=" + joinMs);
                 if (samples.length < 8000) { // 不足 0.5 秒不识别
+                    if (earlySession != null) earlySession.cancel();
+                    earlyCancelled = true;
                     main.post(() -> {
                         clearRecordUi();
-                        if (recordError) {
-                            showVoiceErrorBubble("麦克风被占用或没声音",
-                                    "检查别的 App 是否在录音");
-                        } else {
-                            setStatus("");
-                        }
+                        showVoiceErrorBubble(
+                                recordError ? "麦克风被占用或没声音"
+                                        : "没收到足够声音",
+                                "检查别的 App 是否在录音");
+                        voice.scheduleIdleRelease();
                     });
                     return;
                 }
+                // 先收尾后台分段:等已切出的完整段识别完(只取结果,不上屏);
+                // 最后一截留到松手后识别
+                float[] tail = null;
+                List<String> done = new ArrayList<>();
+                int expectedSegments = 0;
+                boolean earlyComplete = true;
+                if (earlySession != null) {
+                    tail = earlySession.finish();
+                    earlySession.awaitCompleted(EARLY_AWAIT_MS);
+                    earlyComplete = earlySession.isComplete();
+                    expectedSegments = earlySession.segmentCount();
+                    done = earlySession.results();
+                }
+                long earlyMs = System.currentTimeMillis() - t0;
                 // 先 VAD:Silero 切段优先,没下/失败退能量 VAD 裁静音
                 // (原样电平,不放大);没语音就不送识别,
                 // 免得 Paraformer 对底噪幻听出「没有没有…」
+                long vadStart = System.currentTimeMillis();
                 VoiceVad.Result vad = voice.processVad(samples);
+                long vadMs = System.currentTimeMillis() - vadStart;
+                CrashLog.event(this, "voice-vad", "reject=" + vad.reject
+                        + " kept=" + (vad.samples == null ? 0
+                                : vad.samples.length)
+                        + " vadMs=" + vadMs);
                 if (vad.reject != VoiceVad.Reject.NONE) {
                     boolean micSilent =
                             vad.reject == VoiceVad.Reject.MIC_SILENT;
                     main.post(() -> {
                         clearRecordUi();
-                        if (micSilent) {
-                            showVoiceErrorBubble("麦克风被占用或没声音",
-                                    "检查别的 App 是否在录音");
-                        } else {
-                            setStatus(""); // 太短/没听清不提示
-                        }
+                        showVoiceErrorBubble(
+                                micSilent ? "麦克风被占用或没声音"
+                                        : "没听清",
+                                micSilent ? "检查别的 App 是否在录音"
+                                        : "靠近一点再说一次");
+                        voice.scheduleIdleRelease();
                     });
                     return;
                 }
-                String raw = voice.transcribe(vad.samples);
+                // 已完成分段 + 松手后只识别最后一截,再按标点/空格规则拼接
+                List<String> parts = new ArrayList<>();
+                for (String s : done) {
+                    if (s != null && !s.isEmpty()) parts.add(s);
+                }
+                String tailText = "";
+                if (tail != null && tail.length > 0) {
+                    long tt0 = System.currentTimeMillis();
+                    // 末段同理不二次 VAD 裁剪,小声字尾别被裁没;
+                    // 识别为空仍触发整段兜底,不拼半截
+                    tailText = voice.transcribe(tail, tail,
+                            voiceContext, voiceCache);
+                    CrashLog.event(this, "voice-asr", "末段识别 samples="
+                            + tail.length
+                            + " decodeMs=" + (System.currentTimeMillis() - tt0)
+                            + " textLen=" + tailText.length());
+                }
+                if (!tailText.isEmpty()) parts.add(tailText);
+                boolean tailPresent = tail != null && tail.length > 0;
+                // 分段结果对不上(超时/跳段/空段/末段没出字)一律不拼半截,
+                // 整段兜底重识别:宁可慢一点,也不能丢段
+                boolean stitchOk = earlySession == null
+                        || VoiceSegmentCheck.trustStitch(done, expectedSegments,
+                                earlyComplete, earlySession.isCancelled(),
+                                tailPresent, tailText);
+                String raw = stitchOk ? VoiceStitch.join(parts) : "";
+                long stitchMs = System.currentTimeMillis() - t0;
+                CrashLog.event(this, "voice-asr", "分段完成 done=" + done.size()
+                        + " expected=" + expectedSegments
+                        + " complete=" + earlyComplete
+                        + " stitchOk=" + stitchOk
+                        + " tailLen=" + tailText.length()
+                        + " earlyMs=" + earlyMs + " stitchMs=" + stitchMs
+                        + " textLen=" + raw.length());
+                if (!stitchOk || raw.isEmpty()) {
+                    // 分段缺段/空段/没出字:整段兜底识别,不丢内容
+                    long fb0 = System.currentTimeMillis();
+                    raw = voice.transcribe(vad.samples, samples,
+                            voiceContext, voiceCache);
+                    CrashLog.event(this, "voice-asr", "整段兜底 decodeMs="
+                            + (System.currentTimeMillis() - fb0)
+                            + " textLen=" + raw.length());
+                }
+                CrashLog.event(this, "voice-asr",
+                        "识别完成 textLen=" + raw.length());
                 if (VoiceVad.isHallucination(raw, vad)) {
                     main.post(() -> {
                         clearRecordUi();
-                        setStatus(""); // 没听清不提示
+                        showVoiceErrorBubble("没听清", "再说一次");
+                        voice.scheduleIdleRelease();
                     });
                     return;
                 }
-                // 领域热词后纠错(Paraformer 不支持模型热词,只能文字层纠)
-                raw = VoiceCorrect.correct(raw, engine);
+                // 同音纠错学习 + 领域/学过词后纠错(Paraformer 不支持模型
+                // 热词,只能文字层纠)
+                java.util.Map<String, Integer> fixes = setLearnOn
+                        ? Prefs.voiceFix(this) : null;
+                raw = VoiceCorrect.correct(raw, engine, fixes);
                 // 本地标点加在原文上(模型没下/已带标点则原样);
                 // 云端优化在四行区拿带标点的原文继续,不冲突
                 if (punctOk) raw = VoicePunct.add(this, raw);
@@ -5632,18 +6085,32 @@ public class ImeService extends InputMethodService {
                 main.post(() -> {
                     clearRecordUi();
                     if (text.isEmpty()) {
-                        setStatus(""); // 没听清不提示
+                        showVoiceErrorBubble("没听清", "再说一次");
+                        CrashLog.event(this, "voice-asr", "出字失败 totalMs="
+                                + (System.currentTimeMillis() - voiceReleaseMs));
                     } else if (emojiSearchMode || translateMode.isActive()
                             || isPasswordField()) {
                         // 表情搜索/翻译/密码框:照旧直接进查询串/原文
                         // 缓冲/输入框,不出语音四行、不走云端优化
                         commitText(text);
                         setStatus("");
+                        CrashLog.event(this, "voice-asr", "出字完成 totalMs="
+                                + (System.currentTimeMillis() - voiceReleaseMs)
+                                + " textLen=" + text.length());
                     } else {
                         // 原文直接上屏并显示上排(两行),下排留给
                         // 优化结果,点右下图标才走云端
                         InputConnection ic = getCurrentInputConnection();
-                        if (ic != null) ic.commitText(text, 1);
+                        if (ic != null) {
+                            String anchor = textBeforeCursor(8);
+                            ic.commitText(text, 1);
+                            if (!isPasswordField()) {
+                                voiceContextCache.append(text);
+                                beginVoiceEditWatch(text, anchor);
+                            } else {
+                                clearVoiceEditWatch();
+                            }
+                        }
                         voiceText = text;
                         polishPreview = null;
                         polishBusy = false;
@@ -5651,9 +6118,16 @@ public class ImeService extends InputMethodService {
                         voiceNoticeSettings = false;
                         setStatus("");
                         updateCandidates();
+                        CrashLog.event(this, "voice-asr", "出字完成 totalMs="
+                                + (System.currentTimeMillis() - voiceReleaseMs)
+                                + " textLen=" + text.length());
                     }
+                    voice.scheduleIdleRelease();
                 });
             } catch (Throwable e) {
+                if (earlySession != null && !earlyCancelled) {
+                    try { earlySession.cancel(); } catch (Throwable ignored) {}
+                }
                 CrashLog.write(this, "voice-asr", e);
                 String msg = e.getMessage();
                 String detail = msg == null ? e.toString() : msg;
@@ -5664,9 +6138,98 @@ public class ImeService extends InputMethodService {
                 main.post(() -> {
                     clearRecordUi();
                     showVoiceErrorBubble("识别失败", hint);
+                    voice.scheduleIdleRelease();
                 });
             }
         }, "voice-asr").start();
+    }
+
+    // ---------- 语音纠错学习:用户改掉语音上屏的词后本地记同音映射 ----------
+
+    /** 语音上屏后开始观察用户是否退格/改掉了其中的词(密码框不调用)。 */
+    private void beginVoiceEditWatch(String text, String anchor) {
+        if (text == null || text.isEmpty() || isPasswordField()) {
+            clearVoiceEditWatch();
+            return;
+        }
+        main.removeCallbacks(voiceEditFinalizeRunnable);
+        voiceEditOriginal = text;
+        voiceEditAnchor = anchor == null ? "" : anchor;
+        voiceEditPending = null;
+    }
+
+    private void clearVoiceEditWatch() {
+        main.removeCallbacks(voiceEditFinalizeRunnable);
+        voiceEditOriginal = null;
+        voiceEditAnchor = null;
+        voiceEditPending = null;
+    }
+
+    /**
+     * 看光标前文本是否还把语音原文改成了别的:只在改掉之后停顿约 1.2 秒
+     * 或切框/收起键盘时把差异片段记成同音映射,中间退格状态不学。
+     */
+    private void checkVoiceEditWatch() {
+        String original = voiceEditOriginal;
+        if (original == null) return;
+        if (isPasswordField()) {
+            clearVoiceEditWatch();
+            return;
+        }
+        if (recording || composition.length() > 0 || translateMode.isActive()
+                || emojiSearchMode || clipSearchMode) return;
+        String before = textBeforeCursor(original.length()
+                + (voiceEditAnchor == null ? 0 : voiceEditAnchor.length()) + 24);
+        if (before == null) return;
+        String seg;
+        String anchor = voiceEditAnchor == null ? "" : voiceEditAnchor;
+        if (anchor.isEmpty()) {
+            seg = before;
+        } else {
+            int idx = before.lastIndexOf(anchor);
+            if (idx < 0) {
+                finalizeVoiceEdit();
+                clearVoiceEditWatch();
+                return;
+            }
+            seg = before.substring(idx + anchor.length());
+        }
+        if (seg.startsWith(original)) {
+            if (!seg.equals(original)) {
+                // 原文没改、只是在后面继续打字:不算改错
+                clearVoiceEditWatch();
+            }
+            return;
+        }
+        if (original.startsWith(seg)) {
+            // 还在逐字退格中,等真正打出改后的词
+            voiceEditPending = null;
+            main.removeCallbacks(voiceEditFinalizeRunnable);
+            return;
+        }
+        String[] pair = VoiceLearning.diffPair(original, seg);
+        if (pair == null) {
+            voiceEditPending = null;
+            main.removeCallbacks(voiceEditFinalizeRunnable);
+            return;
+        }
+        voiceEditPending = pair;
+        main.removeCallbacks(voiceEditFinalizeRunnable);
+        main.postDelayed(voiceEditFinalizeRunnable, 1200);
+    }
+
+    /** 防抖到点/收起键盘:把待学同音纠错写入本地(只记长度日志)。 */
+    private void finalizeVoiceEdit() {
+        String[] p = voiceEditPending;
+        voiceEditPending = null;
+        if (p == null || p[0].equals(p[1]) || isPasswordField() || !setLearnOn) {
+            return;
+        }
+        Prefs.learnVoiceFix(this, p[0], p[1]);
+        CrashLog.event(this, "voice-fix", "learned wrongLen="
+                + p[0].length() + " rightLen=" + p[1].length());
+        voiceEditOriginal = null;
+        voiceEditAnchor = null;
     }
 
     // ---------- 键 ----------
@@ -5687,8 +6250,8 @@ public class ImeService extends InputMethodService {
         float x = cx - width / 2f;
         for (int i = 0; i < segs; i++) {
             paint.setColor(i < filled
-                    ? (alert ? 0xFFC93B3B : BLUE)
-                    : (alert ? 0xFFF0CFCF : FUNC));
+                    ? (alert ? DANGER : BLUE)
+                    : (alert ? Theme.mix(DANGER, KEY_FACE, 0.82) : FUNC));
             canvas.drawRoundRect(new RectF(x, cy - segH / 2f,
                     x + segW, cy + segH / 2f), segH / 2f, segH / 2f, paint);
             x += segW + gap;
@@ -5723,11 +6286,16 @@ public class ImeService extends InputMethodService {
         private final Paint cellPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint selPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        // 上屏文字(已按简繁转换)与格框/字高都按帧复用,不在 onDraw 里
+        // 每格重新转换/新建 RectF(繁体中尤其重)
+        private String[] labels = new String[0];
+        private final RectF cellRect = new RectF();
+        private final Paint.FontMetrics cellFm = new Paint.FontMetrics();
 
         CandGridView() {
             super(ImeService.this);
             textPaint.setTextAlign(Paint.Align.CENTER);
-            cellPaint.setColor(0xFFF8FBFE);
+            cellPaint.setColor(CARD);
             linePaint.setStyle(Paint.Style.STROKE);
             linePaint.setColor(LINE);
             selPaint.setColor(BLUE_DEEP);
@@ -5741,9 +6309,11 @@ public class ImeService extends InputMethodService {
                     .widthPixels / getResources().getDisplayMetrics().density);
             int avail = screenDp - 12;
             widthsDp = new int[items.size()];
+            labels = new String[items.size()];
             for (int i = 0; i < items.size(); i++) {
+                labels[i] = maybeTraditional(items.get(i).text);
                 widthsDp[i] = CandidateLayout.estWidthDp(
-                        maybeTraditional(items.get(i).text), setCandSizeSp) + 6;
+                        labels[i], setCandSizeSp) + 6;
             }
             rows.clear();
             int i = 0;
@@ -5782,6 +6352,7 @@ public class ImeService extends InputMethodService {
             int height = getHeight();
             int rowH = dp(46), cellH = dp(42);
             int firstRow = Math.max(0, (scrollY - dp(6)) / rowH);
+            textPaint.getFontMetrics(cellFm);
             for (int r = firstRow; r < rows.size(); r++) {
                 int rowTop = dp(6) + r * rowH - scrollY;
                 if (rowTop > height) break;
@@ -5790,18 +6361,19 @@ public class ImeService extends InputMethodService {
                 float x = dp(6);
                 for (int j = 0; j < row[1]; j++) {
                     int idx = row[0] + j;
+                    if (idx >= labels.length) break;
                     float w = dp(widthsDp[idx]) - dp(4);
-                    RectF rect = new RectF(x + dp(2), rowTop + dp(2),
+                    RectF rect = cellRect;
+                    rect.set(x + dp(2), rowTop + dp(2),
                             x + dp(2) + w, rowTop + dp(2) + cellH);
                     cellPaint.setColor(idx == pressedIdx ? FUNC_PRESSED
-                            : 0xFFF8FBFE);
+                            : CARD);
                     canvas.drawRoundRect(rect, dp(8), dp(8), cellPaint);
                     canvas.drawRoundRect(rect, dp(8), dp(8), linePaint);
                     textPaint.setColor(idx == 0 ? BLUE_DEEP : INK);
-                    Paint.FontMetrics fm = textPaint.getFontMetrics();
-                    String label = maybeTraditional(items.get(idx).text);
+                    String label = labels[idx];
                     canvas.drawText(label, rect.centerX(),
-                            rect.centerY() - (fm.ascent + fm.descent) / 2f,
+                            rect.centerY() - (cellFm.ascent + cellFm.descent) / 2f,
                             textPaint);
                     if (idx == 0) { // 首选下划线,宽随字宽钳在格内
                         float lw = Math.min(textPaint.measureText(label),
@@ -6260,6 +6832,309 @@ public class ImeService extends InputMethodService {
     }
 
     /**
+     * 符号自绘网格(0.0.59):六大段连续滚动,固定 8 列、格高 40dp、
+     * 段头 17dp。只画可见行、按坐标命中触摸,打开/切排序/长按固定
+     * 只换数据列表不重建 View——旧版每次打开逐符号建 FrameLayout+
+     * TextView(上百个)挂在 ScrollView 里,主线程卡一会儿。
+     * 点符号上屏留在面板可连发;长按固定/取消(蓝点标记);分类
+     * 滚动高亮跟随,点分类平滑定位。
+     */
+    class SymbolGridView extends View {
+
+        private List<String> titles = new ArrayList<>();
+        private List<List<String>> sections = new ArrayList<>();
+        private int[] tops = new int[0];   // 每段 top(px)
+        private int totalH;
+        private int scrollY;
+        private int curCat = -1;
+        private java.util.function.Consumer<String> onPick;
+        private java.util.function.Consumer<String> onLongPick;
+        private java.util.function.IntConsumer onCatChanged;
+        private java.util.Set<String> pinned = new java.util.HashSet<>();
+        private final Paint pinPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint headerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint pressPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float singlePx;   // 单字符像素字号(19sp)
+        private final float multiPx;    // 多字符像素字号(14sp)
+        private final Paint.FontMetrics fmSingle;
+        private final Paint.FontMetrics fmMulti;
+        private boolean longPressed;
+        private final OverScroller scroller = new OverScroller(ImeService.this);
+        private VelocityTracker velocity;
+        private float downX, downY, lastY;
+        private boolean dragging;
+        private int pressedSec = -1, pressedIdx = -1;
+        private final Runnable longPressRun = () -> {
+            if (!dragging && pressedSec >= 0 && onLongPick != null) {
+                longPressed = true;
+                onLongPick.accept(sections.get(pressedSec).get(pressedIdx));
+            }
+        };
+
+        SymbolGridView() {
+            super(ImeService.this);
+            float scaled = getResources().getDisplayMetrics().scaledDensity;
+            headerPaint.setTextSize(11 * scaled);
+            headerPaint.setColor(MUTED);
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            textPaint.setColor(INK);
+            singlePx = 19 * scaled;
+            multiPx = 14 * scaled;
+            textPaint.setTextSize(singlePx);
+            fmSingle = textPaint.getFontMetrics();
+            textPaint.setTextSize(multiPx);
+            fmMulti = textPaint.getFontMetrics();
+            textPaint.setTextSize(singlePx);
+            pressPaint.setColor(TINT);
+            pinPaint.setColor(BLUE);
+            setWillNotDraw(false);
+        }
+
+        void setOnPick(java.util.function.Consumer<String> p) { onPick = p; }
+        void setOnLongPick(java.util.function.Consumer<String> p) {
+            onLongPick = p;
+        }
+        void setPinned(java.util.Set<String> pins) {
+            pinned = pins == null ? new java.util.HashSet<>() : pins;
+            invalidate();
+        }
+        void setOnCatChanged(java.util.function.IntConsumer c) {
+            onCatChanged = c;
+        }
+
+        private int headerH() { return dp(17); }
+        private int cellH() { return dp(40); }
+        private int perRow() { return 8; }
+
+        private int sectionHeight(int sec) {
+            int rows = (sections.get(sec).size() + perRow() - 1) / perRow();
+            return headerH() + rows * cellH();
+        }
+
+        void setSections(List<String> titles, List<List<String>> sections) {
+            this.titles = titles;
+            this.sections = sections;
+            tops = new int[titles.size()];
+            int top = dp(2);
+            for (int sec = 0; sec < titles.size(); sec++) {
+                tops[sec] = top;
+                top += sectionHeight(sec);
+            }
+            totalH = top + dp(58); // 底部留白避悬浮退格
+            scrollY = clampScroll(scrollY);
+            curCat = -1;
+            notifyCat();
+            invalidate();
+        }
+
+        private int maxScroll() {
+            return Math.max(0, totalH - getHeight());
+        }
+
+        private int clampScroll(int y) {
+            return Math.max(0, Math.min(maxScroll(), y));
+        }
+
+        void scrollToTop() {
+            scroller.abortAnimation();
+            scrollY = 0;
+            notifyCat();
+            invalidate();
+        }
+
+        void smoothToCat(int cat) {
+            if (cat < 0 || cat >= tops.length) return;
+            int target = clampScroll(tops[cat]);
+            scroller.startScroll(0, scrollY, 0, target - scrollY, 260);
+            postInvalidateOnAnimation();
+        }
+
+        private void notifyCat() {
+            if (onCatChanged == null || tops.length == 0) return;
+            int cat = 0;
+            for (int i = 0; i < tops.length; i++) {
+                if (scrollY + dp(10) >= tops[i]) cat = i;
+            }
+            if (cat != curCat) {
+                curCat = cat;
+                onCatChanged.accept(cat);
+            }
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int ow, int oh) {
+            super.onSizeChanged(w, h, ow, oh);
+            scrollY = clampScroll(scrollY);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            int width = getWidth(), height = getHeight();
+            int cellH = cellH();
+            int perRow = perRow();
+            float cellW = (width - dp(8)) / (float) perRow;
+            Paint.FontMetrics hfm = headerPaint.getFontMetrics();
+            for (int sec = 0; sec < sections.size(); sec++) {
+                int secTop = tops[sec] - scrollY;
+                int secH = sectionHeight(sec);
+                if (secTop + secH < 0 || secTop > height) continue;
+                float hBase = secTop + headerH() / 2f
+                        - (hfm.ascent + hfm.descent) / 2f;
+                canvas.drawText(titles.get(sec), dp(12), hBase, headerPaint);
+                List<String> items = sections.get(sec);
+                int rows = (items.size() + perRow - 1) / perRow;
+                for (int row = 0; row < rows; row++) {
+                    int rowTop = secTop + headerH() + row * cellH;
+                    if (rowTop + cellH < 0 || rowTop > height) continue;
+                    for (int col = 0; col < perRow; col++) {
+                        int idx = row * perRow + col;
+                        if (idx >= items.size()) break;
+                        float left = dp(4) + col * cellW;
+                        if (sec == pressedSec && idx == pressedIdx) {
+                            RectF r = new RectF(left, rowTop,
+                                    left + cellW, rowTop + cellH);
+                            canvas.drawRoundRect(r, dp(10), dp(10),
+                                    pressPaint);
+                        }
+                        String sym = items.get(idx);
+                        boolean multi = sym.length() > 1;
+                        textPaint.setTextSize(multi ? multiPx : singlePx);
+                        Paint.FontMetrics tfm = multi ? fmMulti : fmSingle;
+                        canvas.drawText(sym, left + cellW / 2f,
+                                rowTop + cellH / 2f
+                                        - (tfm.ascent + tfm.descent) / 2f,
+                                textPaint);
+                        if (pinned.contains(sym)) {
+                            canvas.drawCircle(left + cellW - dp(6.5f),
+                                    rowTop + dp(6.5f), dp(2.5f), pinPaint);
+                        }
+                    }
+                }
+            }
+        }
+
+        /** 坐标 -> {段, 下标},没命中返回 null。 */
+        private int[] cellAt(float x, float y) {
+            int contentY = (int) y + scrollY;
+            float cellW = (getWidth() - dp(8)) / (float) perRow();
+            for (int sec = 0; sec < sections.size(); sec++) {
+                int top = tops[sec];
+                if (contentY < top || contentY >= top + sectionHeight(sec)) {
+                    continue;
+                }
+                int relY = contentY - top - headerH();
+                if (relY < 0) return null;
+                int row = relY / cellH();
+                int col = (int) ((x - dp(4)) / cellW);
+                if (col < 0 || col >= perRow()) return null;
+                int idx = row * perRow() + col;
+                if (idx >= sections.get(sec).size()) return null;
+                return new int[]{sec, idx};
+            }
+            return null;
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            int slop = ViewConfiguration.get(ImeService.this)
+                    .getScaledTouchSlop();
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    scroller.abortAnimation();
+                    if (velocity == null) velocity = VelocityTracker.obtain();
+                    else velocity.clear();
+                    velocity.addMovement(e);
+                    downX = e.getX();
+                    downY = lastY = e.getY();
+                    dragging = false;
+                    longPressed = false;
+                    int[] cell = cellAt(downX, downY);
+                    pressedSec = cell == null ? -1 : cell[0];
+                    pressedIdx = cell == null ? -1 : cell[1];
+                    if (pressedSec >= 0 && onLongPick != null) {
+                        postDelayed(longPressRun, 450);
+                    }
+                    if (getParent() != null) {
+                        getParent().requestDisallowInterceptTouchEvent(true);
+                    }
+                    invalidate();
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (velocity != null) velocity.addMovement(e);
+                    float dy = e.getY() - lastY;
+                    if (!dragging && Math.abs(e.getY() - downY) > slop) {
+                        dragging = true;
+                        pressedSec = pressedIdx = -1;
+                        removeCallbacks(longPressRun);
+                    }
+                    if (dragging) {
+                        scrollY = clampScroll(scrollY - (int) dy);
+                        notifyCat();
+                        invalidate();
+                    }
+                    lastY = e.getY();
+                    return true;
+                case MotionEvent.ACTION_UP: {
+                    if (velocity != null) {
+                        velocity.addMovement(e);
+                        velocity.computeCurrentVelocity(1000);
+                    }
+                    if (dragging) {
+                        float vy = velocity == null ? 0
+                                : velocity.getYVelocity();
+                        int minFling = ViewConfiguration.get(ImeService.this)
+                                .getScaledMinimumFlingVelocity();
+                        if (Math.abs(vy) > minFling) {
+                            scroller.fling(0, scrollY, 0, (int) -vy,
+                                    0, 0, 0, maxScroll());
+                            postInvalidateOnAnimation();
+                        }
+                    } else if (pressedSec >= 0 && !longPressed) {
+                        int[] upCell = cellAt(e.getX(), e.getY());
+                        if (upCell != null && upCell[0] == pressedSec
+                                && upCell[1] == pressedIdx && onPick != null) {
+                            onPick.accept(sections.get(pressedSec)
+                                    .get(pressedIdx));
+                        }
+                    }
+                    pressedSec = pressedIdx = -1;
+                    dragging = false;
+                    removeCallbacks(longPressRun);
+                    if (velocity != null) {
+                        velocity.recycle();
+                        velocity = null;
+                    }
+                    invalidate();
+                    return true;
+                }
+                case MotionEvent.ACTION_CANCEL:
+                    pressedSec = pressedIdx = -1;
+                    dragging = false;
+                    removeCallbacks(longPressRun);
+                    if (velocity != null) {
+                        velocity.recycle();
+                        velocity = null;
+                    }
+                    invalidate();
+                    return true;
+                default:
+                    return true;
+            }
+        }
+
+        @Override
+        public void computeScroll() {
+            if (scroller.computeScrollOffset()) {
+                scrollY = clampScroll(scroller.getCurrY());
+                notifyCat();
+                postInvalidateOnAnimation();
+            }
+        }
+    }
+
+    /**
      * 录音气泡:上气泡、下空格是两个圆角矩形,中间像两个泡泡/
      * 液体互相粘连(metaball):各自保持完整圆角感,靠一条液桥
      * 连成一体,液桥两侧是内凹的液面弧线,中间收出腰身。
@@ -6283,7 +7158,7 @@ public class ImeService extends InputMethodService {
 
         /** 气泡状态底色,空格同步用同一份(见 syncSpaceBubbleColor)。 */
         int fillColor() {
-            return alert ? 0xFFFBEAEA : Color.WHITE;
+            return alert ? Theme.mix(DANGER, KEY_FACE, 0.88) : KEY_FACE;
         }
 
         @Override
@@ -6360,7 +7235,7 @@ public class ImeService extends InputMethodService {
             // 轻影+填充:状态色衍生到空格,气泡与空格同底色,
             // 液桥融成一体;收起后空格恢复白键
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(0x1F33506E);
+            paint.setColor(SHADOW);
             canvas.save();
             canvas.clipRect(0, 0, w, h - dp(12)); // 影子止于空格顶面
             canvas.translate(0, dp(2));
@@ -6372,11 +7247,11 @@ public class ImeService extends InputMethodService {
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(Math.max(1f, dp(0.75f)));
             paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setColor(alert ? 0xFFE3A6A6 : FUNC_PRESSED);
+            paint.setColor(alert ? Theme.mix(DANGER, KEY_FACE, 0.55) : FUNC_PRESSED);
             canvas.drawPath(outline, paint);
             paint.setStyle(Paint.Style.FILL);
             paint.setTextAlign(Paint.Align.CENTER);
-            paint.setColor(alert ? 0xFFC93B3B : BLUE_DEEP);
+            paint.setColor(alert ? DANGER : BLUE_DEEP);
             paint.setTextSize(dp(15));
             Paint.FontMetrics fm = paint.getFontMetrics();
             float titleY = level >= 0 ? dp(21) : (body.height() / 2f);
@@ -6386,7 +7261,7 @@ public class ImeService extends InputMethodService {
                 drawLevelBar(canvas, w / 2f, dp(38), dp(120), level, alert);
             }
             if (hint != null && !hint.isEmpty()) {
-                paint.setColor(alert ? 0xFFC93B3B : MUTED);
+                paint.setColor(alert ? DANGER : MUTED);
                 paint.setTextSize(dp(11.5f));
                 fm = paint.getFontMetrics();
                 canvas.drawText(hint, w / 2f,
@@ -6460,6 +7335,7 @@ public class ImeService extends InputMethodService {
         boolean accent; // 动作键(换行):蓝底白字
         boolean space;  // 空格:白底胶囊
         int icon = ICON_NONE;
+        boolean langChinese; // 中英键当前中文(蓝字)
         boolean longPressVoice; // 空格键:长按约300ms开始录音(gesture 3),松手识别(4),上滑取消(5/6/7)
         float labelShiftUpDp; // 键面文字上移量
         float labelTextSize; // >0 时键面字号(上一页/下一页略缩后用 12)
@@ -6480,6 +7356,11 @@ public class ImeService extends InputMethodService {
         private int gesture;
         private boolean pressed;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        // 键面每帧重绘:矩形/图标路径/字高只建一次,onDraw 里 reset 复用
+        private final RectF keyRect = new RectF();
+        private final RectF shadowRect = new RectF();
+        private final Path keyPath = new Path();
+        private final Paint.FontMetrics keyFm = new Paint.FontMetrics();
         private final Handler handler = new Handler(Looper.getMainLooper());
         private final Runnable repeater = new Runnable() {
             @Override
@@ -6528,45 +7409,101 @@ public class ImeService extends InputMethodService {
         @Override
         protected void onDraw(Canvas canvas) {
             float inset = pressed ? dp(1.2f) : dp(0.5f);
-            float r = space ? getHeight() / 2f : dp(8);
-            RectF rect = new RectF(inset, inset, getWidth() - inset,
+            float r = space ? getHeight() / 2f
+                    : (KEY_SHAPE == Theme.SHAPE_CAPSULE
+                    ? getHeight() / 2f : dp(KEY_RADIUS));
+            RectF rect = keyRect;
+            rect.set(inset, inset, getWidth() - inset,
                     getHeight() - inset - (pressed ? 0 : dp(1)));
-            // 极轻底影:键面浮起感,不描边
-            if (!pressed) {
+            // 极轻底影:键面浮起感,不描边(主题/材质包可调)
+            if (!pressed && THEME_SHADOW) {
                 paint.setStyle(Paint.Style.FILL);
-                paint.setColor(0x1F33506E);
-                canvas.drawRoundRect(new RectF(rect.left, rect.top + dp(1.2f),
-                        rect.right, rect.bottom + dp(1.2f)), r, r, paint);
+                paint.setColor(SHADOW);
+                float lift = KEY_LAYER == Theme.LAYER_RAISED
+                        ? dp(1.8f) : (KEY_LAYER == Theme.LAYER_INSET
+                        ? dp(0.8f) : dp(1.2f));
+                shadowRect.set(rect.left, rect.top + lift,
+                        rect.right, rect.bottom + lift);
+                canvas.drawRoundRect(shadowRect, r, r, paint);
             }
             int fill;
             if (accent) fill = pressed ? BLUE_DEEP : BLUE;
             // 气泡可见时空格同气泡底色(液桥一体),盖过按下反馈;
             // 无气泡恢复白键,普通点按才给按下反馈
             else if (space) fill = bubbleColor != 0 ? bubbleColor
-                    : ((pressed && !active) ? KEY_PRESSED : Color.WHITE);
+                    : ((pressed && !active) ? KEY_PRESSED : KEY_FACE);
             else if (active) fill = pressed ? FUNC_PRESSED
-                    : (special ? FUNC : Color.WHITE); // 选中无底色(S2),靠蓝字+下划线
+                    : (special ? FUNC : KEY_FACE); // 选中无底色(S2),靠蓝字+下划线
             else if (pressed) fill = special ? FUNC_PRESSED : KEY_PRESSED;
-            else fill = special ? FUNC : Color.WHITE;
+            else fill = special ? FUNC : KEY_FACE;
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(fill);
+            paint.setShader(null);
+            float keyLift = KEY_LAYER == Theme.LAYER_RAISED ? -0.05f
+                    : (KEY_LAYER == Theme.LAYER_INSET ? -0.04f : 0f);
+            if (KEY_LAYER == Theme.LAYER_RAISED && !pressed
+                    && fill == KEY_FACE) {
+                // 键面微凸:上亮下暗的轻渐变(默认材质 FLAT 不走)
+                paint.setShader(new android.graphics.LinearGradient(
+                        0, rect.top, 0, rect.bottom,
+                        Theme.shift(fill, 0.10f),
+                        Theme.shift(fill, -0.05f),
+                        android.graphics.Shader.TileMode.CLAMP));
+            } else {
+                paint.setColor(keyLift != 0f && fill == KEY_FACE
+                        ? Theme.shift(fill, keyLift) : fill);
+            }
             canvas.drawRoundRect(rect, r, r, paint);
+            paint.setShader(null);
+            // 材质纹理/光泽:叠在键面填充上,默认材质 NONE 无变化
+            if (KEY_TEXTURE != Theme.TEXTURE_NONE) {
+                MaterialTexture.draw(canvas, rect, r, KEY_TEXTURE,
+                        getResources().getDisplayMetrics().density,
+                        MUTED, ON_PRIMARY);
+            }
+            if (KEY_LAYER == Theme.LAYER_INSET && fill == KEY_FACE) {
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(Math.max(1f, dp(0.7f)));
+                paint.setColor(Theme.mix(LINE, 0xFF000000, 0.15f));
+                canvas.drawRoundRect(rect, r, r, paint);
+            }
+            if (KEY_MATERIAL != Theme.MATERIAL_DEFAULT && THEME_OUTLINE) {
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(Math.max(1f, dp(0.8f)));
+                paint.setColor(LINE);
+                canvas.drawRoundRect(rect, r, r, paint);
+            }
+            paint.setStyle(Paint.Style.FILL);
 
             paint.setTextAlign(Paint.Align.CENTER);
             if (label.isEmpty()) {
-                // 空格键:小字只标中/英状态;录音状态在上方
-                // 气泡里,键面不重复显示
-                paint.setColor(recordAlert ? 0xFFC93B3B : MUTED);
-                paint.setTextSize(dp(10.5f));
-                Paint.FontMetrics fm = paint.getFontMetrics();
-                canvas.drawText(sub, getWidth() / 2f,
-                        getHeight() / 2f - (fm.ascent + fm.descent) / 2f,
-                        paint);
+                // 空格键:豆包截图中央波形(自绘竖条,不靠字形);
+                // 录音状态在上方气泡里,键面不重复显示文字
+                paint.setColor(recordAlert ? DANGER : MUTED);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(dp(2.2f));
+                paint.setStrokeCap(Paint.Cap.ROUND);
+                float cx = getWidth() / 2f, cy = getHeight() / 2f;
+                float[] hs = {5f, 9f, 13f, 9f, 5f};
+                for (int i = 0; i < hs.length; i++) {
+                    float x = cx + (i - 2) * dp(6f);
+                    canvas.drawLine(x, cy - dp(hs[i]) / 2f,
+                            x, cy + dp(hs[i]) / 2f, paint);
+                }
+                paint.setStyle(Paint.Style.FILL);
                 return;
             }
             if (icon != ICON_NONE) {
                 drawKeyIcon(canvas, active ? BLUE_DEEP : INK);
                 if (active) drawSelLine(canvas);
+                return;
+            }
+            if (label.equals("中") && sub.equals("英")) {
+                // 豆包截图:中在左上、英在右下,当前语言蓝字
+                paint.setTextSize(dp(13f));
+                paint.setColor(langChinese ? BLUE : MUTED);
+                canvas.drawText("中", getWidth() / 2f - dp(7), getHeight() / 2f - dp(1), paint);
+                paint.setColor(langChinese ? MUTED : BLUE);
+                canvas.drawText("英", getWidth() / 2f + dp(7), getHeight() / 2f + dp(13), paint);
                 return;
             }
             if (!sub.isEmpty()) {
@@ -6578,13 +7515,13 @@ public class ImeService extends InputMethodService {
             }
             String mainText = label;
             boolean letter = label.length() == 1 && Character.isLetter(label.charAt(0));
-            if (letter) mainText = label.toUpperCase(); // 键面大写,点击仍小写/组词
-            paint.setColor(accent ? Color.WHITE
+            // 键面大小写与豆包截图一致:未锁定小写,Shift 锁定才大写
+            paint.setColor(accent ? ON_PRIMARY
                     : (active ? BLUE_DEEP : (gesture != 0 ? BLUE : INK)));
             paint.setTextSize(dp(labelTextSize > 0 ? labelTextSize
                     : (letter ? 18 : (special ? 13 : 16))));
-            Paint.FontMetrics fm = paint.getFontMetrics();
-            float y = getHeight() / 2f - (fm.ascent + fm.descent) / 2f
+            paint.getFontMetrics(keyFm);
+            float y = getHeight() / 2f - (keyFm.ascent + keyFm.descent) / 2f
                     + (sub.isEmpty() ? 0 : dp(2.5f)) - dp(labelShiftUpDp);
             canvas.drawText(mainText, getWidth() / 2f, y, paint);
             if (active && !accent) drawSelLine(canvas);
@@ -6610,7 +7547,8 @@ public class ImeService extends InputMethodService {
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
             paint.setColor(color);
-            Path path = new Path();
+            Path path = keyPath;
+            path.reset();
             if (icon == ICON_SHIFT) {
                 float w = dp(10), h = dp(11);
                 path.moveTo(cx, cy - h);
@@ -6695,9 +7633,16 @@ public class ImeService extends InputMethodService {
                         // 左右滑移光标:横向占优且上下滑手势未先触发
                         // 才接管(不抢上滑符号/下滑大写,不误触打字);
                         // 接管后取消空格长按语音计时,滑多少移多少格
+                        // 空格键门槛抬到 36dp:按住等长按语音时拇指
+                        // 漂移 20dp 就接管横滑并取消长按计时,是
+                        // 「长按没反应」的一条真路径;真想滑光标
+                        // 多滑一点照样触发
                         if (!cursorSwipe && gesture == 0
                                 && CompositionEdit.swipeDominant(
-                                        dx / density, dy / density)) {
+                                        dx / density, dy / density,
+                                        longPressVoice ? 36f
+                                                : CompositionEdit
+                                                        .SWIPE_THRESHOLD_DP)) {
                             cursorSwipe = true;
                             handler.removeCallbacks(longTimer);
                             vibrate();
@@ -6772,11 +7717,14 @@ public class ImeService extends InputMethodService {
         }
 
         void setType(int type) {
+            // 每键都会刷图标:值没变不重绘
+            if (this.type == type) return;
             this.type = type;
             invalidate();
         }
 
         void setColor(int color) {
+            if (this.color == color) return;
             this.color = color;
             invalidate();
         }

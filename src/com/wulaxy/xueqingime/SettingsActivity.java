@@ -18,7 +18,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -30,8 +32,10 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -53,17 +57,44 @@ import java.util.function.Supplier;
  * 阴影叠阴影);页眉纯文字。每个开关/档位都真实生效,没有摆设项。
  */
 public class SettingsActivity extends Activity {
-    // 与键盘同一色板
-    private static final int BLUE = 0xFF2E7CD6;
-    private static final int BLUE_DEEP = 0xFF1F66B8;
-    private static final int INK = 0xFF1B2A3D;
-    private static final int SUB = 0xFF6E84A0;
-    private static final int LINE = 0xFFD8E3F0;
-    private static final int BG = 0xFFEAF2FB;
-    private static final int BUBBLE_STROKE = 0xFFDCE9F7;
-    private static final int TINT = 0xFFE1EDFA;
-    private static final int WARN = 0xFFB7791F;
-    private static final int DANGER = 0xFFC0453E;
+    // 与键盘同一色板:主题可切换,每次进设置页重新装载
+    private int BLUE = Theme.BLUE;
+    private int BLUE_DEEP = Theme.BLUE_DEEP;
+    private int INK = Theme.INK;
+    private int SUB = Theme.MUTED;
+    private int LINE = Theme.LINE;
+    private int BG = Theme.BG;
+    private int BUBBLE_STROKE = Theme.LINE;
+    private int TINT = Theme.TINT;
+    private int WARN = Theme.WARN;
+    private int DANGER = Theme.DANGER;
+    private int KEY_FACE = Theme.KEY_FACE;
+    private int CARD = Theme.CARD;
+    private int ON_PRIMARY = Theme.ON_PRIMARY;
+    private int PAGE_BG = Theme.PAGE_BG;
+    private int FIELD_BG = Theme.FIELD_BG;
+    private int SWITCH_OFF = Theme.SWITCH_OFF;
+    private int ARROW = Theme.ARROW;
+
+    private void assignColors() {
+        BLUE = Theme.BLUE;
+        BLUE_DEEP = Theme.BLUE_DEEP;
+        INK = Theme.INK;
+        SUB = Theme.MUTED;
+        LINE = Theme.LINE;
+        BG = Theme.BG;
+        BUBBLE_STROKE = Theme.LINE;
+        TINT = Theme.TINT;
+        WARN = Theme.WARN;
+        DANGER = Theme.DANGER;
+        KEY_FACE = Theme.KEY_FACE;
+        CARD = Theme.CARD;
+        ON_PRIMARY = Theme.ON_PRIMARY;
+        PAGE_BG = Theme.PAGE_BG;
+        FIELD_BG = Theme.FIELD_BG;
+        SWITCH_OFF = Theme.SWITCH_OFF;
+        ARROW = Theme.ARROW;
+    }
 
     private static final int REQ_EXPORT = 10;
     private static final int REQ_IMPORT = 11;
@@ -73,9 +104,21 @@ public class SettingsActivity extends Activity {
     private TextView enableStatus;
     private TextView currentStatus;
     private TextView micStatus;
+    private TextView voiceComboStatus;
+    private TextView basicTierValue;
+    private TextView enhancedTierValue;
     private TextView modelStatus;
     private Button modelButton;
     private Button modelDeleteButton;
+    private TextView funStatus;
+    private Button funButton;
+    private Button funDeleteButton;
+    private TextView vadStatus;
+    private Button vadButton;
+    private Button vadDeleteButton;
+    private TextView punctStatus;
+    private Button punctButton;
+    private Button punctDeleteButton;
     private TextView modelPartStatus;
     private Button modelPartDeleteButton;
     private TextView davStatus;
@@ -90,7 +133,10 @@ public class SettingsActivity extends Activity {
     private EditText davPass;
     private LinearLayout clipList;
     private TextView crashView;
-    private boolean downloading;
+    // static:退出设置重进是新 Activity,旧下载线程还在跑;
+    // 实例字段会让新页面以为没在下载、再点一次并发写同一残文件。
+    private static boolean downloading;
+    private static String downloadingComponent = "";
     private TextView updateStatus;
     private Button updateButton;
     private UpdateCheck.Release pendingUpdate;
@@ -102,7 +148,30 @@ public class SettingsActivity extends Activity {
     private final List<TextView> settingTabs = new ArrayList<>();
     private int settingPage;
     private LinearLayout currentGroup; // 当前页的行分组容器
+    private LinearLayout currentBody; // 当前二级折叠组内容(说明/输入框/按钮进这里)
+    // 二级折叠组登记:再点当前一级分类整页全展开/全收起
+    private final List<LinearLayout> foldContents = new ArrayList<>();
+    private final List<TextView> foldChevrons = new ArrayList<>();
+    private final List<Integer> foldPages = new ArrayList<>();
+    private boolean settingInitialized;
     private LinearLayout dictList; // 词典分类行容器(排序后重建)
+    // 主题:滑动选预设 + 小键盘预览 + 自定义槽
+    private SwipePickView themePicker;
+    private SwipePickView themeMaterialPicker;
+    private ThemePreviewView themePreview;
+    private LinearLayout customThemeBox;
+    private final EditText[] themeColorFields = new EditText[4];
+    private SeekBar themeRadiusBar;
+    private TextView themeRadiusValue;
+    private TextView themeNote;
+    private int ctPrimary;
+    private int ctBg;
+    private int ctKey;
+    private int ctInk;
+    private int ctRadius = 8;
+    private boolean ctOutline = true;
+    private boolean ctShadow = true;
+    private boolean themeUiBuilding;
     private String versionName() {
         try {
             String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
@@ -119,6 +188,8 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Prefs.loadTheme(this);
+        assignColors();
         CrashLog.install(this);
         // 注意:applySystemBarAppearance 必须在 setContentView 之后,
         // 之前 getInsetsController 会因 DecorView 未建(mDecor=null)
@@ -126,8 +197,9 @@ public class SettingsActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackground(pageBackground());
-        root.setClipChildren(false);
-        root.setClipToPadding(false);
+        // 全页容器一律裁剪到自己边界:此前为保阴影到处关裁剪,
+        // 右侧滚动页的卡片滑动时直接画到页眉/左栏上面(真机截图)。
+        // 阴影改靠各层内边距/外边距留位,不靠关裁剪。
         // targetSdk 35 全面屏:内容会画到状态栏/挖孔/手势条下面,
         // 必须按系统 inset 避让,不能只靠固定 16dp(真机标题与状态栏重叠)。
         root.setPadding(0, dp(16), 0, dp(12));
@@ -160,7 +232,7 @@ public class SettingsActivity extends Activity {
         headerBubble.setPadding(dp(6), dp(4), dp(6), dp(2));
         LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        headerLp.setMargins(dp(14), 0, dp(14), dp(12));
+        headerLp.setMargins(dp(14), 0, dp(14), dp(8));
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
@@ -181,21 +253,16 @@ public class SettingsActivity extends Activity {
         // 分类栏 + 页面区:点分类切页,每页自己滚动
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.HORIZONTAL);
-        box.setClipChildren(false);
-        box.setClipToPadding(false);
+        box.setPadding(0, dp(2), 0, 0); // 左栏/卡片顶部阴影留位
         settingRail = new LinearLayout(this);
         settingRail.setOrientation(LinearLayout.VERTICAL);
-        settingRail.setClipChildren(false);
-        settingRail.setClipToPadding(false);
         settingRail.setPadding(dp(6), dp(6), dp(6), dp(6));
-        applyBubble(settingRail, Color.WHITE, 20, 2);
+        applyBubble(settingRail, CARD, 20, 2);
         LinearLayout.LayoutParams railLp = new LinearLayout.LayoutParams(
                 dp(76), ViewGroup.LayoutParams.WRAP_CONTENT);
         railLp.setMargins(dp(14), dp(2), dp(2), 0);
         box.addView(settingRail, railLp);
         settingPageBox = new FrameLayout(this);
-        settingPageBox.setClipChildren(false);
-        settingPageBox.setClipToPadding(false);
         box.addView(settingPageBox, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         root.addView(box, new LinearLayout.LayoutParams(
@@ -203,6 +270,7 @@ public class SettingsActivity extends Activity {
 
         // ---------- 启用 ----------
         LinearLayout enable = section(root, "启用");
+        fold(enable, "启用与权限", true);
         enableStatus = actionRow(enable, "在系统设置里启用", v ->
                 startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)));
         divider(enable);
@@ -223,6 +291,7 @@ public class SettingsActivity extends Activity {
 
         // ---------- 键盘 ----------
         LinearLayout kb = section(root, "键盘");
+        fold(kb, "按键反馈", true);
         switchRow(kb, "按键震动", null,
                 () -> Prefs.vibrateOn(this), v -> Prefs.setVibrateOn(this, v));
         divider(kb);
@@ -236,34 +305,37 @@ public class SettingsActivity extends Activity {
         divider(kb);
         switchRow(kb, "按键音", null,
                 () -> Prefs.keySoundOn(this), v -> Prefs.setKeySoundOn(this, v));
+        fold(kb, "键盘外观", false);
+        buildThemeSection(kb);
         divider(kb);
-        cycleRow(kb, "键盘高度", null,
-                () -> ImeSettings.HEIGHT_LABELS[Prefs.heightIdx(this)],
-                () -> {
-                    Prefs.setHeightIdx(this, ImeSettings.nextIndex(
-                            Prefs.heightIdx(this), ImeSettings.HEIGHT_SCALE.length));
-                    return ImeSettings.HEIGHT_LABELS[Prefs.heightIdx(this)];
-                });
+        swipeRow(kb, "键盘高度", null,
+                ImeSettings.HEIGHT_LABELS,
+                () -> Prefs.heightIdx(this),
+                i -> Prefs.setHeightIdx(this, i));
         divider(kb);
-        cycleRow(kb, "候选字号", null,
-                () -> ImeSettings.CAND_SIZE_LABELS[Prefs.candSizeIdx(this)],
-                () -> {
-                    Prefs.setCandSizeIdx(this, ImeSettings.nextIndex(
-                            Prefs.candSizeIdx(this), ImeSettings.CAND_SIZE_SP.length));
-                    return ImeSettings.CAND_SIZE_LABELS[Prefs.candSizeIdx(this)];
-                });
+        swipeRow(kb, "候选字号", null,
+                ImeSettings.CAND_SIZE_LABELS,
+                () -> Prefs.candSizeIdx(this),
+                i -> Prefs.setCandSizeIdx(this, i));
         divider(kb);
-        cycleRow(kb, "候选个数", null,
-                () -> String.valueOf(ImeSettings.candCount(Prefs.candCountIdx(this))),
+        swipeRow(kb, "候选个数", null,
+                new String[]{"10", "20", "30", "50"},
+                () -> Prefs.candCountIdx(this),
+                i -> Prefs.setCandCountIdx(this, i));
+        divider(kb);
+        cycleRow(kb, "悬浮宽度", "只影响悬浮键盘;标准=原比例",
+                () -> ImeSettings.FLOAT_WIDTH_LABELS[Prefs.floatWidthIdx(this)],
                 () -> {
-                    Prefs.setCandCountIdx(this, ImeSettings.nextIndex(
-                            Prefs.candCountIdx(this), ImeSettings.CAND_COUNTS.length));
-                    return String.valueOf(
-                            ImeSettings.candCount(Prefs.candCountIdx(this)));
+                    Prefs.setFloatWidthIdx(this, ImeSettings.nextIndex(
+                            Prefs.floatWidthIdx(this),
+                            ImeSettings.FLOAT_WIDTH_LABELS.length));
+                    return ImeSettings.FLOAT_WIDTH_LABELS[
+                            Prefs.floatWidthIdx(this)];
                 });
 
         // ---------- 输入 ----------
         LinearLayout input = section(root, "输入");
+        fold(input, "打字", true);
         switchRow(input, "繁体模式", "候选与语音上屏转繁體",
                 () -> Prefs.traditional(this), v -> Prefs.setTraditional(this, v));
         divider(input);
@@ -280,6 +352,10 @@ public class SettingsActivity extends Activity {
         switchRow(input, "模糊拼音", "zh/z、in/ing 等音近也能出候选",
                 () -> Prefs.fuzzyOn(this), v -> Prefs.setFuzzyOn(this, v));
         divider(input);
+        switchRow(input, "模糊错键", "相邻键按偏也低权重补回,不抢正常首选",
+                () -> Prefs.keyNeighborOn(this),
+                v -> Prefs.setKeyNeighborOn(this, v));
+        divider(input);
         cycleRowDyn(input, "候选排序",
                 () -> ImeSettings.CAND_SORT_SUBS[
                         ImeSettings.clampIndex(Prefs.candSortIdx(this),
@@ -291,7 +367,7 @@ public class SettingsActivity extends Activity {
                             ImeSettings.CAND_SORT_LABELS.length));
                     return ImeSettings.CAND_SORT_LABELS[Prefs.candSortIdx(this)];
                 });
-        divider(input);
+        fold(input, "手势与长按", false);
         cycleRow(input, "上滑/下滑灵敏度", null,
                 () -> ImeSettings.SWIPE_LABELS[Prefs.swipeIdx(this)],
                 () -> {
@@ -310,53 +386,122 @@ public class SettingsActivity extends Activity {
                             + " · " + ImeSettings.longPressMs(Prefs.longPressIdx(this))
                             + "ms";
                 });
-        divider(input);
+        fold(input, "常用短语", false);
         phrasesField = promptField(input, "常用短语 · 每行一句,空闲时顶栏显示",
                 Prefs.phrasesRaw(this), "每行一句,如:好的", 3);
         buttonRow(input, button("保存短语", true, v -> {
             Prefs.setPhrases(this, phrasesField.getText().toString());
             phrasesField.setText(Prefs.phrasesRaw(this));
-            toast("已保存");
         }));
 
         // ---------- 词典分类:开关 + 优先级排序 ----------
         LinearLayout dictSec = section(root, "词典");
+        fold(dictSec, "分类开关与排序", true);
         dictList = new LinearLayout(this);
         dictList.setOrientation(LinearLayout.VERTICAL);
-        // section() 的分组容器默认 GONE,靠 rowBase 露面;但
-        // buildDictRows 把 currentGroup 换成 dictList,rowBase 只
-        // 把 dictList 本身设 VISIBLE,父容器仍 GONE——0.0.46
-        // 真机词典页只有条目浏览、分类行整组看不见就是这个。
-        // 分类是本页第一组,必须显式把父容器露出来。
-        currentGroup.setVisibility(View.VISIBLE);
         currentGroup.addView(dictList);
         buildDictRows();
         note(dictSec, "越靠前越优先;关掉只影响这类专有词。");
 
-        // ---------- 语音 ----------
+        // ---------- 语音:按位置定义组合,每槽一个容器 ----------
+        // 槽位固定:识别模型(二选一) -> VAD 切段(共享) -> 标点。
+        // 每件单独下载/删除,不再把 VAD/标点捆进识别模型包里;
+        // 切换识别模型先确认,点一下不直接生效。
         LinearLayout voiceSec = section(root, "语音");
+        fold(voiceSec, "当前组合", true);
+        voiceComboStatus = note(voiceSec, "");
+        note(voiceSec, "长按空格说话,松手出字,上滑取消。录音只在本机识别,不上传。");
+
+        fold(voiceSec, "识别模型 · 基础 Paraformer",
+                Prefs.voiceTier(this) == VoiceTier.BASIC);
+        basicTierValue = actionRow(voiceSec, "使用基础模型",
+                v -> confirmVoiceTier(VoiceTier.BASIC));
+        divider(voiceSec);
         modelStatus = note(voiceSec, "");
-        modelButton = button("", true, v -> downloadModel());
-        modelDeleteButton = button("删除模型", false, v ->
-                confirm("删除语音模型?",
-                        "删掉后长按空格说话不可用,重新下载约 319MB"
-                                + "(含 VAD 与本地标点)。",
+        modelButton = button("", true, v -> downloadComponent("basic"));
+        modelDeleteButton = button("删除基础模型", false, v ->
+                confirm("删除基础模型?",
+                        "只删 Paraformer 识别模型,不动 VAD 和本地标点。"
+                                + "重新下载约 232MB。"
+                                + (Prefs.voiceTier(this) == VoiceTier.BASIC
+                                        && Prefs.funReady(this)
+                                        ? "删后自动切到已就绪的增强模型。"
+                                        : ""),
                         () -> {
                             boolean a = Prefs.modelFile(this).delete();
                             boolean b = Prefs.tokensFile(this).delete();
-                            boolean c = Prefs.vadFile(this).delete();
-                            boolean d = Prefs.punctFile(this).delete();
+                            Prefs.modelGeneration++;
+                            if (Prefs.voiceTier(this) == VoiceTier.BASIC
+                                    && Prefs.funReady(this)) {
+                                Prefs.setVoiceTier(this, VoiceTier.ENHANCED);
+                            }
                             refreshModelStatus();
-                            toast(a || b || c || d
-                                    ? "模型已删除" : "没有可删的模型文件");
+                            toast(a || b ? "基础模型已删除" : "没有可删的基础模型");
                         }));
         modelDeleteButton.setTextColor(DANGER);
         buttonRow(voiceSec, modelButton, modelDeleteButton);
-        // 残文件(.part)单独一行:显示大小,一键删除,与删完整模型分开
+        note(voiceSec, "出字快,普通话为主。标点靠下面单独的本地标点组件。");
+
+        fold(voiceSec, "识别模型 · 增强 Fun-ASR-Nano",
+                Prefs.voiceTier(this) == VoiceTier.ENHANCED);
+        enhancedTierValue = actionRow(voiceSec, "使用增强模型",
+                v -> confirmVoiceTier(VoiceTier.ENHANCED));
+        divider(voiceSec);
+        funStatus = note(voiceSec, "");
+        funButton = button("", true, v -> downloadComponent("enhanced"));
+        funDeleteButton = button("删除增强模型", false, v ->
+                confirm("删除增强模型?",
+                        "只删 Fun-ASR-Nano 识别模型,不动基础模型、VAD 和本地标点。"
+                                + "删后自动切回基础模型,重新下载约 963MB。",
+                        () -> {
+                            long n = Prefs.deleteFunModel(this);
+                            refreshModelStatus();
+                            toast(n > 0 ? "增强模型已删除" : "没有可删的增强模型");
+                        }));
+        funDeleteButton.setTextColor(DANGER);
+        buttonRow(voiceSec, funButton, funDeleteButton);
+        note(voiceSec, "更智能:方言/中英混说/自带标点,出字稍慢。");
+
+        fold(voiceSec, "VAD 切段 · Silero", false);
+        vadStatus = note(voiceSec, "");
+        vadButton = button("", true, v -> downloadComponent("vad"));
+        vadDeleteButton = button("删除 VAD", false, v ->
+                confirm("删除 VAD?",
+                        "只删 Silero VAD 切段组件,识别模型不动。"
+                                + "删后自动退回能量 VAD 切段,重新下载约 0.6MB。",
+                        () -> {
+                            boolean a = Prefs.vadFile(this).delete();
+                            Prefs.modelGeneration++;
+                            refreshModelStatus();
+                            toast(a ? "VAD 已删除" : "没有可删的 VAD");
+                        }));
+        vadDeleteButton.setTextColor(DANGER);
+        buttonRow(voiceSec, vadButton, vadDeleteButton);
+        note(voiceSec, "两档共享:裁掉首尾静音、按停顿切段。没下载时用能量 VAD 兜底。");
+
+        fold(voiceSec, "本地标点 · 基础档用", false);
+        punctStatus = note(voiceSec, "");
+        punctButton = button("", true, v -> downloadComponent("punct"));
+        punctDeleteButton = button("删除本地标点", false, v ->
+                confirm("删除本地标点?",
+                        "只删本地标点组件,识别模型和 VAD 不动。"
+                                + "删后基础档识别结果不加标点;增强档自带标点不受影响。"
+                                + "重新下载约 72MB。",
+                        () -> {
+                            boolean a = Prefs.punctFile(this).delete();
+                            Prefs.modelGeneration++;
+                            refreshModelStatus();
+                            toast(a ? "本地标点已删除" : "没有可删的本地标点");
+                        }));
+        punctDeleteButton.setTextColor(DANGER);
+        buttonRow(voiceSec, punctButton, punctDeleteButton);
+        note(voiceSec, "只给基础 Paraformer 断句加标点;增强 Fun-ASR-Nano 自带标点,不叠这一件。");
+
+        fold(voiceSec, "下载残文件", false);
         modelPartStatus = note(voiceSec, "");
         modelPartDeleteButton = button("删除残文件", false, v ->
                 confirm("删除下载残文件?",
-                        "删掉没下完的半成品和旧残留,已下好的完整模型不动。"
+                        "删掉没下完的半成品和旧残留,已下好的完整组件不动。"
                                 + "之后下载要从头开始。",
                         () -> {
                             long n = Prefs.deleteModelResiduals(this);
@@ -367,16 +512,16 @@ public class SettingsActivity extends Activity {
                         }));
         modelPartDeleteButton.setTextColor(DANGER);
         buttonRow(voiceSec, modelPartDeleteButton);
-        note(voiceSec, "Paraformer 大版 int8 + Silero VAD 切段 + 本地标点,"
-                + "全本地,录音不上传。长按空格说话,松手出字,上滑取消。");
 
         // ---------- 语音纠错(云端,默认关) ----------
         LinearLayout polishSec = section(root, "语音纠错");
+        fold(polishSec, "云端纠错", true);
         switchRow(polishSec, "云端纠错", "默认关 · 开启后语音文字发到所填服务",
                 () -> Prefs.polishOn(this), v -> {
                     Prefs.setPolishOn(this, v);
                     refreshHeaderStatus();
                 });
+        fold(polishSec, "服务配置", false);
         polishBase = field(polishSec, "服务地址", Prefs.polishBase(this), false);
         polishModel = field(polishSec, "模型", Prefs.polishModel(this), false);
         polishKey = field(polishSec, "API Key · 随完全体备份到坚果云",
@@ -386,7 +531,6 @@ public class SettingsActivity extends Activity {
         buttonRow(polishSec,
                 button("保存", true, v -> {
                     savePolish();
-                    toast("已保存");
                 }),
                 button("测试连接", false, v -> {
                     savePolish();
@@ -406,13 +550,13 @@ public class SettingsActivity extends Activity {
                 button("恢复提示词", false, v -> {
                     polishPrompt.setText(VoicePolish.DEFAULT_PROMPT);
                     savePolish();
-                    toast("已恢复默认提示词");
                 }));
         polishStatus = statusText(polishSec);
         note(polishSec, "预设智谱 GLM,OpenAI 兼容格式。录音不上传,密码框和翻译模式不发。");
 
         // ---------- 剪贴板与同步 ----------
         LinearLayout syncSec = section(root, "剪贴板与同步");
+        fold(syncSec, "同步设置", true);
         switchRow(syncSec, "自动同步", "日常同步只同步手动上传的云端条目;完全体备份另算",
                 () -> Prefs.autoSync(this), v -> Prefs.setAutoSync(this, v));
         divider(syncSec);
@@ -435,6 +579,7 @@ public class SettingsActivity extends Activity {
                     refreshClipList();
                     return ImeSettings.CLIP_KEEP_LABELS[Prefs.clipKeepIdx(this)];
                 });
+        fold(syncSec, "坚果云账号", false);
         davBase = field(syncSec, "WebDAV 地址", Prefs.webdavBase(this), false);
         davUser = field(syncSec, "坚果云账号", Prefs.webdavUser(this), false);
         davPass = field(syncSec, "应用密码 · 不是登录密码,随完全体备份",
@@ -443,7 +588,6 @@ public class SettingsActivity extends Activity {
                 button("保存", true, v -> {
                     saveDav();
                     refreshHeaderStatus();
-                    toast("已保存");
                 }),
                 button("测试连接", false, v -> {
                     saveDav();
@@ -466,25 +610,22 @@ public class SettingsActivity extends Activity {
                 + "删除/移出云端也会同步,其他设备本地副本保留。"
                 + "图片超过 5MB 不能上传。应用密码在坚果云网页版 → "
                 + "账户信息 → 安全选项 → 第三方应用管理里生成。");
-        TextView clipHead = text("剪贴板历史", 12.5f, SUB);
-        clipHead.setPadding(dp(6), dp(8), dp(6), dp(8));
-        syncSec.addView(clipHead);
+        fold(syncSec, "剪贴板历史", false);
         clipList = new LinearLayout(this);
         clipList.setOrientation(LinearLayout.VERTICAL);
-        syncSec.addView(clipList);
+        currentBody.addView(clipList);
 
         // ---------- 数据 ----------
         LinearLayout data = section(root, "数据");
+        fold(data, "清理", false);
         actionRow(data, "清空学习数据", v ->
                 confirm("清空学习数据?", "选过的词不再靠前,同步过的其它设备下次同步可能带回来。",
                         () -> {
                             Prefs.clearUserWords(this);
-                            toast("学习数据已清空");
                         }));
         divider(data);
         actionRow(data, "清空最近表情", v -> {
             Prefs.clearRecentEmoji(this);
-            toast("最近表情已清空");
         });
         divider(data);
         actionRow(data, "清空剪贴板历史", v ->
@@ -494,9 +635,8 @@ public class SettingsActivity extends Activity {
                                     new java.util.ArrayList<>(), Prefs.tombstones(this));
                             ClipImages.cleanup(this, new java.util.ArrayList<>());
                             refreshClipList();
-                            toast("已清空");
                         }));
-        divider(data);
+        fold(data, "备份文件", true);
         actionRow(data, "导出完全体备份", v ->
                 confirm("导出完全体备份?",
                         "备份文件含全部设置、学习、短语、剪贴板本地+云端"
@@ -521,20 +661,18 @@ public class SettingsActivity extends Activity {
             i.setType("*/*");
             startActivityForResult(i, REQ_IMPORT);
         });
-        TextView crashHead = text("崩溃日志", 12.5f, SUB);
-        crashHead.setPadding(dp(6), dp(8), dp(6), dp(8));
-        data.addView(crashHead);
+        fold(data, "日志(最新在最下面)", false);
         crashView = text("", 11, SUB);
         crashView.setTypeface(Typeface.MONOSPACE);
-        crashView.setMaxLines(8);
+        crashView.setMaxLines(12);
         crashView.setEllipsize(TextUtils.TruncateAt.END);
-        applyBubble(crashView, Color.WHITE, 16, 1);
+        crashView.setBackground(roundedBg(FIELD_BG, 0, 12));
         crashView.setPadding(dp(14), dp(12), dp(14), dp(12));
-        data.addView(crashView);
+        currentBody.addView(crashView);
         buttonRow(data,
                 button("复制日志", false, v -> {
                     String log = CrashLog.read(this);
-                    if (log.isEmpty()) { toast("没有崩溃记录"); return; }
+                    if (log.isEmpty()) { toast("没有日志记录"); return; }
                     android.content.ClipboardManager cm =
                             (android.content.ClipboardManager)
                                     getSystemService(CLIPBOARD_SERVICE);
@@ -547,9 +685,8 @@ public class SettingsActivity extends Activity {
                 button("清空日志", false, v -> {
                     CrashLog.clear(this);
                     refreshCrash();
-                    toast("已清空");
                 }));
-        divider(data);
+        fold(data, "坚果云完全体", true);
         actionRow(data, "完全体备份到坚果云", v -> {
             saveDav();
             savePolish();
@@ -646,10 +783,12 @@ public class SettingsActivity extends Activity {
 
         // ---------- 关于 ----------
         LinearLayout about = section(root, "关于");
+        fold(about, "更新", true);
         updateStatus = note(about, "当前 " + versionName()
                 + "。检查更新只在你点的时候查 GitHub,不自动弹窗。");
         updateButton = button("检查更新", true, v -> onUpdateButton());
         buttonRow(about, updateButton);
+        fold(about, "说明", false);
         note(about, "打字、拼音、语音识别全在本地。联网只有三件,都可关:"
                 + "剪贴板同步到自己的坚果云;翻译把原文发到免费翻译服务;"
                 + "语音纠错开启后把语音文字发到所填模型服务。"
@@ -664,26 +803,28 @@ public class SettingsActivity extends Activity {
         refreshAll();
     }
 
-    /** 浅色底配深色状态栏/导航栏图标,全面屏下也看得清。 */
+    /** 浅色底配深色状态栏/导航栏图标;深色主题反过来配浅色图标。 */
     private void applySystemBarAppearance() {
         Window w = getWindow();
+        boolean dark = Theme.luminance(BG) < 0.35;
         if (Build.VERSION.SDK_INT >= 30) {
             w.setDecorFitsSystemWindows(false);
             WindowInsetsController c = w.getInsetsController();
             if (c != null) {
-                c.setSystemBarsAppearance(
-                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+                int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController
+                                .APPEARANCE_LIGHT_NAVIGATION_BARS;
+                c.setSystemBarsAppearance(dark ? 0 : light, light);
             }
         } else {
             int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                     | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                    | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-            if (Build.VERSION.SDK_INT >= 26) {
-                flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+            if (!dark) {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= 26) {
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                }
             }
             w.getDecorView().setSystemUiVisibility(flags);
         }
@@ -786,7 +927,9 @@ public class SettingsActivity extends Activity {
 
     private void refreshHeaderStatus() {
         if (headerStatus == null) return;
-        String model = Prefs.modelReady(this) ? "语音模型已就绪" : "语音模型未下载";
+        String model = Prefs.voiceReady(this)
+                ? "语音" + VoiceTier.label(Prefs.effectiveTier(this)) + "档已就绪"
+                : "语音模型未下载";
         boolean sync = !Prefs.webdavUser(this).isEmpty()
                 && !Prefs.webdavPassword(this).isEmpty();
         headerStatus.setText(model + " · 同步" + (sync ? "已配置" : "未配置")
@@ -796,8 +939,10 @@ public class SettingsActivity extends Activity {
     private void refreshCrash() {
         if (crashView == null) return;
         String log = CrashLog.read(this);
-        crashView.setText(log.isEmpty() ? "没有崩溃记录。"
-                : log.substring(Math.max(0, log.length() - 3000)));
+        // 只露最后 12 行:旧版取尾部 3000 字再截前 8 行,
+        // 看到的永远不是最新那条
+        crashView.setText(log.isEmpty() ? "没有日志记录。"
+                : CrashLog.tailLines(log, 12));
     }
 
     private void savePolish() {
@@ -815,90 +960,258 @@ public class SettingsActivity extends Activity {
                 .apply();
     }
 
+    /** 切换识别模型先确认:点行只弹确认,确定后才真正切换。 */
+    private void confirmVoiceTier(int tier) {
+        if (Prefs.voiceTier(this) == tier) {
+            return;
+        }
+        boolean ready = tier == VoiceTier.ENHANCED
+                ? Prefs.funReady(this) : Prefs.modelReady(this);
+        String combo = tier == VoiceTier.ENHANCED
+                ? "组合变为:增强 Fun-ASR-Nano + VAD 切段 + 自带标点。"
+                : "组合变为:基础 Paraformer + VAD 切段 + 本地标点。";
+        confirm("切换到" + VoiceTier.label(tier) + "模型?",
+                VoiceTier.desc(tier) + "。" + combo
+                        + (ready ? "模型已就绪,确定后立即生效。"
+                                : "模型还没下载好,确定后先按现有可用模型兜底,"
+                                        + "下载好后自动用这一档。"),
+                () -> {
+                    Prefs.setVoiceTier(this, tier);
+                    refreshModelStatus();
+                });
+    }
+
+    private static String mb(long bytes) {
+        return String.format(Locale.CHINA, "%.0fMB", bytes / 1048576.0);
+    }
+
     private void refreshModelStatus() {
         if (modelStatus == null) return;
-        long part = Prefs.modelResidualSize(this);
+        int tier = Prefs.voiceTier(this);
+        boolean basicOk = Prefs.modelReady(this);
+        boolean funOk = Prefs.funReady(this);
         boolean vadOk = Prefs.vadReady(this);
         boolean punctOk = Prefs.punctReady(this);
-        if (Prefs.modelReady(this)) {
-            modelStatus.setText(String.format(Locale.CHINA,
-                    "模型已就绪 · %.0fMB · VAD%s · 标点%s",
-                    Prefs.modelFile(this).length() / 1048576.0,
-                    vadOk ? "已就绪" : "未下", punctOk ? "已就绪" : "未下")
-                    + (vadOk && punctOk ? "" : ",点继续下载补下"));
-            modelStatus.setTextColor(vadOk && punctOk ? BLUE_DEEP : WARN);
-            modelButton.setText(part > 0 || !vadOk || !punctOk
-                    ? "继续下载" : "重新下载");
-            modelDeleteButton.setVisibility(View.VISIBLE);
-        } else if (part > 0) {
-            modelStatus.setText(String.format(Locale.CHINA,
-                    "模型没下完 · 残留 %.0fMB,点继续下载接着下",
-                    part / 1048576.0));
+        if (voiceComboStatus != null) {
+            String recognizer = tier == VoiceTier.ENHANCED
+                    ? "增强 Fun-ASR-Nano" + (funOk ? "" : "(未就绪)")
+                    : "基础 Paraformer" + (basicOk ? "" : "(未就绪)");
+            String punct = tier == VoiceTier.ENHANCED
+                    ? "自带标点"
+                    : punctOk ? "本地标点" : "本地标点(未下载,不加标点)";
+            voiceComboStatus.setText("识别:" + recognizer
+                    + "\n切段:" + (vadOk ? "Silero VAD" : "能量 VAD(Silero 未下载)")
+                    + "\n标点:" + punct);
+            voiceComboStatus.setTextColor(
+                    Prefs.voiceReady(this) ? BLUE_DEEP : WARN);
+        }
+        if (basicTierValue != null) {
+            basicTierValue.setText(tier == VoiceTier.BASIC ? "使用中" : "切换");
+            basicTierValue.setTextColor(
+                    tier == VoiceTier.BASIC ? BLUE_DEEP : SUB);
+        }
+        if (enhancedTierValue != null) {
+            enhancedTierValue.setText(
+                    tier == VoiceTier.ENHANCED ? "使用中" : "切换");
+            enhancedTierValue.setTextColor(
+                    tier == VoiceTier.ENHANCED ? BLUE_DEEP : SUB);
+        }
+
+        long basicPart = ModelDownload.partSize(Prefs.modelFile(this))
+                + ModelDownload.partSize(Prefs.tokensFile(this));
+        if (basicOk) {
+            modelStatus.setText("已就绪 · " + mb(Prefs.modelFile(this).length()));
+            modelStatus.setTextColor(BLUE_DEEP);
+            modelButton.setText(basicPart > 0 ? "继续下载" : "重新下载");
+        } else if (basicPart > 0 || Prefs.modelFile(this).exists()) {
+            modelStatus.setText("没下完 · 已保留 " + mb(basicPart)
+                    + ",点继续下载接着下");
             modelStatus.setTextColor(WARN);
             modelButton.setText("继续下载");
-            modelDeleteButton.setVisibility(
-                    Prefs.modelFile(this).exists() ? View.VISIBLE : View.GONE);
         } else {
-            modelStatus.setText("模型未下载 · 约 319MB(含 VAD 与标点),存应用私有目录");
+            modelStatus.setText("未下载 · 约 232MB,存应用私有目录");
             modelStatus.setTextColor(WARN);
-            modelButton.setText("下载模型");
-            modelDeleteButton.setVisibility(
-                    Prefs.modelFile(this).exists() ? View.VISIBLE : View.GONE);
+            modelButton.setText("下载基础模型");
         }
+        modelDeleteButton.setVisibility(
+                Prefs.modelFile(this).exists() || Prefs.tokensFile(this).exists()
+                        ? View.VISIBLE : View.GONE);
+
+        long funGot = Prefs.funDownloaded(this);
+        if (funOk) {
+            funStatus.setText("已就绪 · " + mb(Prefs.FUN_TOTAL));
+            funStatus.setTextColor(BLUE_DEEP);
+            funButton.setText("重新下载");
+        } else if (funGot > 0) {
+            funStatus.setText("没下完 · 已下 " + mb(funGot) + "/"
+                    + mb(Prefs.FUN_TOTAL) + ",点继续下载接着下");
+            funStatus.setTextColor(WARN);
+            funButton.setText("继续下载");
+        } else {
+            funStatus.setText("未下载 · 约 963MB,存应用私有目录");
+            funStatus.setTextColor(WARN);
+            funButton.setText("下载增强模型");
+        }
+        funDeleteButton.setVisibility(funGot > 0 ? View.VISIBLE : View.GONE);
+
+        if (vadStatus != null) {
+            long vadPart = ModelDownload.partSize(Prefs.vadFile(this));
+            vadStatus.setText(vadOk ? "已就绪 · 约 0.6MB"
+                    : vadPart > 0 ? "没下完,点继续下载接着下"
+                    : "未下载 · 约 0.6MB,没下载时用能量 VAD");
+            vadStatus.setTextColor(vadOk ? BLUE_DEEP : WARN);
+            vadButton.setText(vadOk ? "重新下载"
+                    : vadPart > 0 ? "继续下载" : "下载 VAD");
+            vadDeleteButton.setVisibility(
+                    Prefs.vadFile(this).exists() ? View.VISIBLE : View.GONE);
+        }
+        if (punctStatus != null) {
+            long punctPart = ModelDownload.partSize(Prefs.punctFile(this));
+            punctStatus.setText(punctOk
+                    ? "已就绪 · " + mb(Prefs.punctFile(this).length())
+                    : punctPart > 0 ? "没下完 · 已保留 " + mb(punctPart)
+                            + ",点继续下载接着下"
+                    : "未下载 · 约 72MB,基础档结果不加标点");
+            punctStatus.setTextColor(punctOk ? BLUE_DEEP : WARN);
+            punctButton.setText(punctOk ? "重新下载"
+                    : punctPart > 0 ? "继续下载" : "下载本地标点");
+            punctDeleteButton.setVisibility(
+                    Prefs.punctFile(this).exists() ? View.VISIBLE : View.GONE);
+        }
+
+        long part = Prefs.modelResidualSize(this);
         if (modelPartStatus != null) {
-            boolean showPart = part > 0;
-            modelPartStatus.setVisibility(showPart ? View.VISIBLE : View.GONE);
-            // 连按钮行容器一起藏,不留空行
-            ((View) modelPartDeleteButton.getParent()).setVisibility(
-                    showPart ? View.VISIBLE : View.GONE);
-            if (showPart) {
-                modelPartStatus.setText(String.format(Locale.CHINA,
-                        "下载残文件 · %.0fMB · %d 个(半成品/旧残留)",
-                        part / 1048576.0, Prefs.modelResiduals(this).size()));
-                modelPartStatus.setTextColor(WARN);
-            }
+            modelPartStatus.setText(part > 0
+                    ? "残文件 · " + mb(part) + " · "
+                            + Prefs.modelResiduals(this).size()
+                            + " 个(半成品/旧残留)"
+                    : "没有残文件");
+            modelPartStatus.setTextColor(part > 0 ? WARN : SUB);
+            modelPartDeleteButton.setVisibility(
+                    part > 0 ? View.VISIBLE : View.GONE);
+        }
+
+        modelButton.setEnabled(!downloading);
+        modelDeleteButton.setEnabled(!downloading);
+        funButton.setEnabled(!downloading);
+        funDeleteButton.setEnabled(!downloading);
+        if (vadButton != null) vadButton.setEnabled(!downloading);
+        if (vadDeleteButton != null) vadDeleteButton.setEnabled(!downloading);
+        if (punctButton != null) punctButton.setEnabled(!downloading);
+        if (punctDeleteButton != null) punctDeleteButton.setEnabled(!downloading);
+        if (modelPartDeleteButton != null) {
             modelPartDeleteButton.setEnabled(!downloading);
         }
-        modelButton.setEnabled(!downloading);
+        if (downloading) {
+            TextView st = componentStatus(downloadingComponent);
+            if (st != null) {
+                st.setText("下载中…切出去回来也别重复点,下完自动认");
+            }
+        }
         refreshHeaderStatus();
     }
 
-    private void downloadModel() {
+    private TextView componentStatus(String kind) {
+        switch (kind) {
+            case "basic": return modelStatus;
+            case "enhanced": return funStatus;
+            case "vad": return vadStatus;
+            case "punct": return punctStatus;
+            default: return null;
+        }
+    }
+
+    private static String componentName(String kind) {
+        switch (kind) {
+            case "basic": return "基础模型";
+            case "enhanced": return "增强模型";
+            case "vad": return "VAD";
+            case "punct": return "本地标点";
+            default: return "组件";
+        }
+    }
+
+    /** 每件单独下载:识别模型/VAD/标点互不捆绑,断点续传。 */
+    private void downloadComponent(String kind) {
         if (downloading) return;
         downloading = true;
-        // 全下好才算重新下载;只缺 VAD/标点时继续下载只补缺的,不重下识别模型
-        boolean force = Prefs.modelReady(this)
-                && Prefs.modelResidualSize(this) == 0
-                && Prefs.vadReady(this) && Prefs.punctReady(this);
+        downloadingComponent = kind;
+        boolean force;
+        switch (kind) {
+            case "basic":
+                force = Prefs.modelReady(this)
+                        && ModelDownload.partSize(Prefs.modelFile(this)) == 0;
+                break;
+            case "enhanced":
+                force = Prefs.funReady(this);
+                break;
+            case "vad":
+                force = Prefs.vadReady(this)
+                        && ModelDownload.partSize(Prefs.vadFile(this)) == 0;
+                break;
+            case "punct":
+                force = Prefs.punctReady(this)
+                        && ModelDownload.partSize(Prefs.punctFile(this)) == 0;
+                break;
+            default:
+                downloading = false;
+                downloadingComponent = "";
+                return;
+        }
         refreshModelStatus();
-        modelStatus.setText(Prefs.modelResidualSize(this) > 0
-                ? "继续下载…" : "开始下载…");
+        TextView status = componentStatus(kind);
+        if (status != null) status.setText("开始下载…");
         new Thread(() -> {
             try {
-                new VoiceEngine(this).downloadModel((what, done, total) ->
-                        main.post(() -> modelStatus.setText(total > 0
-                                ? String.format(Locale.CHINA, "下载%s %.0f%%(%.0f/%.0fMB)",
-                                        what, done * 100.0 / total,
-                                        done / 1048576.0, total / 1048576.0)
-                                : "下载" + what + " " + (done / 1048576) + "MB")), force);
+                VoiceEngine engine = new VoiceEngine(this);
+                VoiceEngine.Progress progress = (what, done, total) ->
+                        main.post(() -> {
+                            TextView st = componentStatus(kind);
+                            if (st != null) {
+                                st.setText(total > 0
+                                        ? String.format(Locale.CHINA,
+                                                "下载%s %.0f%%(%.0f/%.0fMB)",
+                                                what, done * 100.0 / total,
+                                                done / 1048576.0,
+                                                total / 1048576.0)
+                                        : "下载" + what + " "
+                                                + (done / 1048576) + "MB");
+                            }
+                        });
+                switch (kind) {
+                    case "basic": engine.downloadBasic(progress, force); break;
+                    case "enhanced": engine.downloadEnhanced(progress, force); break;
+                    case "vad": engine.downloadVad(progress, force); break;
+                    case "punct": engine.downloadPunct(progress, force); break;
+                }
                 main.post(() -> {
                     downloading = false;
+                    downloadingComponent = "";
                     refreshModelStatus();
-                    toast("模型下载完成");
+                    toast(componentName(kind) + "下载完成");
+                    // 下载完不擅自切换识别模型,问过再切
+                    if ("enhanced".equals(kind)
+                            && Prefs.voiceTier(this) != VoiceTier.ENHANCED) {
+                        confirmVoiceTier(VoiceTier.ENHANCED);
+                    } else if ("basic".equals(kind)
+                            && Prefs.voiceTier(this) != VoiceTier.BASIC
+                            && !Prefs.funReady(this)) {
+                        confirmVoiceTier(VoiceTier.BASIC);
+                    }
                 });
             } catch (Exception e) {
                 main.post(() -> {
                     downloading = false;
+                    downloadingComponent = "";
                     refreshModelStatus();
-                    long part = Prefs.modelResidualSize(this);
-                    modelStatus.setText("下载失败:" + e.getMessage()
-                            + (part > 0 ? String.format(Locale.CHINA,
-                                    "。已保留 %.0fMB,点「继续下载」接着下,"
-                                            + "不用从头来", part / 1048576.0)
-                                    : ",检查网络再试"));
+                    TextView st = componentStatus(kind);
+                    if (st != null) {
+                        st.setText("下载失败:" + e.getMessage()
+                                + "。已保留进度,点继续下载接着下");
+                    }
                 });
             }
-        }, "model-download").start();
+        }, "component-download").start();
     }
 
     // ---------- 检查更新:手动查 GitHub Release,不自动弹窗 ----------
@@ -1032,7 +1345,7 @@ public class SettingsActivity extends Activity {
             item.setSingleLine(true);
             item.setEllipsize(TextUtils.TruncateAt.END);
             item.setPadding(dp(14), dp(12), dp(14), dp(12));
-            applyBubble(item, Color.WHITE, 16, 1);
+            item.setBackground(roundedBg(FIELD_BG, 0, 12));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1062,7 +1375,7 @@ public class SettingsActivity extends Activity {
                     (i + 1) + "  " + DictCats.label(e.id),
                     DictCats.example(e.id));
             final String id = e.id;
-            TextView up = text("↑", 14, i == 0 ? 0xFFC9D8EC : SUB);
+            TextView up = text("↑", 14, i == 0 ? SWITCH_OFF : SUB);
             up.setGravity(Gravity.CENTER);
             up.setPadding(dp(8), dp(10), dp(4), dp(10));
             up.setOnClickListener(v -> {
@@ -1072,7 +1385,7 @@ public class SettingsActivity extends Activity {
             });
             row.addView(up);
             TextView down = text("↓", 14,
-                    i == entries.size() - 1 ? 0xFFC9D8EC : SUB);
+                    i == entries.size() - 1 ? SWITCH_OFF : SUB);
             down.setGravity(Gravity.CENTER);
             down.setPadding(dp(4), dp(10), dp(8), dp(10));
             down.setOnClickListener(v -> {
@@ -1085,9 +1398,9 @@ public class SettingsActivity extends Activity {
             sw.setShowText(false);
             ColorStateList track = new ColorStateList(
                     new int[][]{{android.R.attr.state_checked}, {}},
-                    new int[]{BLUE, 0xFFC9D8EC});
+                    new int[]{BLUE, SWITCH_OFF});
             sw.setTrackTintList(track);
-            sw.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
+            sw.setThumbTintList(ColorStateList.valueOf(ON_PRIMARY));
             sw.setChecked(e.enabled);
             sw.setOnCheckedChangeListener((b, checked) ->
                     Prefs.setDictConfig(this, DictCats.setEnabled(
@@ -1105,7 +1418,8 @@ public class SettingsActivity extends Activity {
         tab.setGravity(Gravity.CENTER);
         tab.setSingleLine(true);
         tab.setIncludeFontPadding(false);
-        tab.setPadding(0, 0, 0, 0);
+        tab.setPadding(dp(CategoryPicker.BOX_PAD_H_DP), 0,
+                dp(CategoryPicker.BOX_PAD_H_DP), 0);
         tab.setOnClickListener(v -> selectSettingPage(idx));
         // 左栏一个浮岛容器,分类紧凑堆在顶部(44dp/项),不再被
         // 弹性间隔拉满整屏留大片空;选中蓝字+下划线无底色(S2)。
@@ -1117,37 +1431,52 @@ public class SettingsActivity extends Activity {
 
         ScrollView page = new ScrollView(this);
         page.setFillViewport(true);
-        page.setClipChildren(false);
-        page.setClipToPadding(false);
+        // 滚动视口必须裁剪:卡片滑出视口就消失在页眉下方,
+        // 不能盖住页眉状态行和左栏。关过拉伸/滚动条,滑动时
+        // 容器不被拉变形、右缘不压一条滚动条在卡片上。
+        page.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        page.setVerticalScrollBarEnabled(false);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setClipChildren(false);
-        body.setClipToPadding(false);
-        body.setPadding(dp(10), dp(2), dp(14), dp(24));
+        // 内边距给卡片阴影留位(左10/右14/上4/下24),裁剪不吃阴影
+        body.setPadding(dp(10), dp(4), dp(14), dp(24));
         page.addView(body);
         page.setVisibility(View.GONE);
         settingPageBox.addView(page, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         settingPages.add(page);
-        // 本页行分组:一个白色悬浮容器,行在里面发丝线分隔
-        currentGroup = new LinearLayout(this);
-        currentGroup.setOrientation(LinearLayout.VERTICAL);
-        currentGroup.setPadding(dp(6), dp(6), dp(6), dp(6));
-        currentGroup.setClipChildren(false);
-        currentGroup.setClipToPadding(false);
-        applyBubble(currentGroup, Color.WHITE, 20, 2);
-        currentGroup.setVisibility(View.GONE); // 有行才露面(语音/关于无行)
-        LinearLayout.LayoutParams groupLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        groupLp.setMargins(0, 0, 0, dp(12));
-        body.addView(currentGroup, groupLp);
+        // 页面本身不套容器:每个二级折叠组自己是一个容器,
+        // 不再先建一个空分组容器再往里套折叠容器(包装套包装)。
+        currentGroup = null;
+        currentBody = body;
         return body;
     }
 
     private void selectSettingPage(int idx) {
+        // 再点当前一级分类:整页二级组全展开/全收起
+        if (settingInitialized && idx == settingPage) {
+            boolean anyOpen = false;
+            for (int i = 0; i < foldContents.size(); i++) {
+                if (foldPages.get(i) == idx
+                        && foldContents.get(i).getVisibility()
+                                == View.VISIBLE) {
+                    anyOpen = true;
+                    break;
+                }
+            }
+            for (int i = 0; i < foldContents.size(); i++) {
+                if (foldPages.get(i) != idx) continue;
+                foldContents.get(i).setVisibility(
+                        anyOpen ? View.GONE : View.VISIBLE);
+                foldChevrons.get(i).setText(anyOpen ? "展开" : "收起");
+            }
+            if (anyOpen) clearFocusHideKeyboard();
+            return;
+        }
+        settingInitialized = true;
         settingPage = idx;
+        clearFocusHideKeyboard();
         for (int i = 0; i < settingPages.size(); i++) {
             settingPages.get(i).setVisibility(
                     i == idx ? View.VISIBLE : View.GONE);
@@ -1160,23 +1489,518 @@ public class SettingsActivity extends Activity {
             tab.setTypeface(sel
                     ? Typeface.create("sans-serif-medium", Typeface.NORMAL)
                     : Typeface.DEFAULT);
-            int flags = tab.getPaintFlags();
-            tab.setPaintFlags(sel
-                    ? flags | Paint.UNDERLINE_TEXT_FLAG
-                    : flags & ~Paint.UNDERLINE_TEXT_FLAG);
-            tab.setBackground(roundedBg(0x00000000, 0, 14));
+            int flags = tab.getPaintFlags()
+                    & ~Paint.UNDERLINE_TEXT_FLAG;
+            tab.setPaintFlags(flags);
+            // 统一选中态:蓝字+蓝色圆角框(无下划线);可见框高 32dp
+            // 居中在 44dp 触控行里,与各页选框同高同圆角同内边距,
+            // 按下给浅蓝瞬时反馈。
+            android.graphics.drawable.Drawable inner = sel
+                    ? roundedBg(0x00000000, BLUE,
+                            CategoryPicker.SEL_RADIUS_DP)
+                    : roundedBg(0x00000000, 0, CategoryPicker.SEL_RADIUS_DP);
+            android.graphics.drawable.Drawable pressed =
+                    roundedBg(TINT, sel ? BLUE : 0,
+                            CategoryPicker.SEL_RADIUS_DP);
+            StateListDrawable bg = new StateListDrawable();
+            int vy = Math.max(0, (44 - CategoryPicker.BOX_H_DP) / 2);
+            bg.addState(new int[]{android.R.attr.state_pressed},
+                    new android.graphics.drawable.InsetDrawable(
+                            pressed, 0, dp(vy), 0, dp(vy)));
+            bg.addState(new int[]{},
+                    new android.graphics.drawable.InsetDrawable(
+                            inner, 0, dp(vy), 0, dp(vy)));
+            tab.setBackground(bg);
         }
+    }
+
+    private void clearFocusHideKeyboard() {
+        View focused = getCurrentFocus();
+        if (focused != null) {
+            focused.clearFocus();
+            InputMethodManager imm = (InputMethodManager)
+                    getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(focused.getWindowToken(), 0);
+            }
+        }
+    }
+
+    /**
+     * 二级折叠组:一级是左栏分类,二级是页内小项分组。
+     * 标题行列出组名+展开箭头,点按展开/收起小项;默认展开
+     * 常用组、收起次要组,页面不再一长条。后续行/说明/输入框/
+     * 按钮都进本组,直到下一个 fold() 或 section()。
+     */
+    private LinearLayout fold(LinearLayout body, String title,
+                              boolean expanded) {
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(6), dp(2), dp(6), dp(6));
+        applyBubble(container, CARD, 20, 2);
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setMinimumHeight(dp(48));
+        header.setPadding(dp(14), dp(6), dp(10), dp(6));
+        StateListDrawable headerBg = new StateListDrawable();
+        headerBg.addState(new int[]{android.R.attr.state_pressed},
+                roundedBg(TINT, 0, 14));
+        headerBg.addState(new int[]{}, roundedBg(0x00000000, 0, 14));
+        header.setBackground(headerBg);
+        TextView t = text(title, 13.5f, INK);
+        t.setTypeface(Typeface.create("sans-serif-medium",
+                Typeface.NORMAL));
+        t.setPadding(0, 0, 0, 0);
+        header.addView(t, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView chevron = text(expanded ? "收起" : "展开", 12.5f, SUB);
+        chevron.setPadding(dp(6), 0, dp(2), 0);
+        header.addView(chevron);
+        header.setContentDescription(title + (expanded ? "已展开" : "已折叠"));
+        container.addView(header);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        container.addView(content);
+        header.setOnClickListener(v -> {
+            boolean open = content.getVisibility() != View.VISIBLE;
+            content.setVisibility(open ? View.VISIBLE : View.GONE);
+            chevron.setText(open ? "收起" : "展开");
+            header.setContentDescription(
+                    title + (open ? "已展开" : "已折叠"));
+            if (!open) clearFocusHideKeyboard();
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, 0, 0, dp(12));
+        body.addView(container, lp);
+        foldContents.add(content);
+        foldChevrons.add(chevron);
+        foldPages.add(settingPages.size() - 1);
+        currentGroup = content;
+        currentBody = content;
+        return content;
     }
 
     /** 分组容器内行间发丝线,左内缩与标题对齐。 */
     private void divider(LinearLayout body) {
         if (currentGroup == null) return;
         View line = new View(this);
-        line.setBackgroundColor(0xFFE3ECF6);
+        line.setBackgroundColor(LINE);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(0.75f)));
         lp.setMargins(dp(16), 0, dp(8), 0);
         currentGroup.addView(line, lp);
+    }
+
+    // ---------- 主题(键盘外观) ----------
+
+    /** 主题区:滑动选预设 + 小键盘预览 + 自定义槽。 */
+    private void buildThemeSection(LinearLayout body) {
+        themeUiBuilding = true;
+        LinearLayout host = currentGroup != null ? currentGroup : body;
+        TextView title = text("主题", 13, INK);
+        title.setPadding(dp(14), dp(6), dp(14), dp(2));
+        host.addView(title);
+        loadCustomColorsFromPrefs();
+        themePreview = new ThemePreviewView(this);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(86));
+        plp.setMargins(dp(12), dp(2), dp(12), dp(4));
+        host.addView(themePreview, plp);
+        themePicker = new SwipePickView(this, Theme.PRESET_NAMES, null,
+                66, 70, SwipePickView.MODE_SETTLE);
+        themePicker.setSelected(Prefs.themeId(this));
+        themePicker.setListener(new SwipePickView.Listener() {
+            @Override
+            public void onPreview(int index) {
+                previewTheme(index);
+            }
+
+            @Override
+            public void onCommit(int index) {
+                applyThemeChoice(index);
+            }
+        });
+        host.addView(themePicker, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
+        TextView matCap = text("材质包", 12, SUB);
+        matCap.setPadding(dp(14), dp(6), dp(14), dp(2));
+        host.addView(matCap);
+        themeMaterialPicker = new SwipePickView(this,
+                Theme.MATERIAL_NAMES, null, 72, CategoryPicker.BOX_W_DP,
+                SwipePickView.MODE_SETTLE);
+        themeMaterialPicker.setSelected(Prefs.themeMaterial(this));
+        themeMaterialPicker.setListener(new SwipePickView.Listener() {
+            @Override
+            public void onPreview(int index) {
+                previewTheme(themePicker == null
+                        ? Prefs.themeId(SettingsActivity.this)
+                        : themePicker.selected());
+            }
+
+            @Override
+            public void onCommit(int index) {
+                applyMaterialChoice(index);
+            }
+        });
+        host.addView(themeMaterialPicker, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
+        themeNote = text("", 11.5f, SUB);
+        themeNote.setPadding(dp(14), dp(2), dp(14), dp(4));
+        host.addView(themeNote);
+        customThemeBox = new LinearLayout(this);
+        customThemeBox.setOrientation(LinearLayout.VERTICAL);
+        customThemeBox.setVisibility(View.GONE);
+        host.addView(customThemeBox, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        buildCustomThemeControls(customThemeBox);
+        themeUiBuilding = false;
+        refreshThemeUi(Prefs.themeId(this));
+    }
+
+    /** 自定义槽四色/圆角/描边/底影。改动只刷预览,保存才落盘。 */
+    private void buildCustomThemeControls(LinearLayout box) {
+        box.setPadding(dp(10), dp(4), dp(10), dp(8));
+        TextView cap = text("自定义颜色", 12, SUB);
+        cap.setPadding(dp(4), dp(6), dp(4), dp(2));
+        box.addView(cap);
+        int[][] swatches = {
+                {0xFF2B7DE0, 0xFF3C9A5F, 0xFF0FA3A3, 0xFFC2703D,
+                        0xFF7B61C9, 0xFFD2527F, 0xFF182A40, 0xFF66707C},
+                {0xFFE2EBF6, 0xFFFFFFFF, 0xFFF7ECDD, 0xFF121820,
+                        0xFFF0F4FA, 0xFFEEF3F8, 0xFFFDF2F8, 0xFFEAF3EC},
+                {0xFFFFFFFF, 0xFFF7F9FC, 0xFFFFF9F0, 0xFF232F3D,
+                        0xFFF0F3F8, 0xFFEFF7FF, 0xFFF5F0FF, 0xFFF0FAF4},
+                {0xFF182A40, 0xFF3D2B1F, 0xFF14181D, 0xFFE6EDF5,
+                        0xFF2F3A46, 0xFF4A3A5A, 0xFF5A2E2E, 0xFF1F3A34}};
+        String[] names = {"主色", "背景", "键面", "文字"};
+        for (int i = 0; i < names.length; i++) {
+            themeColorRow(box, i, names[i], swatches[i]);
+        }
+        LinearLayout radiusRow = new LinearLayout(this);
+        radiusRow.setOrientation(LinearLayout.HORIZONTAL);
+        radiusRow.setGravity(Gravity.CENTER_VERTICAL);
+        radiusRow.setPadding(dp(4), dp(8), dp(4), dp(2));
+        TextView rl = text("键圆角", 13, INK);
+        rl.setPadding(0, 0, dp(6), 0);
+        radiusRow.addView(rl);
+        themeRadiusValue = text(ctRadius + "dp", 12.5f, BLUE_DEEP);
+        themeRadiusValue.setPadding(0, 0, dp(4), 0);
+        radiusRow.addView(themeRadiusValue);
+        themeRadiusBar = new SeekBar(this);
+        themeRadiusBar.setMax(20);
+        themeRadiusBar.setProgress(Math.max(0, Math.min(20, ctRadius)));
+        themeRadiusBar.setPadding(0, 0, 0, 0);
+        themeRadiusBar.setOnSeekBarChangeListener(
+                new SeekBar.OnSeekBarChangeListener() {
+                    @Override
+                    public void onProgressChanged(SeekBar seekBar, int value,
+                                                  boolean fromUser) {
+                        ctRadius = value;
+                        if (themeRadiusValue != null) {
+                            themeRadiusValue.setText(value + "dp");
+                        }
+                        refreshCustomPreview();
+                    }
+
+                    @Override
+                    public void onStartTrackingTouch(SeekBar seekBar) {}
+
+                    @Override
+                    public void onStopTrackingTouch(SeekBar seekBar) {}
+                });
+        radiusRow.addView(themeRadiusBar, new LinearLayout.LayoutParams(
+                0, dp(36), 1f));
+        box.addView(radiusRow);
+
+        LinearLayout savedGroup = currentGroup;
+        LinearLayout savedBody = currentBody;
+        currentGroup = box;
+        currentBody = box;
+        switchRow(box, "键面描边", "关闭后只靠色阶和底影分层",
+                () -> ctOutline, v -> {
+                    ctOutline = v;
+                    refreshCustomPreview();
+                });
+        divider(box);
+        switchRow(box, "键面底影", null,
+                () -> ctShadow, v -> {
+                    ctShadow = v;
+                    refreshCustomPreview();
+                });
+        currentGroup = savedGroup;
+        currentBody = savedBody;
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setPadding(dp(4), dp(8), dp(4), dp(2));
+        Button save = button("保存主题", true, v -> saveCustomTheme());
+        Button reset = button("恢复默认", false, v -> resetTheme());
+        LinearLayout.LayoutParams bp1 = new LinearLayout.LayoutParams(
+                0, dp(42), 1f);
+        bp1.setMargins(0, 0, dp(8), 0);
+        buttons.addView(save, bp1);
+        buttons.addView(reset, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        box.addView(buttons);
+    }
+
+    private void themeColorRow(LinearLayout box, int index, String label,
+                               int[] swatches) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(4), dp(5), dp(4), dp(2));
+        TextView name = text(label, 13, INK);
+        name.setPadding(0, 0, dp(6), 0);
+        row.addView(name, new LinearLayout.LayoutParams(
+                dp(44), ViewGroup.LayoutParams.WRAP_CONTENT));
+        EditText hex = new EditText(this);
+        hex.setText(Theme.hex(colorAt(index)));
+        hex.setTextColor(INK);
+        hex.setTextSize(12.5f);
+        hex.setSingleLine(true);
+        hex.setHint("#RRGGBB");
+        hex.setHintTextColor(ARROW);
+        hex.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        hex.setFilters(new android.text.InputFilter[]{
+                new android.text.InputFilter.LengthFilter(7)});
+        hex.setBackground(roundedBg(FIELD_BG, 0, 10));
+        hex.setPadding(dp(8), dp(5), dp(8), dp(5));
+        themeColorFields[index] = hex;
+        hex.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start,
+                                          int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before,
+                                      int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (themeUiBuilding) return;
+                int c = Theme.parseColor(s == null ? "" : s.toString(), 0);
+                if (c == 0) return;
+                setColorAt(index, c);
+                refreshCustomPreview();
+            }
+        });
+        row.addView(hex, new LinearLayout.LayoutParams(
+                dp(96), dp(34)));
+        box.addView(row);
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout strip = new LinearLayout(this);
+        strip.setOrientation(LinearLayout.HORIZONTAL);
+        strip.setPadding(dp(4), dp(2), dp(4), dp(6));
+        for (int c : swatches) {
+            View dot = new View(this);
+            dot.setBackground(roundedBg(c, Theme.LINE, 7));
+            dot.setContentDescription("选色 " + Theme.hex(c));
+            dot.setOnClickListener(v -> {
+                if (themeColorFields[index] != null) {
+                    themeColorFields[index].setText(Theme.hex(c));
+                }
+            });
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    dp(26), dp(26));
+            dlp.setMargins(dp(3), 0, dp(3), 0);
+            strip.addView(dot, dlp);
+        }
+        scroll.addView(strip);
+        box.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
+    }
+
+    private int colorAt(int index) {
+        switch (index) {
+            case 0: return ctPrimary;
+            case 1: return ctBg;
+            case 2: return ctKey;
+            default: return ctInk;
+        }
+    }
+
+    private void setColorAt(int index, int color) {
+        switch (index) {
+            case 0: ctPrimary = color; break;
+            case 1: ctBg = color; break;
+            case 2: ctKey = color; break;
+            default: ctInk = color; break;
+        }
+    }
+
+    private void loadCustomColorsFromPrefs() {
+        Theme.Palette p = Theme.decodeCustom(Prefs.themeCustomRaw(this));
+        ctPrimary = p.basePrimary;
+        ctBg = p.baseBg;
+        ctKey = p.baseKey;
+        ctInk = p.baseInk;
+        ctRadius = p.radiusDp;
+        ctOutline = p.outline;
+        ctShadow = p.shadowOn;
+    }
+
+    private Theme.Palette currentCustomPalette() {
+        return Theme.custom(ctPrimary, ctBg, ctKey, ctInk,
+                ctRadius, ctOutline, ctShadow);
+    }
+
+    private int selectedMaterialId() {
+        if (themeMaterialPicker != null) {
+            return themeMaterialPicker.selected();
+        }
+        return Prefs.themeMaterial(this);
+    }
+
+    /** 滑动/点选材质包:预览即时变,松手/点选保存,回键盘生效。 */
+    private void applyMaterialChoice(int index) {
+        int mid = Theme.clampMaterial(index);
+        Prefs.setThemeMaterial(this, mid);
+        int tid = themePicker == null ? Prefs.themeId(this)
+                : Theme.clampPreset(themePicker.selected());
+        // 自定义色板还没点保存时不把草稿落盘,只按已存色板应用材质
+        Theme.setCurrent(tid == Theme.PRESET_CUSTOM
+                ? Theme.fromSetting(tid, Prefs.themeCustomRaw(this), mid)
+                : Theme.applyMaterial(Theme.preset(tid), mid));
+        if (themeMaterialPicker != null) {
+            themeMaterialPicker.setSelected(mid);
+            themeMaterialPicker.refreshColors();
+        }
+        refreshThemeUi(tid);
+    }
+
+    /** 滑动/点选主题:预览先变,松手/点选才保存。 */
+    private void applyThemeChoice(int index) {
+        int id = Theme.clampPreset(index);
+        int mid = selectedMaterialId();
+        if (id == Theme.PRESET_CUSTOM) {
+            Theme.Palette p = currentCustomPalette();
+            Prefs.setThemeId(this, id);
+            Theme.setCurrent(Theme.applyMaterial(p, mid));
+        } else {
+            Prefs.setThemeId(this, id);
+            Theme.setCurrent(Theme.applyMaterial(Theme.preset(id), mid));
+        }
+        refreshThemeUi(id);
+    }
+
+    private void previewTheme(int index) {
+        int id = Theme.clampPreset(index);
+        Theme.Palette base = id == Theme.PRESET_CUSTOM
+                ? currentCustomPalette() : Theme.preset(id);
+        Theme.Palette p = Theme.applyMaterial(base, selectedMaterialId());
+        if (themePreview != null) themePreview.setPalette(p);
+        if (customThemeBox != null) {
+            customThemeBox.setVisibility(id == Theme.PRESET_CUSTOM
+                    ? View.VISIBLE : View.GONE);
+        }
+        if (themeNote != null) {
+            String msg = "";
+            if (id == Theme.PRESET_CUSTOM) {
+                if (Theme.inkAdjusted(p)) {
+                    msg = "文字色对比不足,已自动修正为 "
+                            + Theme.hex(p.ink) + ";调好点「保存主题」。";
+                } else {
+                    msg = "改完预览立即变;点「保存主题」后回键盘生效。";
+                }
+            }
+            themeNote.setText(msg);
+        }
+    }
+
+    private void refreshThemeUi(int id) {
+        int cid = Theme.clampPreset(id);
+        if (themePicker != null) {
+            themePicker.setSelected(cid);
+            themePicker.refreshColors();
+        }
+        if (themeMaterialPicker != null) {
+            themeMaterialPicker.setSelected(
+                    Prefs.themeMaterial(this));
+            themeMaterialPicker.refreshColors();
+        }
+        previewTheme(cid);
+    }
+
+    private void refreshCustomPreview() {
+        if (themePicker == null || themePicker.selected()
+                != Theme.PRESET_CUSTOM) return;
+        previewTheme(Theme.PRESET_CUSTOM);
+    }
+
+    private void saveCustomTheme() {
+        Theme.Palette p = currentCustomPalette();
+        int mid = selectedMaterialId();
+        Prefs.setThemeCustom(this, Theme.encodeCustom(p));
+        Prefs.setThemeMaterial(this, mid);
+        Prefs.setThemeId(this, Theme.PRESET_CUSTOM);
+        Theme.setCurrent(Theme.applyMaterial(p, mid));
+        refreshThemeUi(Theme.PRESET_CUSTOM);
+    }
+
+    private void resetTheme() {
+        Prefs.setThemeCustom(this, "");
+        Prefs.setThemeMaterial(this, Theme.MATERIAL_DEFAULT);
+        Prefs.setThemeId(this, Theme.PRESET_BLUE);
+        Theme.setCurrent(Theme.fromSetting(Theme.PRESET_BLUE, "",
+                Theme.MATERIAL_DEFAULT));
+        if (themeMaterialPicker != null) {
+            themeMaterialPicker.setSelected(Theme.MATERIAL_DEFAULT);
+        }
+        loadCustomColorsFromPrefs();
+        if (themeRadiusBar != null) {
+            themeRadiusBar.setProgress(ccSafe(ctRadius));
+        }
+        if (themeRadiusValue != null) {
+            themeRadiusValue.setText(ctRadius + "dp");
+        }
+        for (int i = 0; i < themeColorFields.length; i++) {
+            if (themeColorFields[i] != null) {
+                themeColorFields[i].setText(Theme.hex(colorAt(i)));
+            }
+        }
+        refreshThemeUi(Theme.PRESET_BLUE);
+    }
+
+    private static int ccSafe(int v) {
+        return Math.max(0, Math.min(20, v));
+    }
+
+    /** 设置页里的滑动选择行(键盘高度/候选字号/个数)。 */
+    private void swipeRow(LinearLayout body, String title, String sub,
+                          String[] labels, Supplier<Integer> get,
+                          Consumer<Integer> set) {
+        LinearLayout row = rowBase(body, title, sub);
+        int widest = 0;
+        for (String l : labels) {
+            widest = Math.max(widest, l.codePointCount(0, l.length()));
+        }
+        int itemW = widest >= 4 ? 72 : 54;
+        int viewW = widest >= 4 ? 168 : 138;
+        SwipePickView pick = new SwipePickView(this, labels, null,
+                itemW, itemW + 4, SwipePickView.MODE_SETTLE);
+        pick.setSelected(Math.max(0, Math.min(labels.length - 1, get.get())));
+        pick.setListener(new SwipePickView.Listener() {
+            @Override
+            public void onPreview(int index) {
+                // 只预览选中样式
+            }
+
+            @Override
+            public void onCommit(int index) {
+                set.accept(index);
+                int now = get.get();
+                if (now != index) pick.setSelected(now);
+            }
+        });
+        row.addView(pick, new LinearLayout.LayoutParams(
+                dp(viewW), dp(36)));
     }
 
     private LinearLayout rowBase(LinearLayout body, String title, String sub) {
@@ -1205,7 +2029,8 @@ public class SettingsActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        if (currentGroup != null) currentGroup.setVisibility(View.VISIBLE);
+        // 不碰容器可见性:折叠组收起时行照样加进去但保持收起,
+        // 此前这里强制 VISIBLE,「清理/日志」标着展开却全露着。
         (currentGroup != null ? currentGroup : body).addView(row, lp);
         return row;
     }
@@ -1217,9 +2042,9 @@ public class SettingsActivity extends Activity {
         sw.setShowText(false);
         ColorStateList track = new ColorStateList(
                 new int[][]{{android.R.attr.state_checked}, {}},
-                new int[]{BLUE, 0xFFC9D8EC});
+                new int[]{BLUE, SWITCH_OFF});
         sw.setTrackTintList(track);
-        sw.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
+        sw.setThumbTintList(ColorStateList.valueOf(ON_PRIMARY));
         sw.setChecked(get.getAsBoolean());
         sw.setOnCheckedChangeListener((b, checked) -> set.accept(checked));
         row.addView(sw);
@@ -1239,7 +2064,7 @@ public class SettingsActivity extends Activity {
         TextView value = text(get.get(), 13.5f, BLUE_DEEP);
         value.setPadding(dp(6), 0, dp(2), 0);
         row.addView(value);
-        TextView arrow = text(" ›", 15, 0xFFA9BCD4);
+        TextView arrow = text(" ›", 15, ARROW);
         arrow.setPadding(0, 0, 0, 0);
         row.addView(arrow);
         row.setOnClickListener(v -> {
@@ -1261,7 +2086,7 @@ public class SettingsActivity extends Activity {
         TextView value = text("", 12.5f, SUB);
         value.setPadding(dp(6), 0, dp(2), 0);
         row.addView(value);
-        TextView arrow = text(" ›", 15, 0xFFA9BCD4);
+        TextView arrow = text(" ›", 15, ARROW);
         arrow.setPadding(0, 0, 0, 0);
         row.addView(arrow);
         row.setOnClickListener(click);
@@ -1279,7 +2104,7 @@ public class SettingsActivity extends Activity {
 
     /** 页面底:一层很浅的蓝灰,分组容器靠它浮起来,不用渐变。 */
     private GradientDrawable pageBackground() {
-        return roundedBg(0xFFF0F4FA, 0, 0);
+        return roundedBg(PAGE_BG, 0, 0);
     }
 
     /** 悬浮容器:圆角 20 + 极淡描边 + 一层轻阴影,按下时浅蓝。 */
@@ -1312,7 +2137,7 @@ public class SettingsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(0, dp(2), 0, dp(10));
-        body.addView(t, lp);
+        (currentBody != null ? currentBody : body).addView(t, lp);
         return t;
     }
 
@@ -1320,7 +2145,7 @@ public class SettingsActivity extends Activity {
     private TextView statusText(LinearLayout body) {
         TextView t = text("", 12.5f, BLUE_DEEP);
         t.setPadding(dp(6), dp(4), dp(6), dp(8));
-        body.addView(t);
+        (currentBody != null ? currentBody : body).addView(t);
         return t;
     }
 
@@ -1338,14 +2163,14 @@ public class SettingsActivity extends Activity {
             if (i > 0) p.setMargins(dp(8), 0, 0, 0);
             row.addView(buttons[i], p);
         }
-        body.addView(row);
+        (currentBody != null ? currentBody : body).addView(row);
     }
 
     private Button button(String s, boolean primary, View.OnClickListener click) {
         Button b = new Button(this);
         b.setText(s);
         b.setTextSize(13.5f);
-        b.setTextColor(primary ? Color.WHITE : INK);
+        b.setTextColor(primary ? ON_PRIMARY : INK);
         b.setAllCaps(false);
         b.setStateListAnimator(null);
         b.setMinHeight(0);
@@ -1357,8 +2182,8 @@ public class SettingsActivity extends Activity {
             sd.addState(new int[]{}, roundedBg(BLUE, 0, 16));
         } else {
             sd.addState(new int[]{android.R.attr.state_pressed},
-                    roundedBg(0xFFDCE9F7, BUBBLE_STROKE, 16));
-            sd.addState(new int[]{}, roundedBg(Color.WHITE, BUBBLE_STROKE, 16));
+                    roundedBg(TINT, BUBBLE_STROKE, 16));
+            sd.addState(new int[]{}, roundedBg(CARD, BUBBLE_STROKE, 16));
         }
         b.setBackground(sd);
         b.setElevation(dp(primary ? 2 : 1));
@@ -1369,18 +2194,18 @@ public class SettingsActivity extends Activity {
         return b;
     }
 
-    /** 输入框气泡:标签和输入区收进同一个白气泡,内层浅蓝圆角。 */
+    /** 输入框:标签+浅蓝输入区,直接放折叠容器里,不再套一层白卡。 */
     private EditText field(LinearLayout body, String label, String value,
                            boolean password) {
         LinearLayout wrap = fieldBubble(body, label);
         EditText e = new EditText(this);
         e.setHint(label);
-        e.setHintTextColor(0xFFA9BCD4);
+        e.setHintTextColor(ARROW);
         e.setText(value);
         e.setTextColor(INK);
         e.setTextSize(13.5f);
         e.setSingleLine(true);
-        e.setBackground(roundedBg(0xFFF2F7FD, 0, 12));
+        e.setBackground(roundedBg(FIELD_BG, 0, 12));
         e.setPadding(dp(12), dp(10), dp(12), dp(10));
         if (password) {
             e.setInputType(InputType.TYPE_CLASS_TEXT
@@ -1388,6 +2213,7 @@ public class SettingsActivity extends Activity {
         }
         wrap.addView(e, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        summonKeyboardOnTap(e);
         return e;
     }
 
@@ -1396,25 +2222,60 @@ public class SettingsActivity extends Activity {
         LinearLayout wrap = fieldBubble(body, label);
         EditText e = new EditText(this);
         e.setHint(hint);
-        e.setHintTextColor(0xFFA9BCD4);
+        e.setHintTextColor(ARROW);
         e.setText(value);
         e.setTextColor(INK);
         e.setTextSize(13.5f);
         e.setSingleLine(false);
         e.setMinLines(minLines);
         e.setGravity(Gravity.TOP);
-        e.setBackground(roundedBg(0xFFF2F7FD, 0, 12));
+        e.setBackground(roundedBg(FIELD_BG, 0, 12));
         e.setPadding(dp(12), dp(10), dp(12), dp(10));
         wrap.addView(e, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        summonKeyboardOnTap(e);
         return e;
+    }
+
+    /**
+     * 设置页输入框点按必须呼出键盘:此前只靠系统默认焦点行为,
+     * 页面 GONE/VISIBLE 切换后焦点残留在隐藏页,点输入框键盘
+     * 不出来。点按/获焦都显式 requestFocus + showSoftInput。
+     */
+    private void summonKeyboardOnTap(EditText e) {
+        e.setFocusable(true);
+        e.setFocusableInTouchMode(true);
+        e.setOnClickListener(v -> {
+            e.requestFocus();
+            summonKeyboard(e);
+        });
+        e.setOnFocusChangeListener((v, hasFocus) -> {
+            if (!hasFocus) return;
+            v.post(() -> summonKeyboard(e));
+        });
+    }
+
+    /**
+     * 强制呼键盘:SHOW_IMPLICIT 在用户用返回键收过键盘后会被
+     * 系统忽略(0.0.49 真机仍呼不出),必须 restartInput 重新
+     * 绑定输入连接再 showSoftInput(0)。延迟一帧等焦点落定,
+     * 再补一次,防页面切换动画期间被吞。
+     */
+    private void summonKeyboard(EditText e) {
+        InputMethodManager imm = (InputMethodManager)
+                getSystemService(INPUT_METHOD_SERVICE);
+        if (imm == null) return;
+        imm.restartInput(e);
+        imm.showSoftInput(e, 0);
+        e.postDelayed(() -> {
+            if (e.hasFocus()) imm.showSoftInput(e, 0);
+        }, 120);
     }
 
     private LinearLayout fieldBubble(LinearLayout body, String label) {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setPadding(dp(14), dp(11), dp(14), dp(12));
-        applyBubble(wrap, Color.WHITE, 20, 2);
+        wrap.setPadding(dp(14), dp(8), dp(14), dp(4));
         TextView lab = text(label, 11.5f, SUB);
         lab.setPadding(dp(2), 0, dp(2), dp(6));
         wrap.addView(lab);
@@ -1422,11 +2283,11 @@ public class SettingsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(0, 0, 0, dp(10));
-        body.addView(wrap, lp);
+        (currentBody != null ? currentBody : body).addView(wrap, lp);
         return wrap;
     }
 
     private void toast(String s) {
-        Toast.makeText(this, s, Toast.LENGTH_LONG).show();
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
     }
 }

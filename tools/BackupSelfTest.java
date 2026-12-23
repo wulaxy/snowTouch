@@ -80,6 +80,16 @@ public class BackupSelfTest {
         eq("导入兼容旧常用键", prefs.contains("clipUseCloud"), true);
         eq("空 Key 不抹本机",
                 prefs.contains("!((String) v).isEmpty()"), true);
+        // 0.0.61 主题与应用内容三档随完全体备份走
+        eq("主题编号进备份", prefs.contains("\"theme_id\""), true);
+        eq("自定义主题进备份", prefs.contains("settings.put(\"theme_custom\""),
+                true);
+        eq("应用内容三档进备份", prefs.contains("\"app_content_mode\""), true);
+        eq("悬浮宽度进备份", prefs.contains("\"float_width_idx\""), true);
+        // 语音同音纠错学习(错词->改后词)随完全体备份走
+        eq("语音纠错学习进备份", prefs.contains("root.put(\"voiceFix\""), true);
+        eq("语音纠错学习可从备份恢复", prefs.contains("root.get(\"voiceFix\")"),
+                true);
 
         // 设置页:备份/导出/恢复都有明文安全确认,图片本体走 images/
         String settings = Files.readString(
@@ -94,12 +104,14 @@ public class BackupSelfTest {
         // 词典条目浏览已删,分类开关排序保留
         eq("条目浏览已删", settings.contains("DictBrowse"), false);
         eq("分类行保留", settings.contains("buildDictRows()"), true);
-        // 0.0.46 分类整组看不见:父分组容器默认 GONE,
-        // buildDictRows 只露 dictList 本身。钉死显式露父容器
+        // 0.0.46 分类整组看不见是旧分组容器默认 GONE;现在每组
+        // 一个折叠容器、分类组默认展开,加行不许强制露面收起组
+        // (否则「清理/日志」标着展开却全露着)。钉死新不变量
         // + 切页回顶部,分类行必须在页首可见。
-        eq("分类父容器显式露面", settings.contains(
-                "currentGroup.setVisibility(View.VISIBLE);\n"
-                        + "        currentGroup.addView(dictList);"), true);
+        eq("分类组默认展开", settings.contains(
+                "fold(dictSec, \"分类开关与排序\", true);"), true);
+        eq("加行不强制露面", settings.contains(
+                "currentGroup.setVisibility(View.VISIBLE)"), false);
         eq("切页回顶部", settings.contains(
                 "settingPages.get(i).scrollTo(0, 0)"), true);
 

@@ -49,6 +49,9 @@ public final class ImeSettings {
     public static final String[] CLIP_KEEP_LABELS = {"不限", "1 天", "7 天", "30 天"};
     public static final int[] CLIP_KEEP_DAYS = {0, 1, 7, 30};
 
+    // 悬浮键盘宽度:窄/标准/宽(标准=原竖屏 88%、横屏 60%)
+    public static final String[] FLOAT_WIDTH_LABELS = {"窄", "标准", "宽"};
+
     public static int clampIndex(int idx, int len) {
         if (len <= 0) return 0;
         return Math.max(0, Math.min(len - 1, idx));

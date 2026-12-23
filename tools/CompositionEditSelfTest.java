@@ -68,6 +68,12 @@ public class CompositionEditSelfTest {
         eq("长串全露", CompositionEdit.windowStart(30, -1, 30), 0);
         eq("超长串跟随", CompositionEdit.windowStart(60, -1, 30), 30);
 
+        // 空格键横滑门槛 36dp:按住漂移 25dp 不接管(不取消长按
+        // 语音),滑满 40dp 才接管;普通键 20dp 照旧
+        eq("空格漂移不接管", CompositionEdit.swipeDominant(25f, 2f, 36f), false);
+        eq("空格滑满接管", CompositionEdit.swipeDominant(40f, 2f, 36f), true);
+        eq("普通键门槛不变", CompositionEdit.swipeDominant(25f, 2f), true);
+
         System.out.println(fail == 0 ? "ALL PASS" : fail + " FAIL");
         if (fail > 0) System.exit(1);
     }

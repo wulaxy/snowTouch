@@ -141,6 +141,14 @@ add_supplement(
     "高德 高德地图 闲鱼 得物 盒马 共享单车 充电宝 "
     "付款码 收款码 红包", 3.8, "life")
 add_supplement("百度 腾讯 网易 小米 华为 安卓 鸿蒙", 3.8, "tech")
+# 语音/输入法领域词(3.8 tech):三表低估豆包/词典/数据量这类
+# 他天天打的词(doubao 曾只有2.12、shujuliang 2.16),与
+# VoiceCorrect 领域热词同源——词典/热词/后纠错共用一份领域表
+add_supplement(
+    "豆包 豆包输入法 词典 字典 词库 热词 量化 数据量 "
+    "大模型 增强档 基础档 断点续传 语音识别 专有名词 "
+    "悬浮键盘 热区 颜文字 表情包 方言 口音 纠错 标点 "
+    "大肥鱼 内网 信箱 旁聊", 3.8, "tech")
 # 现代词系统补齐(同 3.8 一档):应用/平台/科技/网络日常,
 # 三表语料偏旧整词没收或词频低估的都在这里,不逐词调权重
 for _cat, _words in (
@@ -689,6 +697,40 @@ def score_of(word, freq=0):
         s = max(s, SUPPLEMENT[word])
     return min(s, 5.9)
 
+# 字频自然规律(候选排序专项):essay 单字条目频不是真实字频
+# (伱 essay 5504、恏 2481、悳 612 这类生僻字被词表条目抬到
+# 常用字前面)。真字频从词频反推:essay+字幕两表按总量归一、
+# 词频按字数均摊到每个字(Zipf 分布),的/我/你/是/了居前,
+# 猫>>淼、呵>>锕、你>>伱。再叠通用规范汉字表分级先验:
+# 一级不扣、二级 -0.15、三级 -0.45、表外 -0.8——同频时
+# 常用字在前、生僻复杂字在后。旧分保留 45% 防整句 DP 失衡。
+CHAR_SHARE = defaultdict(float)
+for _src, _wgt in ((ESSAY, 0.45), (SUBTITLE, 0.55)):
+    _tot = sum(_src.values()) or 1
+    for _w, _f in _src.items():
+        for _c in _w:
+            CHAR_SHARE[_c] += _wgt * _f / _tot / len(_w)
+LEVEL_PEN = {1: 0.0, 2: 0.15, 3: 0.45, 4: 0.8}
+
+def char_score(ch):
+    old = score_of(ch, char_freq.get(ch, 0))
+    share = CHAR_SHARE.get(ch, 0)
+    if share > 0:
+        derived = 5.9 + 0.9 * (math.log10(share) + 1.35)
+        s = 0.7 * old + 0.3 * derived
+    else:
+        s = old - 0.6  # 两表词里都没出现过:真生僻,垫后
+    s -= LEVEL_PEN[LEVEL.get(ch, 4)]
+    if ch in SUPPLEMENT:
+        s = max(s, SUPPLEMENT[ch])
+    return min(s, 5.9)
+
+def rare_pen(word):
+    """多字词含生僻字扣分:复杂词不压常用词,封顶 0.6。"""
+    pen = sum(0.2 if LEVEL.get(c, 4) == 3 else
+              0.4 if LEVEL.get(c, 4) == 4 else 0.0 for c in word)
+    return min(pen, 0.6)
+
 # 词表并集:essay + jieba + THUOCL IT 补缺 + 补充词,按开源词频分截断
 vocab = set(jieba_freq) | set(SUPPLEMENT)
 vocab |= {w for w in ESSAY if 2 <= len(w) <= 6}
@@ -702,6 +744,8 @@ for w in vocab:
     if not all(c in char_py and keep_char(c) for c in w):
         continue
     s = score_of(w)
+    if w not in SUPPLEMENT:
+        s -= rare_pen(w)
     if s < 0:
         # THUOCL 补缺词按类内名次保底,不压已有词频的词
         s = THUOCL_FLOOR.get(w, 3.0)
@@ -829,7 +873,7 @@ for ch, pys in char_py.items():
         continue
     if not keep_char(ch):
         continue
-    base = score_of(ch, freq)
+    base = char_score(ch)
     for i, p in enumerate(pys[:3]):
         # 次读音扣分 2.0/位(0.0.30,原1.2):是(ti)/不(fou)这类
         # 高频字次读音不混进 t/f 首字母常用字,地(de)不抢得(de)
@@ -887,7 +931,7 @@ for ch, pys in char_py.items():
     if not keep_char(ch):
         dropped += 1
         continue
-    base = score_of(ch, char_freq.get(ch, 0))
+    base = char_score(ch)
     for i, p in enumerate(pys):
         s = base - 1.6 * i
         old = char_cand[p].get(ch)

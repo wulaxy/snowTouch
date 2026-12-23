@@ -37,6 +37,42 @@ public final class PanelLogic {
         return result != null && !result.trim().isEmpty();
     }
 
+    public static final int PREVIEW_PASSWORD = 0;
+    public static final int PREVIEW_SELECTION = 1;
+    public static final int PREVIEW_CONTEXT = 2;
+    public static final int PREVIEW_EMPTY = 3;
+
+    /** 编辑预览条该显示哪种内容:密码 > 选中 > 上下文 > 空。 */
+    public static int previewMode(String selected, String before, String after,
+                                  boolean password) {
+        if (password) return PREVIEW_PASSWORD;
+        if (selected != null && !selected.isEmpty()) return PREVIEW_SELECTION;
+        boolean hasBefore = before != null && !before.isEmpty();
+        boolean hasAfter = after != null && !after.isEmpty();
+        return hasBefore || hasAfter ? PREVIEW_CONTEXT : PREVIEW_EMPTY;
+    }
+
+    /** 选中内容预览:单行化,超长截断(高亮仍包住可见部分)。 */
+    public static String previewSelected(String selected) {
+        return clip(oneLine(selected == null ? "" : selected), 60);
+    }
+
+    /** 选中字数(按 Unicode 码点,表情算一个)。 */
+    public static int selectionChars(String selected) {
+        if (selected == null || selected.isEmpty()) return 0;
+        return selected.codePointCount(0, selected.length());
+    }
+
+    /** 光标前文:只留尾部,截断时加省略号。 */
+    public static String previewBefore(String before) {
+        return tail(oneLine(before == null ? "" : before), 18);
+    }
+
+    /** 光标后文:只留头部,截断时加省略号。 */
+    public static String previewAfter(String after) {
+        return clip(oneLine(after == null ? "" : after), 18);
+    }
+
     /**
      * 编辑面板顶部预览条文案:选中了显示选中内容,没选中显示光标前后文,
      * 密码框什么都不显示。

@@ -328,6 +328,80 @@ public class TopBarSelfTest {
                                 <= 366 * 0.7f + 0.6f,
                 "landscape drag max within 70%");
 
+        // 应用内容三档(0.0.61):自动竖抬横遮/抬高/遮盖;
+        // 竖屏遮盖没有安全做法,实际抬高并在状态字里明说;
+        // 悬浮恒为悬浮小窗(既不上移也不遮盖),状态字不矛盾
+        check(TopBarLogic.APP_CONTENT_LABELS.length == 3,
+                "app content 3 modes");
+        check(TopBarLogic.clampAppContentMode(-1) == TopBarLogic.APP_LIFT,
+                "app mode clamp low");
+        check(TopBarLogic.clampAppContentMode(9) == TopBarLogic.APP_LIFT,
+                "app mode clamp high");
+        check(TopBarLogic.appContentActual(TopBarLogic.APP_AUTO, false, false)
+                == TopBarLogic.APP_LIFT, "auto portrait lifts");
+        check(TopBarLogic.appContentActual(TopBarLogic.APP_AUTO, false, true)
+                == TopBarLogic.APP_COVER, "auto landscape covers");
+        check(TopBarLogic.appContentActual(TopBarLogic.APP_LIFT, false, true)
+                == TopBarLogic.APP_LIFT, "lift landscape still lifts");
+        check(TopBarLogic.appContentActual(TopBarLogic.APP_COVER, false, false)
+                == TopBarLogic.APP_LIFT, "cover portrait tells truth");
+        check(TopBarLogic.appContentActual(TopBarLogic.APP_COVER, true, true)
+                == TopBarLogic.APP_FLOAT, "floating wins over cover");
+        check(TopBarLogic.useFullscreenExtract(TopBarLogic.APP_AUTO,
+                false, true), "auto landscape extract");
+        check(!TopBarLogic.useFullscreenExtract(TopBarLogic.APP_COVER,
+                false, false), "cover portrait no extract");
+        check(TopBarLogic.appContentStatus(TopBarLogic.APP_AUTO, false, true)
+                .equals("自动 · 遮盖"), "auto landscape status");
+        check(TopBarLogic.appContentStatus(TopBarLogic.APP_AUTO, false, false)
+                .equals("自动 · 抬高"), "auto portrait status");
+        check(TopBarLogic.appContentStatus(TopBarLogic.APP_COVER, true, true)
+                .equals("遮盖 · 悬浮"), "cover floating status");
+        check(TopBarLogic.appContentStatus(TopBarLogic.APP_LIFT, false, false)
+                .equals("抬高"), "lift status plain");
+
+        // 悬浮宽度三档:标准保持原比例,窄/宽按比例,横竖屏钳制
+        check(Math.abs(TopBarLogic.floatingWidthDp(412, 915, 1)
+                - 412 * 0.88f) < 0.6f, "float width standard portrait");
+        check(TopBarLogic.floatingWidthDp(412, 915, 0)
+                < TopBarLogic.floatingWidthDp(412, 915, 1), "float narrow");
+        check(TopBarLogic.floatingWidthDp(412, 915, 2)
+                > TopBarLogic.floatingWidthDp(412, 915, 1), "float wide");
+        check(Math.abs(TopBarLogic.floatingWidthDp(800, 366, 1) - 480f) < 0.6f,
+                "float width standard landscape");
+        check(TopBarLogic.floatingWidthDp(1200, 500, 2) == 560f,
+                "float width wide capped");
+        check(TopBarLogic.clampFloatXDp(999, 800, 366, 0)
+                <= (800 - TopBarLogic.floatingWidthDp(800, 366, 0)) / 2,
+                "float clamp uses width idx");
+
+        // 顶栏长语音展开:只有语音原文或优化结果超过两排才打通成
+        // 约五排滚动块;短文本/打字候选保持原两排高 81dp 不乱跳。
+        check(TopBarLogic.estimateLines("短句", 300, 14.5f) == 1,
+                "短句一行");
+        check(TopBarLogic.estimateLines("字".repeat(60), 300, 14.5f) >= 3,
+                "长中文多行");
+        check(!TopBarLogic.voiceNeedsExpand("今天天气不错", null, 300),
+                "短语音不展开");
+        check(TopBarLogic.voiceNeedsExpand("字".repeat(80), null, 300),
+                "长语音原文要展开");
+        check(!TopBarLogic.voiceNeedsExpand("短句", "优化短句", 300),
+                "短优化结果不展开");
+        check(TopBarLogic.voiceNeedsExpand("短句",
+                "字".repeat(80), 300), "长优化结果要展开");
+        check(TopBarLogic.voiceTopBarHeightDp("短句", null, 300)
+                == TopBarLogic.TOPBAR_DP, "短文本顶栏原高81");
+        int expandedH = TopBarLogic.voiceTopBarHeightDp(
+                "字".repeat(80), null, 300);
+        check(expandedH >= 100 && expandedH <= 130,
+                "长语音展开约五排高: " + expandedH);
+        check(TopBarLogic.voiceBlockHeightDp()
+                == Math.round(TopBarLogic.VOICE_EXPAND_LINES
+                * TopBarLogic.VOICE_LINE_DP
+                + 2f * TopBarLogic.VOICE_BLOCK_PAD_DP), "五排块高公式");
+        check(TopBarLogic.voiceTopBarHeightDp("字".repeat(80), null, 300)
+                > TopBarLogic.TOPBAR_DP, "长语音只此时增高");
+
         System.out.println("TOPBAR_SELFTEST_OK");
     }
 }

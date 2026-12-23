@@ -53,6 +53,23 @@ public class PanelSelfTest {
         String longBefore = PanelLogic.previewText("", "前".repeat(50), "后", false);
         check("长前文取尾巴", longBefore.contains("…") && longBefore.endsWith("｜后"));
 
+        // 编辑预览新分层(0.0.61):模式判断 + 选中高亮分段
+        eq("预览模式密码", PanelLogic.previewMode("x", "a", "b", true),
+                PanelLogic.PREVIEW_PASSWORD);
+        eq("预览模式选中", PanelLogic.previewMode("选中", "a", "b", false),
+                PanelLogic.PREVIEW_SELECTION);
+        eq("预览模式上下文", PanelLogic.previewMode(null, "前", "后", false),
+                PanelLogic.PREVIEW_CONTEXT);
+        eq("预览模式空", PanelLogic.previewMode("", "", "", false),
+                PanelLogic.PREVIEW_EMPTY);
+        eq("选中字数含表情", PanelLogic.selectionChars("你好😀"), 3);
+        eq("选中预览单行", PanelLogic.previewSelected("第一行\n第二行"),
+                "第一行 第二行");
+        eq("前文省略号", PanelLogic.previewBefore("前".repeat(30))
+                .startsWith("…"), true);
+        eq("后文截断", PanelLogic.previewAfter("后".repeat(30)).endsWith("…"),
+                true);
+
         System.out.println("PANEL_SELFTEST_OK");
     }
 }

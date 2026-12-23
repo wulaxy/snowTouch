@@ -75,7 +75,13 @@ public final class CompositionEdit {
 
     /** 横滑是否占优:横向明显大于纵向才接管,不抢上下滑手势。 */
     public static boolean swipeDominant(float dxDp, float dyDp) {
-        return Math.abs(dxDp) >= SWIPE_THRESHOLD_DP
+        return swipeDominant(dxDp, dyDp, SWIPE_THRESHOLD_DP);
+    }
+
+    /** 同上,门槛可调(空格键抬高,防按住漂移误取消长按语音)。 */
+    public static boolean swipeDominant(float dxDp, float dyDp,
+            float thresholdDp) {
+        return Math.abs(dxDp) >= thresholdDp
                 && Math.abs(dxDp) > Math.abs(dyDp) * 1.5f;
     }
 

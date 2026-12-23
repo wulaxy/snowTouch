@@ -36,3 +36,7 @@ assets/opencc.txt
 # Gradle(Gradle Wrapper 的 gradlew/gradle/wrapper 要进仓库,别忽略)
 .gradle/
 local.properties
+
+# 本地工具与打包脚本(含本机路径,不进仓库)
+.workbuddy/
+打包.bat

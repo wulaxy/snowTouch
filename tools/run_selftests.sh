@@ -68,7 +68,8 @@ for f in tools/*Test.java; do
     PinyinCorpusTest)  args="assets/pinyin.txt assets/bigram.txt assets/trigram.txt" ;;
     V12SelfTest)       args="assets/opencc.txt" ;;
     VoiceCorrectSelfTest) args="assets/pinyin.txt" ;;
-    DictCatsSelfTest)  args="assets/pinyin.txt assets/dict-cats.txt" ;;
+    DictCatsSelfTest)   args="assets/pinyin.txt assets/dict-cats.txt" ;;
+    KeyNeighborSelfTest) args="assets/pinyin.txt" ;;
     *)                 args="" ;;
   esac
   echo "=== $name ==="

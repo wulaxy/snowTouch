@@ -32,6 +32,14 @@ public final class ModelDownload {
 
     private ModelDownload() {}
 
+    // 全局下载锁:设置页退出重进会新建 Activity,旧下载线程还在跑,
+    // 新页面再点一次就是两个线程写同一个 .part,互相截断/拼错,
+    // 下完也认不出、续传看着像不存在。所有下载串行,第二个进来
+    // 等第一个下完再走已下好跳过。
+    private static final Object LOCK = new Object();
+    /** 重试退避基数(ms),自测调小。 */
+    public static volatile long retryBaseMs = 2000;
+
     public static File partFile(File dest) {
         return new File(dest.getAbsolutePath() + ".part");
     }
@@ -113,21 +121,71 @@ public final class ModelDownload {
     public static void download(String url, File dest, String what,
             long expectedSize, boolean force, Progress progress)
             throws IOException {
+        synchronized (LOCK) {
+            downloadLocked(url, dest, what, expectedSize, force, progress);
+        }
+    }
+
+    private static void downloadLocked(String url, File dest, String what,
+            long expectedSize, boolean force, Progress progress)
+            throws IOException {
         adoptIncomplete(dest, expectedSize);
         if (!force && expectedSize > 0 && dest.length() == expectedSize) {
+            // 已下好还留着 .part(重新下载中途断的):正式文件是好的,
+            // 残文件删掉,不然残文件账永远清不掉、点继续下载假成功。
+            partFile(dest).delete();
             if (progress != null) progress.onProgress(what, expectedSize, expectedSize);
             return;
+        }
+        if (!force && expectedSize > 0 && dest.length() > 0
+                && dest.length() != expectedSize) {
+            // 正式文件大小与预期对不上:可能是上游换了文件、其实已
+            // 下满(下满才改名启用),也可能是旧版正式名半成品。
+            // 向服务器探总大小:正好等于正式文件就直接认,不重下;
+            // 正式文件比总大小短就收编成 .part 接着下。
+            try {
+                long total = probeTotal(url, dest.length());
+                if (total == dest.length()) {
+                    partFile(dest).delete();
+                    if (progress != null) {
+                        progress.onProgress(what, total, total);
+                    }
+                    return;
+                }
+                if (total > dest.length()
+                        && partSize(dest) < dest.length()) {
+                    partFile(dest).delete();
+                    dest.renameTo(partFile(dest));
+                }
+            } catch (IOException ignored) {
+                // 探不到(断网)就走正常下载流程报错/续传
+            }
         }
         File part = partFile(dest);
         // 残文件比应有大小还大:坏了,删掉从头来
         if (expectedSize > 0 && part.length() > expectedSize) part.delete();
-        long serverTotal;
-        try {
-            serverTotal = fetch(url, part, what, progress);
-        } catch (RestartFresh e) {
-            // 416 且残文件对不上总大小:删残文件重下一次
-            part.delete();
-            serverTotal = fetch(url, part, what, progress);
+        long serverTotal = -1;
+        // 断网/超时自动续传重试:一次抖动不该让 948MB 下载整包
+        // 失败等人回来点。每次重试都从 .part 已下位置带 Range 续。
+        for (int attempt = 0; ; attempt++) {
+            try {
+                try {
+                    serverTotal = fetch(url, part, what, progress);
+                } catch (RestartFresh e) {
+                    // 416 且残文件对不上总大小:删残文件重下一次
+                    part.delete();
+                    serverTotal = fetch(url, part, what, progress);
+                }
+                break;
+            } catch (IOException e) {
+                if (attempt >= 4 || !retryable(e)) throw e;
+                try {
+                    Thread.sleep(retryBaseMs << attempt);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
         }
         long done = part.length();
         // 服务器报了总大小且下满即完整(上游换文件大小变了也不卡死);
@@ -148,6 +206,62 @@ public final class ModelDownload {
     // 自己跟重定向(保证 Range 头不丢,HF 会 302 到 CDN),
     // 所以关掉 OkHttp 自动跟随。连接 20s/读 60s,与旧实现一致。
     private static final OkHttpClient HTTP = Net.client(20000, 60000, false);
+
+    private static boolean retryable(IOException e) {
+        String m = e.getMessage();
+        if (m == null) return true;
+        // 4xx(除 408/429)重试也没用;其余(断网/超时/5xx/截断)续传重试
+        java.util.regex.Matcher mm = java.util.regex.Pattern
+                .compile("HTTP (\\d{3})").matcher(m);
+        if (mm.find()) {
+            int code = Integer.parseInt(mm.group(1));
+            return code == 408 || code == 429 || code >= 500;
+        }
+        return true;
+    }
+
+    /** 带 Range 探服务器总大小(跟重定向),探不到抛 IOException。 */
+    private static long probeTotal(String url, long offset)
+            throws IOException {
+        String cur = url;
+        for (int hop = 0; hop < 6; hop++) {
+            Request req = Net.request(cur)
+                    .header("Accept-Encoding", "identity")
+                    .header("Range", "bytes=" + offset + "-")
+                    .build();
+            try (Response resp = HTTP.newCall(req).execute()) {
+                int code = resp.code();
+                if (code == 301 || code == 302 || code == 303
+                        || code == 307 || code == 308) {
+                    String loc = resp.header("Location");
+                    HttpUrl base = HttpUrl.parse(cur);
+                    HttpUrl next = (loc == null || base == null)
+                            ? null : base.resolve(loc);
+                    if (next == null) throw new IOException("重定向地址不对");
+                    cur = next.toString();
+                    continue;
+                }
+                if (code == 416) {
+                    long total = parseRangeTotal(
+                            resp.header("Content-Range"));
+                    if (total > 0) return total;
+                    throw new IOException("416 无总大小");
+                }
+                if (code == 206) {
+                    long[] range = parseContentRange(
+                            resp.header("Content-Range"));
+                    if (range != null && range[2] > 0) return range[2];
+                    throw new IOException("206 无总大小");
+                }
+                if (code == 200 && resp.body() != null
+                        && resp.body().contentLength() > 0) {
+                    return resp.body().contentLength();
+                }
+                throw new IOException("探大小失败 HTTP " + code);
+            }
+        }
+        throw new IOException("重定向太多");
+    }
 
     /** 返回服务器报的总大小,未知 -1。 */
     private static long fetch(String url, File part, String what,

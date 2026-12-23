@@ -37,11 +37,33 @@ public final class Prefs {
             "https://huggingface.co/ranger810"
                     + "/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8"
                     + "/resolve/main/model.int8.onnx";
-    public static final long PUNCT_SIZE = 0L;
+    public static final long PUNCT_SIZE = 75519198L; // 2026-12-20 实测 HF
     /** 标点模型就绪下限(正式名只在下满后改名启用,半成品在 .part)。 */
     public static final long PUNCT_MIN_SIZE = 70_000_000L;
+    /** 增强档 Fun-ASR-Nano int8(sherpa-onnx 官方转换,HF 单文件直链)。 */
+    public static final String FUN_BASE =
+            "https://huggingface.co/csukuangfj"
+                    + "/sherpa-onnx-funasr-nano-int8-2025-12-30/resolve/main/";
+    public static final String[] FUN_FILES = {
+            "encoder_adaptor.int8.onnx", "llm.int8.onnx",
+            "embedding.int8.onnx", "Qwen3-0.6B/merges.txt",
+            "Qwen3-0.6B/tokenizer.json", "Qwen3-0.6B/vocab.json"};
+    // 精确字节数 2026-12-20 实测 HF X-Linked-Size:此前三件写错,
+    // 下满也判定没下完、点继续下载整包重下、完整文件还被算成
+    // 残文件。改这里必须与上游实测对账。
+    public static final long[] FUN_SIZES = {
+            237792748L, 600356593L, 155584380L,
+            1671853L, 11422654L, 2776833L};
+    public static final long FUN_TOTAL = 1009605061L;
 
     private Prefs() {}
+
+    /**
+     * 模型文件代次:下载/删除后 +1。输入法进程里缓存的识别器/VAD
+     * 看到代次变了就释放重建,不然下完新模型还抱着旧文件句柄,
+     * 表现为下载成功却识别不了。
+     */
+    public static volatile int modelGeneration;
 
     public static SharedPreferences sp(Context c) {
         return c.getSharedPreferences("xueqing", Context.MODE_PRIVATE);
@@ -258,12 +280,44 @@ public final class Prefs {
     public static boolean fuzzyOn(Context c) { return bool(c, "fuzzy_on", true); }
     public static void setFuzzyOn(Context c, boolean v) { putBool(c, "fuzzy_on", v); }
 
-    /** 应用内容:开=抬高(应用让位),关=横屏遮盖(全屏 extract)。默认抬高。 */
+    /** 模糊错键默认开:相邻键按偏低权重补回目标词,不抢正常首选。 */
+    public static boolean keyNeighborOn(Context c) {
+        return bool(c, "key_neighbor_on", true);
+    }
+    public static void setKeyNeighborOn(Context c, boolean v) {
+        putBool(c, "key_neighbor_on", v);
+    }
+
+    /**
+     * 应用内容:0 自动(竖屏抬高/横屏遮盖)、1 抬高、2 遮盖。
+     * 旧版只有 app_content_lift 布尔:true=抬高,false=旧版实际
+     * 只有横屏遮盖、竖屏照样抬高,迁移成"自动",行为不跳变。
+     * 没有旧字段时保持现行默认抬高。
+     */
+    public static int appContentMode(Context c) {
+        if (sp(c).contains("app_content_mode")) {
+            return TopBarLogic.clampAppContentMode(
+                    sp(c).getInt("app_content_mode", TopBarLogic.APP_LIFT));
+        }
+        if (sp(c).contains("app_content_lift")) {
+            return bool(c, "app_content_lift", true)
+                    ? TopBarLogic.APP_LIFT : TopBarLogic.APP_AUTO;
+        }
+        return TopBarLogic.APP_LIFT;
+    }
+    public static void setAppContentMode(Context c, int v) {
+        int mode = TopBarLogic.clampAppContentMode(v);
+        putIdx(c, "app_content_mode", mode);
+        // 旧字段同步写一份:旧版只有布尔,true=抬高、false=横屏遮盖,
+        // 自动与遮盖都写 false,回滚旧版行为最接近。
+        putBool(c, "app_content_lift", mode == TopBarLogic.APP_LIFT);
+    }
+    /** 兼容旧调用:true 仅表示恒抬高。 */
     public static boolean appContentLift(Context c) {
-        return bool(c, "app_content_lift", true);
+        return appContentMode(c) == TopBarLogic.APP_LIFT;
     }
     public static void setAppContentLift(Context c, boolean v) {
-        putBool(c, "app_content_lift", v);
+        setAppContentMode(c, v ? TopBarLogic.APP_LIFT : TopBarLogic.APP_AUTO);
     }
 
     /** 悬浮键盘开关:窗口收窄悬空,位置靠把手拖动并记住。默认关。 */
@@ -273,16 +327,68 @@ public final class Prefs {
     public static void setFloatingKeyboard(Context c, boolean v) {
         putBool(c, "floating_keyboard", v);
     }
-    public static int floatXDp(Context c) {
+    /** 悬浮宽度档位:窄/标准/宽,只影响悬浮窗宽度。 */
+    public static int floatWidthIdx(Context c) {
+        return idx(c, "float_width_idx", 1,
+                ImeSettings.FLOAT_WIDTH_LABELS.length);
+    }
+    public static void setFloatWidthIdx(Context c, int v) {
+        putIdx(c, "float_width_idx", v);
+    }
+
+    /**
+     * 悬浮位置按横竖屏分别记:旋转后各回各的位置;老版本只有
+     * 一份 float_x_dp/float_bottom_dp,首次读到哪一屏就沿用哪一屏。
+     */
+    public static int floatXDp(Context c, boolean landscape) {
+        String key = landscape ? "float_x_land" : "float_x_port";
+        if (sp(c).contains(key)) return sp(c).getInt(key, 0);
         return sp(c).getInt("float_x_dp", 0);
     }
-    public static int floatBottomDp(Context c) {
+    public static int floatBottomDp(Context c, boolean landscape) {
+        String key = landscape ? "float_bottom_land" : "float_bottom_port";
+        if (sp(c).contains(key)) {
+            return sp(c).getInt(key,
+                    (int) TopBarLogic.FLOAT_DEFAULT_BOTTOM_DP);
+        }
         return sp(c).getInt("float_bottom_dp",
                 (int) TopBarLogic.FLOAT_DEFAULT_BOTTOM_DP);
     }
-    public static void setFloatPosDp(Context c, int xDp, int bottomDp) {
-        sp(c).edit().putInt("float_x_dp", xDp)
-                .putInt("float_bottom_dp", bottomDp).apply();
+    public static void setFloatPosDp(Context c, boolean landscape,
+                                     int xDp, int bottomDp) {
+        String x = landscape ? "float_x_land" : "float_x_port";
+        String b = landscape ? "float_bottom_land" : "float_bottom_port";
+        sp(c).edit().putInt(x, xDp).putInt(b, bottomDp).apply();
+    }
+
+    // ---------- 主题 ----------
+    /** 主题编号(0 蓝白/1 深色/2 纯白/3 秋日/4 自定义)。 */
+    public static int themeId(Context c) {
+        return Theme.clampPreset(sp(c).getInt("theme_id", Theme.PRESET_BLUE));
+    }
+    public static String themeCustomRaw(Context c) {
+        return sp(c).getString("theme_custom", "");
+    }
+    public static void setThemeId(Context c, int id) {
+        sp(c).edit().putInt("theme_id", Theme.clampPreset(id)).apply();
+    }
+    public static void setThemeCustom(Context c, String raw) {
+        sp(c).edit().putString("theme_custom", raw == null ? "" : raw)
+                .apply();
+    }
+    /** 材质包编号(0 默认简约/1 圆润软键/2 胶囊光泽/3 纸感素雅/4 硬朗方角)。 */
+    public static int themeMaterial(Context c) {
+        return Theme.clampMaterial(sp(c).getInt("theme_material",
+                Theme.MATERIAL_DEFAULT));
+    }
+    public static void setThemeMaterial(Context c, int id) {
+        sp(c).edit().putInt("theme_material",
+                Theme.clampMaterial(id)).apply();
+    }
+    /** 从设置装载当前色板+材质包(输入法打开/回到键盘时调)。 */
+    public static void loadTheme(Context c) {
+        Theme.setCurrent(Theme.fromSetting(themeId(c), themeCustomRaw(c),
+                themeMaterial(c)));
     }
 
     /** 自动同步开关:关了只停自动拉/推,设置页手动同步照常。 */
@@ -372,13 +478,17 @@ public final class Prefs {
 
     private static final String[] BACKUP_BOOL_KEYS = {
             "traditional", "vibrate_on", "key_sound", "auto_cap",
-            "double_space_period", "learn_on", "fuzzy_on", "auto_sync", "polish_on",
+            "double_space_period", "learn_on", "fuzzy_on",
+            "key_neighbor_on", "auto_sync", "polish_on",
             "app_content_lift", "floating_keyboard"};
     private static final String[] BACKUP_INT_KEYS = {
             "vibrate_idx", "height_idx", "cand_size_idx", "cand_count_idx",
             "swipe_idx", "long_press_idx", "clip_max_idx", "clip_keep_idx",
             "cand_sort_idx", "float_x_dp", "float_bottom_dp",
-            "emoji_sort", "symbol_sort"};
+            "float_x_port", "float_x_land", "float_bottom_port",
+            "float_bottom_land", "float_width_idx", "app_content_mode",
+            "theme_id", "theme_material", "emoji_sort", "symbol_sort",
+            "voice_tier"};
 
     public static String exportBackup(Context c) {
         java.util.Map<String, Object> root = new java.util.LinkedHashMap<>();
@@ -404,8 +514,12 @@ public final class Prefs {
         settings.put("polish_prompt", polishPrompt(c));
         settings.put("phrases", phrasesRaw(c));
         settings.put("dict_config", dictConfig(c));
+        settings.put("theme_custom", themeCustomRaw(c));
+        settings.put("theme_material", themeMaterial(c));
         root.put("settings", settings);
         root.put("userWordsRaw", sp.getString("user_words", ""));
+        // 语音同音纠错学习(错词->改后词)随完全体备份走
+        root.put("voiceFix", sp.getString("voice_fix", ""));
         root.put("recentEmoji", sp.getString("recent_emoji", ""));
         root.put("emojiStats", sp.getString("emoji_stats", ""));
         root.put("symbolStats", sp.getString("symbol_stats", ""));
@@ -452,7 +566,7 @@ public final class Prefs {
             }
             for (String k : new String[]{"dav_base", "dav_user",
                     "polish_base", "polish_model", "polish_prompt", "phrases",
-                    "dict_config"}) {
+                    "dict_config", "theme_custom"}) {
                 if (settings.get(k) instanceof String) {
                     ed.putString(k, (String) settings.get(k));
                 }
@@ -497,6 +611,12 @@ public final class Prefs {
                 } catch (NumberFormatException ignored) {}
             }
             saveUserWords(c, ClipboardData.mergeUserWords(userWords(c), incoming));
+        }
+        if (root.get("voiceFix") instanceof String) {
+            Map<String, Integer> merged = voiceFix(c);
+            VoiceLearning.mergeMax(merged,
+                    VoiceLearning.parse((String) root.get("voiceFix")));
+            saveVoiceFix(c, merged);
         }
         if (root.get("emojiStats") instanceof String) {
             saveStats(c, "emoji_stats", SortOrder.merge(emojiStats(c),
@@ -587,6 +707,21 @@ public final class Prefs {
             sb.append(e.getKey()).append('\t').append(e.getValue()).append('\n');
         }
         sp(c).edit().putString("user_words", sb.toString()).apply();
+    }
+
+    /** 语音同音纠错学习:错词\t改后词 -> 次数,本机存,随完全体备份走。 */
+    public static Map<String, Integer> voiceFix(Context c) {
+        return VoiceLearning.parse(sp(c).getString("voice_fix", ""));
+    }
+
+    public static void saveVoiceFix(Context c, Map<String, Integer> map) {
+        sp(c).edit().putString("voice_fix", VoiceLearning.format(map)).apply();
+    }
+
+    public static void learnVoiceFix(Context c, String wrong, String right) {
+        Map<String, Integer> map = voiceFix(c);
+        VoiceLearning.record(map, wrong, right);
+        saveVoiceFix(c, map);
     }
 
     /** 繁体模式:开后拼音候选与语音上屏自动转繁体。 */
@@ -698,6 +833,79 @@ public final class Prefs {
         return new File(modelDir(c), "punct.int8.onnx");
     }
 
+    /** 语音档位:0 基础 Paraformer / 1 增强 Fun-ASR-Nano,像豆包两档自选。 */
+    public static int voiceTier(Context c) {
+        return VoiceTier.clamp(sp(c).getInt("voice_tier", VoiceTier.BASIC));
+    }
+
+    public static void setVoiceTier(Context c, int tier) {
+        sp(c).edit().putInt("voice_tier", VoiceTier.clamp(tier)).apply();
+    }
+
+    public static File funDir(Context c) {
+        return new File(modelDir(c), "funasr-nano");
+    }
+
+    public static File funFile(Context c, int i) {
+        return new File(funDir(c), FUN_FILES[i]);
+    }
+
+    public static File funTokenizerDir(Context c) {
+        return new File(funDir(c), "Qwen3-0.6B");
+    }
+
+    /** 增强档下满标记:下载全程成功才写,上游换文件大小变了也不误判没下完。 */
+    public static File funDoneFile(Context c) {
+        return new File(funDir(c), ".done");
+    }
+
+    public static boolean funReady(Context c) {
+        boolean exact = true;
+        for (int i = 0; i < FUN_FILES.length; i++) {
+            long len = funFile(c, i).length();
+            if (len <= 0) return false;
+            if (len != FUN_SIZES[i]) exact = false;
+        }
+        return exact || funDoneFile(c).exists();
+    }
+
+    /** 当前档能用;增强档没下好时基础档下好了也算能用(自动回退)。 */
+    public static boolean voiceReady(Context c) {
+        return voiceTier(c) == VoiceTier.ENHANCED
+                ? funReady(c) || modelReady(c) : modelReady(c);
+    }
+
+    /** 实际生效档:选增强但没下好且基础就绪时回退基础,不让语音罢工。 */
+    public static int effectiveTier(Context c) {
+        return VoiceTier.effective(voiceTier(c), modelReady(c), funReady(c));
+    }
+
+    public static long funDownloaded(Context c) {
+        long n = 0;
+        for (int i = 0; i < FUN_FILES.length; i++) {
+            File f = funFile(c, i);
+            // 正式文件与 .part 只取大的一份,双算会报出超过总量的进度
+            n += Math.min(Math.max(f.length(), ModelDownload.partSize(f)),
+                    FUN_SIZES[i]);
+        }
+        return Math.min(n, FUN_TOTAL);
+    }
+
+    /** 删增强档全部文件(含 .part);删的是当前档则切回基础。返回删掉字节。 */
+    public static long deleteFunModel(Context c) {
+        long n = 0;
+        for (int i = 0; i < FUN_FILES.length; i++) {
+            File f = funFile(c, i);
+            File p = ModelDownload.partFile(f);
+            if (f.exists()) { n += f.length(); f.delete(); }
+            if (p.exists()) { n += p.length(); p.delete(); }
+        }
+        funDoneFile(c).delete();
+        modelGeneration++;
+        if (voiceTier(c) == VoiceTier.ENHANCED) setVoiceTier(c, VoiceTier.BASIC);
+        return n;
+    }
+
     public static boolean modelReady(Context c) {
         // 正式文件只在下满校验后改名启用,半成品都在 .part 里不算就绪
         return modelFile(c).length() == MODEL_SIZE
@@ -725,6 +933,9 @@ public final class Prefs {
                 new long[]{MODEL_SIZE, TOKENS_SIZE, VAD_SIZE});
         // 标点模型精确大小未知,下满的正式文件不算残留(半成品在 .part 里)
         if (punctReady(c)) out.remove(punctFile(c));
+        // 增强档不进基础残文件账:此前完整增强文件被算成近 1GB
+        // 残文件、点删残文件会误删增强模型。增强半成品走它自己
+        // 的状态行与「删除增强模型」。
         File[] rootFiles = c.getFilesDir().listFiles();
         if (rootFiles != null) {
             for (File f : rootFiles) {

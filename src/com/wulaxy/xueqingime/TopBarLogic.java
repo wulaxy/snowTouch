@@ -311,17 +311,56 @@ public final class TopBarLogic {
     }
 
     /**
-     * 应用内容开关(四宫格「应用内容」):抬高=不用全屏 extract,
-     * 系统按普通输入法报高度与 insets,应用在键盘上方缩放
-     * 让位(竖屏一直这样);遮盖=横屏进 fullscreen extract,
-     * 输入法窗口铺满全屏、顶部塞抽取编辑框,应用不被上移。
-     * 竖屏恒抬高不进 extract;悬浮键盘开着也恒不进——悬浮
-     * 本就是小窗盖在应用上,再铺满全屏就自相矛盾了。
+     * 应用内容开关(四宫格「应用内容」):用户可选三种——
+     * 自动=竖屏抬高/横屏遮盖,抬高=横竖屏都让位不遮盖,
+     * 遮盖=横屏遮盖、竖屏明确显示实际为抬高(不静默无效)。
+     * 遮盖=横屏进 fullscreen extract,输入法窗口铺满全屏、
+     * 顶部塞抽取编辑框,应用不被上移。悬浮键盘开着时恒不算
+     * 遮盖——悬浮本就是小窗盖在应用上,再铺满全屏就自相矛盾。
      */
+    public static final int APP_AUTO = 0;
+    public static final int APP_LIFT = 1;
+    public static final int APP_COVER = 2;
+    /** 实际效果:悬浮小窗(既不上移应用也不遮盖)。 */
+    public static final int APP_FLOAT = 3;
+    public static final String[] APP_CONTENT_LABELS = {"自动", "抬高", "遮盖"};
+    public static final String[] APP_ACTUAL_LABELS =
+            {"自动", "抬高", "遮盖", "悬浮"};
+
+    public static int clampAppContentMode(int mode) {
+        return mode < APP_AUTO || mode > APP_COVER ? APP_LIFT : mode;
+    }
+
+    /** 当前方向/悬浮状态下实际生效的应用内容策略。 */
+    public static int appContentActual(int mode, boolean floating,
+                                       boolean landscape) {
+        if (floating) return APP_FLOAT;
+        int m = clampAppContentMode(mode);
+        if (m == APP_LIFT) return APP_LIFT;
+        return landscape ? APP_COVER : APP_LIFT;
+    }
+
+    /** 四宫格状态字:存的档位 · 实际效果(两者不同才并列)。 */
+    public static String appContentStatus(int mode, boolean floating,
+                                          boolean landscape) {
+        int m = clampAppContentMode(mode);
+        int actual = appContentActual(m, floating, landscape);
+        String stored = APP_CONTENT_LABELS[m];
+        if (actual == m) return stored;
+        return stored + " · " + APP_ACTUAL_LABELS[actual];
+    }
+
+    /** 遮盖才进全屏 extract;悬浮恒不进。 */
     public static boolean useFullscreenExtract(boolean liftAppContent,
                                                boolean floating,
                                                boolean landscape) {
-        return landscape && !liftAppContent && !floating;
+        return useFullscreenExtract(liftAppContent ? APP_LIFT : APP_AUTO,
+                floating, landscape);
+    }
+
+    public static boolean useFullscreenExtract(int mode, boolean floating,
+                                               boolean landscape) {
+        return appContentActual(mode, floating, landscape) == APP_COVER;
     }
 
     // ---------- 悬浮键盘 ----------
@@ -332,21 +371,38 @@ public final class TopBarLogic {
     // 点把手回默认位(居中、离底 28dp),快甩关闭不变。
     public static final float FLOAT_DEFAULT_BOTTOM_DP = 28f;
 
+    /** 悬浮宽度档位:窄/标准/宽;标准档保持原 88%(竖)/60%(横)。 */
+    public static final float[] FLOAT_WIDTH_PORTRAIT = {0.80f, 0.88f, 0.96f};
+    public static final float[] FLOAT_WIDTH_LANDSCAPE = {0.50f, 0.60f, 0.70f};
+
     public static float floatingWidthDp(float screenWDp,
                                         float screenHDp) {
+        return floatingWidthDp(screenWDp, screenHDp, 1);
+    }
+
+    public static float floatingWidthDp(float screenWDp, float screenHDp,
+                                        int widthIdx) {
         if (screenWDp <= 0) return 320f;
+        int i = Math.max(0, Math.min(FLOAT_WIDTH_PORTRAIT.length - 1,
+                widthIdx));
         if (isLandscape(screenWDp, screenHDp)) {
-            return Math.min(screenWDp * 0.60f, 560f);
+            return Math.min(screenWDp * FLOAT_WIDTH_LANDSCAPE[i], 560f);
         }
-        return Math.min(screenWDp * 0.88f, screenWDp - 24f);
+        return Math.min(screenWDp * FLOAT_WIDTH_PORTRAIT[i],
+                screenWDp - 24f);
     }
 
     /** 悬浮横向偏移钳制:窗边不许出屏(留 4dp)。 */
     public static float clampFloatXDp(float xDp, float screenWDp,
                                       float screenHDp) {
+        return clampFloatXDp(xDp, screenWDp, screenHDp, 1);
+    }
+
+    public static float clampFloatXDp(float xDp, float screenWDp,
+                                      float screenHDp, int widthIdx) {
         float max = Math.max(0f,
-                (screenWDp - floatingWidthDp(screenWDp, screenHDp)) / 2f
-                        - 4f);
+                (screenWDp - floatingWidthDp(screenWDp, screenHDp, widthIdx))
+                        / 2f - 4f);
         return Math.max(-max, Math.min(max, xDp));
     }
 
@@ -400,7 +456,7 @@ public final class TopBarLogic {
     public static final int SECTION_DIVIDER_W_DP = 1;
     // 顶部所有分隔线一套格子:左四键十字、左右竖线、两行之间
     // 横线、顶栏底线,同色同粗细;竖线上下同内缩,横线贯通相交。
-    public static final int TOP_DIVIDER_COLOR = 0xFFC7D8EC;
+    // 颜色跟主题走(Theme.DIVIDER),这里只留粗细/内缩。
     public static final float TOP_DIVIDER_THICKNESS_DP = 0.5f;
     public static final int TOP_DIVIDER_INSET_DP = 8;
     /** 竖线长 dp:贯通两行,上下各内缩 8。 */
@@ -500,6 +556,63 @@ public final class TopBarLogic {
     public static boolean emojiSearchShowsCandidates(boolean active,
                                                      boolean composing) {
         return active && composing;
+    }
+
+    // ---------- 语音长文本顶栏展开(约五排上下滑) ----------
+    // 平时语音双行(上排原文两行+下排优化两行)仍占两行恒高 81dp;
+    // 只有长语音文本(原文或优化结果超过两行)才把两排打通成一块
+    // 约五排高、内部上下滚动看全文,不再省略号截断;短文本/打字
+    // 候选保持原两排高度不乱跳。
+    public static final int VOICE_SHORT_LINES = 2;
+    public static final int VOICE_EXPAND_LINES = 5;
+    public static final float VOICE_LINE_DP = 20f;
+    public static final float VOICE_BLOCK_PAD_DP = 6f;
+    public static final float VOICE_TEXT_SP = 14.5f;
+
+    /** 长语音展开后顶栏高度 dp:约五排文字+上下内边距(112dp)。 */
+    public static int voiceBlockHeightDp() {
+        return Math.round(VOICE_EXPAND_LINES * VOICE_LINE_DP
+                + 2f * VOICE_BLOCK_PAD_DP);
+    }
+
+    /** 估算文本在给定宽度/字号下的显示行数(中文按全角宽,英文数字偏窄)。 */
+    public static int estimateLines(String text, int availDp,
+                                    float textSizeSp) {
+        if (text == null || text.isEmpty()) return 1;
+        float avail = Math.max(1f, availDp);
+        float size = Math.max(1f, textSizeSp);
+        int lines = 0;
+        int start = 0;
+        while (start <= text.length()) {
+            int nl = text.indexOf('\n', start);
+            int end = nl < 0 ? text.length() : nl;
+            float width = 0f;
+            for (int i = start; i < end; i++) {
+                char c = text.charAt(i);
+                boolean wide = c >= 0x2E80 || c == '\t';
+                width += wide ? size : size * 0.56f;
+            }
+            lines += Math.max(1, (int) Math.ceil(width / avail));
+            if (nl < 0) break;
+            start = nl + 1;
+        }
+        return Math.max(1, lines);
+    }
+
+    /** 语音原文或优化结果超过两行即视为长语音,需要展开成滚动块。 */
+    public static boolean voiceNeedsExpand(String original, String result,
+                                           int availDp) {
+        return estimateLines(original, availDp, VOICE_TEXT_SP)
+                        > VOICE_SHORT_LINES
+                || estimateLines(result, availDp, VOICE_TEXT_SP)
+                        > VOICE_SHORT_LINES;
+    }
+
+    /** 顶栏当前应为的高度 dp:短文本 81,长语音约五排块(112)。 */
+    public static int voiceTopBarHeightDp(String original, String result,
+                                          int availDp) {
+        return voiceNeedsExpand(original, result, availDp)
+                ? Math.max(TOPBAR_DP, voiceBlockHeightDp()) : TOPBAR_DP;
     }
 
     // ---------- 空闲两行混排(0.0.25) ----------

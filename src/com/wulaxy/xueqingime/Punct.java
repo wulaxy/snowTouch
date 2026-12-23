@@ -5,11 +5,19 @@ package com.wulaxy.xueqingime;
 *
 * 字母键上滑保留第一页常用符号浮现层;完整符号另有独立符号页
 * (底行「符号」打开,分类网格可滚动,拉高调整键多露几行)。
-* 最上面一排(Q 行)上滑固定 1-0,翻页不动;符号只在下面两排
-* (A 行 9 + Z 行 7)加空格左右逗号/句号两键的上滑里翻,
-* 每页 18 槽。符号池按常用→标点→数学→货币单位→箭头特殊→希腊
-* 的原顺序连续排,共 9 页(最后一页不满,空槽上滑无动作);
-* 《》/<> 排在常用末尾,正好落第 1 页逗号/句号键上滑,和以前一样。
+* 符号顺序只用豆包一套(2026-12-20 小宝截图定版,不混别家):
+* Q 行上滑固定 1-0;A 行上滑 - / : ; ( ) ~ ' ";
+* Z 行上滑 @ _ # & ? ! …;中文模式同槽位出全角对应
+* (— 、 ： ； （ ） ～ ‘ “ / @ —— # & ？ ！ …)。
+* 翻页不动 Q 行,符号只在下面两排(A 行 9 + Z 行 7)加空格
+* 左右逗号/句号两键的上滑里翻,每页 18 槽。符号池按
+* 常用(豆包序)→标点→数学→货币单位→箭头特殊→希腊连续排,
+* 共 9 页(最后一页不满,空槽上滑无动作);
+* 《》/<> 排在常用末尾,正好落第 1 页逗号/句号键上滑。
+* 独立符号页是下滑滚动的,不照豆包分页硬拆成一堆小类:
+* 只分标点/数学/货币单位/箭头特殊/希腊/其他文字六大段连续
+* 下滑,点分类只是定位到该段。同一符号在整个符号页只出现
+* 一次,跨段也不重复凑数(全局去重,先出现的段保留)。
 *
 * 去重规则:同一符号在符号池里只出现一次(固定数字行除外)。
 * 中文全角/英文半角是同一槽位的两种样子(如 ！/!),不算重复;
@@ -24,11 +32,11 @@ public static final String[] CATEGORY_NAMES = {
 
 /**
 * 面板下排分类(顶栏下排):常用是排序不是分类,不进这里;
-* 原常用类(数字+常用标点+《》)并入标点,默认序排最前。
+* 原常用类(豆包序标点+《》+数字)并入标点,默认序排最前。
 * 排序在顶栏上排(常用/时间/自定义/默认,见 SortOrder)。
 */
 public static final String[] PANEL_CATEGORY_NAMES = {
-"标点", "数学", "货币单位", "箭头特殊", "希腊"};
+"标点", "数学", "货币单位", "箭头特殊", "希腊", "其他文字"};
 
 public static final String[] PAGE_NAMES = {
 "常用", "标点", "标点·数学", "数学·货币", "货币单位",
@@ -109,28 +117,102 @@ out.add(chinese ? "》" : ">");
 return out.toArray(new String[0]);
 }
 
-/** 面板分类全部符号(原始顺序):标点=原常用+标点合并去重,其余同原类目。 */
+/** 面板某段全部符号:六大段连续下滑,不硬拆小类;
+* 全局去重——前面段已出现的符号后面段不再重复。 */
 public static String[] panelCategorySymbols(int idx, boolean chinese) {
 int panel = Math.floorMod(idx, PANEL_CATEGORY_NAMES.length);
+java.util.Set<String> seen = new java.util.HashSet<>();
+for (int cat = 0; cat < panel; cat++) {
+seen.addAll(rawPanelCategory(cat, chinese));
+}
 java.util.List<String> out = new java.util.ArrayList<>();
-if (panel == 0) {
-for (String sym : categorySymbols(0, chinese)) {
-if (!out.contains(sym)) out.add(sym);
-}
-for (String sym : categorySymbols(1, chinese)) {
-if (!out.contains(sym)) out.add(sym);
-}
-} else {
-for (String sym : categorySymbols(panel + 1, chinese)) out.add(sym);
-}
-// 面板扩充层:浮现层槽位有限,只放常用;独立符号页把常见符号补全
-// (ASCII 标点中英两种模式都能找到 / \ | ~ ` 等半角符号,
-// 不再被中文全角映射藏起来)。去重保证全局只出现一次。
-for (String sym : panelExtras(panel, chinese)) {
-if (!out.contains(sym)) out.add(sym);
+for (String sym : rawPanelCategory(panel, chinese)) {
+if (seen.add(sym)) out.add(sym);
 }
 return out.toArray(new String[0]);
 }
+
+/** 六大段的原始符号来源(段内可重复,出门前全局去重)。 */
+private static java.util.List<String> rawPanelCategory(
+int panel, boolean chinese) {
+java.util.List<String> out = new java.util.ArrayList<>();
+switch (panel) {
+case 1: // 数学
+addAll(out, categorySymbols(2, chinese));
+addAll(out, splitSyms(SYMBOL_SOURCES[4]));
+addAll(out, panelExtras(1, chinese));
+addAll(out, splitSyms(SYMBOL_SOURCES[7])); // 上下标
+break;
+case 2: // 货币单位
+addAll(out, categorySymbols(3, chinese));
+addAll(out, splitSyms(SYMBOL_SOURCES[3]));
+addAll(out, panelExtras(2, chinese));
+break;
+case 3: // 箭头特殊
+addAll(out, categorySymbols(4, chinese));
+addAll(out, panelExtras(3, chinese));
+addAll(out, splitSyms(SYMBOL_SOURCES[20]));
+addAll(out, splitSyms(SYMBOL_SOURCES[21]));
+break;
+case 4: // 希腊
+addAll(out, categorySymbols(5, chinese));
+addAll(out, splitSyms(SYMBOL_SOURCES[15]));
+addAll(out, splitSyms(SYMBOL_SOURCES[16]));
+addAll(out, panelExtras(4, chinese));
+break;
+case 5: // 其他文字:中文数字/圈号/拼音/假名/拉丁,不再逐个拆类
+for (int src : new int[]{5, 6, 8, 9, 10, 11, 12, 13, 14,
+17, 18, 19}) {
+addAll(out, splitSyms(SYMBOL_SOURCES[src]));
+}
+break;
+default: // 标点:数字、逗号句号、书名号/尖括号打头
+addAll(out, DIGITS);
+out.add(comma(chinese));
+out.add(period(chinese));
+out.add(chinese ? "《" : "<");
+out.add(chinese ? "》" : ">");
+addAll(out, categorySymbols(0, chinese));
+addAll(out, categorySymbols(1, chinese));
+addAll(out, splitSyms(SYMBOL_SOURCES[0]));
+addAll(out, splitSyms(SYMBOL_SOURCES[1]));
+addAll(out, splitSyms(SYMBOL_SOURCES[2])); // 括号引号
+addAll(out, splitSyms("¦ ´ ¡ ¿ ¨ ‖"));
+addAll(out, panelExtras(0, chinese));
+break;
+}
+return out;
+}
+
+private static void addAll(java.util.List<String> out, String[] syms) {
+for (String sym : syms) out.add(sym);
+}
+
+/** 符号来源表(原豆包截图各页符号,只作素材池,不再当分类)。 */
+private static final String[] SYMBOL_SOURCES = {
+"- / | \\ 【 】 “ ” 「 」 ~ — ： ； 《 》 ￥ # @ · ， 、 。 ？ ！ …",
+"- _ | # % & ^ * + = ~ / : ; ( ) $ @ \" · . , ? ! … '",
+"【 】 「 」 ( ) [ ] { } 〔 〕 『 』 〈 〉 〖 〗 《 》 « » ‘ ’ “ ”",
+"$ ￥ £ € ¢ ฿ ¤",
+"+ - × ÷ / = ≠ ≈ > < · ± ^ % ‰ ‱ ≥ ≤ ≮ ≯ √ ∛ ∜",
+"(一) (二) (三) (四) (五) (六) (七) (八) (九) (十) 壹 贰 叁 肆 伍 陆 柒 捌 玖 拾 Ⅶ Ⅷ Ⅸ Ⅹ Ⅺ Ⅻ",
+"① ② ③ ④ ⑤ ⑥ ⑦ ⑧ ⑨ ⑩ ❶ ❷ ❸ ❹ ❺ ❻ ❼ ❽ ❾ ❿ Ⅰ Ⅱ Ⅲ Ⅳ Ⅴ Ⅵ",
+"⁰ ¹ ² ³ ⁴ ⁵ ⁶ ⁷ ⁸ ⁹ ₀ ₁ ₂ ₃ ₄ ₅ ₆ ₇ ₈ ₉ ₐ ₑ ₒ ₓ ₔ ᵢ ₙ",
+"ā á ǎ à ō ó ǒ ò ǖ ǘ ē é ě è ī í ǐ ì ǚ ǜ ū ú ǔ ù",
+"あ い う え お か き く け こ さ し す せ そ た ち つ て と ぁ ぃ ぅ ぇ ぉ っ わ",
+"な に ぬ ね の は ひ ふ へ ほ ま み む め も ら り る れ ろ や ゆ よ ゃ ゅ ょ",
+"が ぎ ぐ げ ご ざ じ ず ぜ ぞ だ ぢ づ で ど ば び ぶ べ ぼ ぱ ぴ ぷ ぺ ぽ",
+"ア イ ウ エ オ カ キ ク ケ コ サ シ ス セ ソ タ チ ツ テ ト ァ ィ ゥ ェ ォ ッ",
+"ナ ニ ヌ ネ ノ ハ ヒ フ ヘ ホ マ ミ ム メ モ ラ リ ル レ ロ ヤ ユ ヨ ャ ュ ョ ヲ",
+"ガ ギ グ ゲ ゴ ザ ジ ズ ゼ ゾ ダ ヂ ヅ デ ド バ ビ ブ ベ ボ パ ピ プ ペ ポ",
+"Α Β Γ Δ Ε Ζ Η Θ Ι Κ Λ Μ Ν Ξ Ο Π Ρ Σ Τ Υ Φ Χ Ψ Ω",
+"α β γ δ ε ζ η θ ι κ λ μ ν ξ ο π ρ σ τ υ φ χ ψ ω ς",
+"Á É Í Ó Ú À È Ì Ò Ù Â Ê Î Ô Û Ä Ë Ï Ö Ü Ą Ę Į Ų",
+"á é í ó ú à è ì ò ù â ê î ô û ä ë ï ö ü ą ę į ų",
+"Ç Ş Ã Õ Ñ Æ Œ Ø Ĳ ẞ ç ş ã õ ñ æ œ ø ĳ ß Þ þ Ý ý Ÿ ÿ",
+"︵ ︷ ┌ ︻ ︽ ↑ ← ↖ ↗ ☑ ︶ ︸ └ ︼ ︾ ↓ → ↘ ↙ ☒ ℗ ® © ℡ ™ Co.",
+"✦ ✧ ❄ ❅ 〰 ∿ ⚡ ☀ ☾ ☽ ♩ ♪ ♫ ♬ ♭ ♮ ♯ 𝄞 𝄢 ⌘ 𝄫 𝄪 ◐ ◑ ⊙",
+};
 
 /**
 * 各面板分类扩充符号(只进独立符号页,不进上滑浮现层)。
@@ -208,15 +290,15 @@ return out.toArray(new String[0]);
 */
 private static String[][] categoryRows(int cat, boolean chinese) {
 switch (Math.floorMod(cat, 6)) {
-case 1: // 标点:第 1 页和底行没有的标点/括号引号,不重复
+case 1: // 标点:豆包第一页没有的其余标点/括号引号,不重复
 return chinese? new String[][]{
-{"？", "：", "；", "“", "”", "‘", "’", "·", "\\", "/"},
-{"「", "」", "『", "』", "〈", "〉", "〖", "〗", "〔"},
-{"〕", "、", "…", "△", "▲", "□", "■"},
+{"”", "’", "·", "\\", "￥", "%", "^", "*", "=", "+"},
+{"【", "】", "「", "」", "『", "』", "〈", "〉", "〖"},
+{"〗", "〔", "〕", "△", "▲", "□", "■"},
 }: new String[][]{
-{"?", ":", ";", "\"", "'", "`", "~", "|", "\\", "/"},
-{"「", "」", "{", "}", "〈", "〉", "〖", "〗", "〔"},
-{"〕", "、", "…", "△", "▲", "□", "■"},
+{"{", "}", "、", "\\", "$", "%", "^", "*", "=", "+"},
+{"[", "]", "「", "」", "`", "|", "〈", "〉", "〖"},
+{"〗", "〔", "〕", "△", "▲", "□", "■"},
 };
 case 2: // 数学
 return new String[][]{
@@ -242,15 +324,15 @@ return new String[][]{
 {"λ", "μ", "ν", "ξ", "ο", "π", "ρ", "σ", "τ"},
 {"υ", "φ", "χ", "ψ", "ω", "Δ", "Ω"},
 };
-default: // 第 1 页常用:数字 + 常用标点,中英跟随
+default: // 第 1 页常用:豆包序,数字 + A/Z 两行标点,中英同槽全角对应
 return chinese? new String[][]{
 {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"},
-{"！", "@", "#", "￥", "%", "^", "&", "*", "（"},
-{"）", "—", "——", "=", "+", "\u3010", "\u3011"},
+{"—", "、", "：", "；", "（", "）", "～", "‘", "“"},
+{"@", "——", "#", "&", "？", "！", "…"},
 }: new String[][]{
 {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"},
-{"!", "@", "#", "$", "%", "^", "&", "*", "("},
-{")", "-", "_", "=", "+", "[", "]"},
+{"-", "/", ":", ";", "(", ")", "~", "'", "\""},
+{"@", "_", "#", "&", "?", "!", "…"},
 };
 }
 }
@@ -298,6 +380,8 @@ case '$': return "￥";
 case '~': return "～";
 case '`': return "·";
 case '|': return "｜";
+case '\'': return "‘";
+case '"': return "“";
 default: return half; // 数字 @ # % ^ & * + = 等通用符号不变
 }
 }

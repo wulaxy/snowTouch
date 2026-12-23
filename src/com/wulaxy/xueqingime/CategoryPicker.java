@@ -1,11 +1,12 @@
 package com.wulaxy.xueqingime;
 
 /**
- * 分类选择框纯逻辑(可自测):表情/符号下排分类行中间固定一个
- * 选择框,分类横滑时哪个滑入框中心就选中哪个,松手吸附居中;
- * 正常下滑内容时当前分类自动滑入框中。分类格固定宽,行两端
- * 留 (视口宽-格宽)/2 的空白,首尾分类也能滑到正中间。
- * 这里只算几何:中心点、最近分类、吸附位置、留白。
+ * 横滑选择框纯逻辑(可自测):中间固定一个选择框,选项横滑时
+ * 哪个滑入框中心就选中哪个,松手吸附居中;正常下滑内容时当前
+ * 选项自动滑入框中。选项格固定宽,行两端留 (视口宽-格宽)/2
+ * 的空白,首尾项也能滑到正中间。分类、表情/符号排序、剪贴板
+ * 页签与排序、设置主题共用同一套几何(SwipePickView 使用)。
+ * 这里只算几何:中心点、最近项、吸附位置、留白。
  */
 public final class CategoryPicker {
     private CategoryPicker() {}
@@ -14,8 +15,15 @@ public final class CategoryPicker {
     public static final int ITEM_W_DP = 68;
     /** 选择框宽(dp):比格略宽一圈,框住居中的那个分类。 */
     public static final int BOX_W_DP = 72;
-    /** 选择框高(dp):行高 38 内留边。 */
+    /** 选择框高(dp):行高 36 内上下各留 2dp。 */
     public static final int BOX_H_DP = 32;
+    /** 选择条统一行高/圆角/水平内边距/描边(dp):各页选框胖瘦一致。 */
+    public static final int TAB_H_DP = 36;
+    public static final int BOX_RADIUS_DP = 16;
+    public static final int BOX_PAD_H_DP = 6;
+    public static final float BOX_STROKE_DP = 1.5f;
+    /** 选中蓝框/按下浅蓝反馈的统一圆角(非选择条选中态同款)。 */
+    public static final int SEL_RADIUS_DP = 10;
 
     /** 行两端留白(px):首/尾分类居中时正好顶到滚动尽头。 */
     public static int sidePad(int viewportW, int itemW) {

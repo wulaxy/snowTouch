@@ -351,6 +351,111 @@ public class PinyinSelfTest {
             throw new AssertionError("yhky 首选应整串吃掉且合理,实际 " + texts(yhky));
         }
         System.out.println("yehaiky 完整音节优先 OK");
+        // 上下文联想:光标前尾巴预测下一个词,冷门长词不推
+        if (!"我喜欢".equals(PinyinEngine.tailContext("今天很好。我喜欢"))) {
+            throw new AssertionError("tailContext 应只留最后一句");
+        }
+        List<String> pred = e13.predictNext("我", 10);
+        System.out.println("联想 我->" + pred);
+        if (pred.isEmpty() || pred.stream().anyMatch(w -> w.length() > 3)) {
+            throw new AssertionError("联想应非空且无冷门长词,实际 " + pred);
+        }
+        if (!e13.predictNext("。", 10).isEmpty()) {
+            throw new AssertionError("句号后不应联想");
+        }
+        System.out.println("上下文联想 OK");
+        // 如后联想:旧版 LCCC 推斯/山/初恋/潮水(诗意搭配量化分
+        // 封顶压过一切);现行词补全优先,果/何/此/今打头
+        List<String> ruPred = e13.predictNext("2,如", 10);
+        System.out.println("联想 如->" + ruPred);
+        if (ruPred.size() < 4 || !ruPred.get(0).equals("果")
+                || !ruPred.subList(0, 4).containsAll(
+                        java.util.Arrays.asList("果", "何", "此", "今"))) {
+            throw new AssertionError("如后联想应果何此今打头,实际 " + ruPred);
+        }
+        for (String bad : new String[]{"斯", "初恋", "潮水", "滔滔"}) {
+            if (ruPred.contains(bad)) {
+                throw new AssertionError("如后联想不该有冷门词 "
+                        + bad + ",实际 " + ruPred);
+            }
+        }
+        // 比如已是整词:推下一个词,不再补全果
+        List<String> biruPred = e13.predictNext("比如", 10);
+        System.out.println("联想 比如->" + biruPred);
+        if (biruPred.contains("果") || biruPred.isEmpty()) {
+            throw new AssertionError("比如后应推下一个词,实际 " + biruPred);
+        }
+        // 输入->法(两字词组补全);喜欢已是整词不推迎
+        List<String> shuruPred = e13.predictNext("输入", 10);
+        System.out.println("联想 输入->" + shuruPred);
+        if (!shuruPred.contains("法")) {
+            throw new AssertionError("输入后联想应有法,实际 " + shuruPred);
+        }
+        List<String> xihuanPred = e13.predictNext("我喜欢", 10);
+        System.out.println("联想 我喜欢->" + xihuanPred);
+        if (xihuanPred.contains("迎") || xihuanPred.isEmpty()) {
+            throw new AssertionError("喜欢后不该推迎,实际 " + xihuanPred);
+        }
+        System.out.println("如后联想/词补全 OK");
+        // 字词句统一打分:五项分可解释、词级后缀搭配、会话主题、
+        // 联想固定评测集、低置信门控、个人短语续写、负反馈记账
+        {
+            PinyinEngine eu = new PinyinEngine(
+                    new FileInputStream(args[0]));
+            if (args.length > 2) {
+                eu.loadBigrams(new FileInputStream(args[2]));
+            }
+            eu.setContext("输入法");
+            PinyinEngine.ScoreBreakdown bd = eu.breakdown(
+                    0, 3.0, "jianpan", "键盘", true, 0);
+            if (bd.context <= 0 || Math.abs(bd.total()
+                    - (bd.match + bd.freq + bd.context + bd.personal
+                            - bd.penalty)) > 1e-9) {
+                throw new AssertionError("统一分五项应可加总且主题生效");
+            }
+            eu.setContext("宝贝我想");
+            checkFirst(eu, "ni", "你");
+            if (eu.breakdown(0, 3.0, "ni", "你", true, 0).context <= 0) {
+                throw new AssertionError("词级后缀我想应给你搭配分");
+            }
+            eu.setContext("");
+            String[][] predictCases = {
+                {"如", "果"}, {"比如", "说"}, {"输入", "法"},
+                {"我喜欢", "你"}, {"如果", "你"}, {"因为", "我"},
+                {"但是", "我"}, {"已经", "是"}, {"可以", "吗"},
+                {"没有", "了"}, {"不是", "吗"}, {"就是", "这样"},
+                {"还是", "这样"}, {"或者", "是"}, {"而且", "是"},
+                {"只是", "这样"}, {"应该", "是"}, {"谢谢", "你"},
+                {"宝贝", "我"}, {"我", "想"},
+            };
+            int top3 = 0;
+            for (String[] c : predictCases) {
+                int rank = eu.predictNext(c[0], 10).indexOf(c[1]);
+                if (rank >= 0 && rank < 3) top3++;
+            }
+            System.out.println("联想评测前三 " + top3 + "/"
+                    + predictCases.length);
+            if (top3 < 19) {
+                throw new AssertionError("联想评测前三应>=19 实际 " + top3);
+            }
+            if (!eu.predictNext("龘", 10).isEmpty()) {
+                throw new AssertionError("低置信联想不应推");
+            }
+            eu.learn("lsxx", "路上小心");
+            if (!eu.predictNext("路上", 10).contains("小心")) {
+                throw new AssertionError("个人短语应续写小心");
+            }
+            PinyinEngine en2 = new PinyinEngine(
+                    new FileInputStream(args[0]));
+            checkFirst(en2, "dazi", "打字");
+            for (int i = 0; i < 3; i++) en2.learnNegative("dazi", "打字");
+            if (texts(en2.candidates("dazi", 5)).get(0).equals("打字")) {
+                throw new AssertionError("负反馈记账应压下未学过的首选");
+            }
+            en2.learn("dazi", "打字");
+            checkFirst(en2, "dazi", "打字");
+            System.out.println("统一打分/主题/负反馈/联想门控 OK");
+        }
         // 0.0.30 真机:单字母 w 出外、d 出大,我/的得地没影。
         // 根因:单字母只有前缀补全,字母序扫前400个key扫不到wo/de。
         // 常用单字索引进主池后 w 首选我,d 首选的且得/地在前10。
@@ -362,6 +467,54 @@ public class PinyinSelfTest {
         }
         checkFirst(e, "n", "你");
         System.out.println("单字母 w=我 d=的得地靠前 OK " + dTop);
+        // 真机 h 展开:单字只露前10,后面全是 ha/hai 冷门长词
+        // (海克斯科技/海伦司),回/花/何/海没影。根因:h 不是
+        // 音节走智能候选120条+前缀补全只扫字母序前400个key。
+        // 后改 50 单字在前又成单字墙,联想词滑很久才露面;
+        // 现行单字与联想词同分混排(字少而准+联想多,大厂式):
+        // 还是/还有/孩子进前15,回/花/何在前35,海/红/黑在前50,
+        // 前20里联想词不少于5个,不再是50个单字打头
+        List<String> hExp = texts(e.expandedCandidates("h"));
+        System.out.println("h 展开前60=" + hExp.subList(0, 60));
+        for (String w : new String[]{"还是", "还有", "孩子"}) {
+            if (hExp.indexOf(w) < 0 || hExp.indexOf(w) >= 15) {
+                throw new AssertionError("h 展开联想词应在前15 "
+                        + w + ",实际位置 " + hExp.indexOf(w));
+            }
+        }
+        for (String ch : new String[]{"回", "花", "何"}) {
+            if (hExp.indexOf(ch) < 0 || hExp.indexOf(ch) >= 35) {
+                throw new AssertionError("h 展开常用字应在前35 "
+                        + ch + ",实际位置 " + hExp.indexOf(ch));
+            }
+        }
+        for (String ch : new String[]{"海", "红", "黑"}) {
+            if (hExp.indexOf(ch) < 0 || hExp.indexOf(ch) >= 50) {
+                throw new AssertionError("h 展开常用字应在前50 "
+                        + ch + ",实际位置 " + hExp.indexOf(ch));
+            }
+        }
+        long hWords20 = hExp.subList(0, 20).stream()
+                .filter(w -> w.length() >= 2).count();
+        if (hWords20 < 5) {
+            throw new AssertionError("h 展开前20联想词应>=5,实际 "
+                    + hExp.subList(0, 20));
+        }
+        for (String bad : new String[]{"海克斯科技", "海伦司",
+                "哈迪斯", "哈尔滨市", "海底捞"}) {
+            if (hExp.contains(bad)) {
+                throw new AssertionError("h 展开不该有冷门长词 "
+                        + bad + ",实际 " + hExp);
+            }
+        }
+        List<String> hTop = texts(e.candidates("h", 20));
+        System.out.println("h 顶栏前20=" + hTop);
+        if (!hTop.get(0).equals("好")
+                || hTop.indexOf("还是") < 0 || hTop.indexOf("还是") >= 10
+                || hTop.contains("海克斯")) {
+            throw new AssertionError("h 顶栏应好首选且还是进前10,实际 " + hTop);
+        }
+        System.out.println("h 展开单字/常用词优先 OK");
 
         // 单字全表(0.0.24):展开页全部单字含生僻,顶栏排序不受影响
         if (args.length > 1) {

@@ -43,6 +43,27 @@ public class CategoryPickerSelfTest {
         }
         eq("符号尾居中", CategoryPicker.scrollXFor(4, 5, vw, item),
                 4 * item);
+        // 选项格至少与选框同宽:选框内只完整显示一项(不再露邻项半截字)
+        try {
+            String src = new String(java.nio.file.Files.readAllBytes(
+                    java.nio.file.Paths.get(
+                            "src/com/wulaxy/xueqingime/SwipePickView.java")),
+                    "UTF-8");
+            eq("选项格>=选框宽", src.contains(
+                    "this.cellWDp = Math.max(itemWDp, this.boxWDp)"), true);
+            eq("格宽统一用于布局", src.contains("dp(cellWDp)"), true);
+            eq("初始选中吸进框", src.contains("setSelectedInternal(index, true)"),
+                    true);
+            eq("布局后再回正", src.contains("protected void onLayout")
+                    && src.contains("center(selected, false)"), true);
+            eq("松手吸附最近项", src.contains("snapToSelected")
+                    && src.contains("center(selected, true)"), true);
+            eq("无下划线选框",
+                    src.contains("~android.graphics.Paint.UNDERLINE_TEXT_FLAG"),
+                    true);
+        } catch (java.io.IOException e) {
+            throw new AssertionError("读 SwipePickView 失败:" + e);
+        }
         // 窄视口(格比视口还宽)不崩
         eq("窄视口留白", CategoryPicker.sidePad(50, item), 0);
         eq("窄视口最近", CategoryPicker.nearest(0, n, 50, item), 0);

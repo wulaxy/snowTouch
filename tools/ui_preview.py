@@ -6,20 +6,48 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
 S = 3
 W = 412
-CJK = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
+CJK = "C:/Windows/Fonts/msyh.ttc"
+CJK_BOLD = "C:/Windows/Fonts/msyhbd.ttc"
+CJK_LINUX = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
 DEJA = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+EMOJI_FONT = "C:/Windows/Fonts/seguiemj.ttf"
+EMOJI_LINUX = "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf"
 def font(size, bold=False):
-    for p in (CJK, DEJA):
+    cands = (CJK_BOLD, CJK) if bold else (CJK, CJK_LINUX, DEJA)
+    for p in cands:
         if os.path.exists(p):
             try: return ImageFont.truetype(p, int(size * S))
             except Exception: pass
     return ImageFont.load_default()
 
-BLUE=(46,124,214); DEEP=(31,102,184); INK=(27,42,61); MUTED=(110,132,160); COMP=(94,155,216); COMP_CURSOR=(245,179,1)  # 拼音淡蓝/光标黄
+BLUE=(43,125,224); DEEP=(27,98,188); INK=(24,42,64); MUTED=(100,126,156); COMP=(78,147,220); COMP_CURSOR=(240,165,0)  # 拼音淡蓝/光标黄
 SUB=(180,198,220); KEY_SUB=INK; PANEL_BTN=(248,251,254); LINE=(216,227,240); VLINE=(169,194,222); TOP_LINE=(199,216,236); TOP_LINE_W=2  # 顶部格子线:同色同粗(0.5dp)
-BG=(231,237,245); TOP=(242,246,252)
+BG=(226,235,246); TOP=(247,250,254)
 FUNC=(210,222,238); TINT=(225,237,250); WHITE=(255,255,255); ICON=(66,89,122)
+KEYFACE=WHITE; KEYSHADOW=(205,216,232)
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dist")
+os.makedirs(OUT, exist_ok=True)
+
+LIGHT_PALETTE = dict(BLUE=BLUE, DEEP=DEEP, INK=INK, MUTED=MUTED, COMP=COMP,
+    COMP_CURSOR=COMP_CURSOR, SUB=SUB, KEY_SUB=KEY_SUB, PANEL_BTN=PANEL_BTN,
+    LINE=LINE, VLINE=VLINE, TOP_LINE=TOP_LINE, BG=BG, TOP=TOP, FUNC=FUNC,
+    TINT=TINT, WHITE=WHITE, ICON=ICON, KEYFACE=KEYFACE, KEYSHADOW=KEYSHADOW)
+DARK_PALETTE = dict(BLUE=(94,160,255), DEEP=(126,183,255), INK=(230,237,245),
+    MUTED=(166,184,203), COMP=(127,179,240), COMP_CURSOR=(255,194,77),
+    SUB=(111,131,152), KEY_SUB=(230,237,245), PANEL_BTN=(29,39,51),
+    LINE=(51,70,92), VLINE=(58,76,96), TOP_LINE=(58,76,96), BG=(18,24,32),
+    TOP=(26,36,48), FUNC=(42,57,73), TINT=(29,53,80), WHITE=(255,255,255),
+    ICON=(198,214,230), KEYFACE=(35,47,61), KEYSHADOW=(8,12,18))
+
+def apply_palette(p):
+    global BLUE, DEEP, INK, MUTED, COMP, COMP_CURSOR, SUB, KEY_SUB, PANEL_BTN
+    global LINE, VLINE, TOP_LINE, BG, TOP, FUNC, TINT, WHITE, ICON, KEYFACE, KEYSHADOW
+    BLUE=p["BLUE"]; DEEP=p["DEEP"]; INK=p["INK"]; MUTED=p["MUTED"]
+    COMP=p["COMP"]; COMP_CURSOR=p["COMP_CURSOR"]; SUB=p["SUB"]
+    KEY_SUB=p["KEY_SUB"]; PANEL_BTN=p["PANEL_BTN"]; LINE=p["LINE"]
+    VLINE=p["VLINE"]; TOP_LINE=p["TOP_LINE"]; BG=p["BG"]; TOP=p["TOP"]
+    FUNC=p["FUNC"]; TINT=p["TINT"]; WHITE=p["WHITE"]; ICON=p["ICON"]
+    KEYFACE=p["KEYFACE"]; KEYSHADOW=p["KEYSHADOW"]
 
 def rr(d, box, r, fill=None, outline=None, width=1):
     d.rounded_rectangle([box[0]*S, box[1]*S, box[2]*S, box[3]*S],
@@ -197,7 +225,8 @@ def cand_chip(d, x, cy, w, first=False):
     return x + wd + 2
 
 def paste_emoji_top(d, e, cx, cy, size=21):
-    efont = ImageFont.truetype("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf", 109)
+    ep = EMOJI_FONT if os.path.exists(EMOJI_FONT) else EMOJI_LINUX
+    efont = ImageFont.truetype(ep, 109)
     img = d._image
     tile = Image.new("RGBA", (140,140), (0,0,0,0))
     ImageDraw.Draw(tile).text((70,70), e, font=efont, anchor="mm", embedded_color=True)
@@ -227,6 +256,21 @@ def cat_picker(d, labels, sel):
     rr(d, (cx0-36, cy-16, cx0+36, cy+16), 16, outline=BLUE, width=1.5)
     d.rectangle([370*S, 42*S, W*S, TOP_H*S], fill=TOP)
     d.rectangle([64*S, 42*S, 68*S, TOP_H*S], fill=TOP)
+
+
+def swipe_pick(d, labels, sel, x0, x1, cy=21, item=58, box_w=62, box=True):
+    # 通用横滑选择条:中间固定框,选项横滑进框选中(S2 蓝字+下划线)
+    mid = (x0 + x1) / 2
+    for i, lab in enumerate(labels):
+        cx = mid + (i - sel) * item
+        tw = d.textlength(lab, font=font(13)) / S
+        if cx - tw/2 < x0 + 2 or cx + tw/2 > x1 - 2:
+            continue
+        text(d, (cx, cy), lab, 13, DEEP if i == sel else MUTED, "mm")
+        if i == sel: sel_line(d, cx, cy + 11, tw)
+    if box:
+        rr(d, (mid - box_w/2, cy - 16, mid + box_w/2, cy + 16),
+           16, outline=BLUE, width=1.5)
 
 def comp_strip(d, left, caret, right):
     # 拼音从最左边起横在两排中间替代分隔线:条长随拼音伸缩
@@ -291,44 +335,32 @@ def topbar(d, mode="cand", raised=False, menu=None, trad_on=False):
             if sel: sel_line(d, x+w/2, cy+11, len(label)*13)
             return x + w + 2
         if mode == "emoji":
-            rr(d,(74,5,158,37),16,fill=WHITE,outline=LINE,width=0.75)
+            rr(d,(74,5,158,37),16,fill=KEYFACE,outline=LINE,width=0.75)
             d.ellipse([82*S,15*S,94*S,27*S],outline=MUTED,width=int(1.6*S))
             d.line([93*S,26*S,98*S,31*S],fill=MUTED,width=int(1.6*S))
             text(d,(104,21),"搜索",13,MUTED,"lm")
-            x = 166
-            for i, lab in enumerate(["常用","时间","自定义","默认"]):
-                x = cat_tab(x, 21, lab, i == 0, pad=14)
-            d.rectangle([370*S, 0, W*S, TOP_H*S], fill=TOP)
-            cat_picker(d, ["笑脸","手势","动物","食物","活动","物品","符号","旗帜","颜文字"], 0)
+            swipe_pick(d, ["常用","时间","自定义","默认"], 0, 162, W-43, 21, 58)
+            cat_picker(d, ["笑脸","人物","动物","食物","活动","旅行","物体","符号","旗帜","颜文字"], 0)
         else:
-            x = 74
-            for i, lab in enumerate(["常用","时间","自定义","默认"]):
-                x = cat_tab(x, 21, lab, i == 0, pad=14)
-            cat_picker(d, ["标点","数学","货币单位","箭头特殊","希腊"], 0)
+            swipe_pick(d, ["常用","时间","自定义","默认"], 0, 70, W-43, 21, 58)
+            cat_picker(d, ["标点","数学","货币单位","箭头特殊","希腊","其他文字"], 0)
     elif mode.startswith("clipboard"):
         # 第一行:搜索框填满页签旁空旷处+本地/云端页签靠右;
         # 第二行:排序点击切换(优先/最新/常用/固定)+关闭靠右。
         # 同步只在剪贴板态四宫格,不混通用功能
         cloud = mode == "clipboard_cloud"
         searching = mode == "clipboard_search"
-        rr(d,(74,5,196,37),16,fill=WHITE,outline=LINE,width=0.75)
+        rr(d,(74,5,196,37),16,fill=KEYFACE,outline=LINE,width=0.75)
         d.ellipse([(82)*S,(15)*S,(94)*S,(27)*S],outline=MUTED,width=int(1.6*S))
         d.line([93*S,26*S,98*S,31*S],fill=MUTED,width=int(1.6*S))
         text(d,(104,21),"示例" if searching else "搜索",13,
              INK if searching else MUTED,"lm")
         if searching:
             text(d,(184,21),"×",15,MUTED,"mm")
-        for i, (label, sel) in enumerate([("本地 10", not cloud),
-                                          ("云端 8", cloud)]):
-            x = 202 + i*82
-            text(d,(x+39,21),label,13,DEEP if sel else MUTED,"mm")
-            if sel: sel_line(d, x+39, 32, len(label)*11)
-        sorts = ["最新","优先","常用","固定"]  # 默认最新在前
-        sel_sort = 2 if searching else 0
-        for i,label in enumerate(sorts):
-            x = 74 + i*56
-            text(d,(x+26,62),label,13,DEEP if i==sel_sort else MUTED,"mm")
-            if i == sel_sort: sel_line(d, x+26, 73, len(label)*13)
+        swipe_pick(d, ["本地 10", "云端 8"], 1 if cloud else 0,
+                   202, W-43, 21, 62, 66)
+        swipe_pick(d, ["最新","优先","常用","固定"],
+                   2 if searching else 0, 70, 318, 62, 56, 60)
         text(d,(333,62),"同步",13,MUTED,"mm")  # 动作无底色,不冒充选中
     elif mode == "record":
         pass  # 录音状态全在空格上方气泡,顶栏两行空着不重复显示
@@ -431,9 +463,9 @@ def level_bar(d, cx, cy, width, level, alert=False):
         x += seg_w + gap
 
 def key(d, x, y, w, h, label="", sub="", kind="normal", label_dy=0, label_size=0, fill=None):
-    fill = fill or {"normal":WHITE,"func":FUNC,"accent":BLUE,"space":WHITE,"shift":FUNC,"back":FUNC,"emoji":FUNC}[kind]
+    fill = fill or {"normal":KEYFACE,"func":FUNC,"accent":BLUE,"space":KEYFACE,"shift":FUNC,"back":FUNC,"emoji":FUNC}[kind]
     r = h/2 if kind.startswith("space") else 8
-    rr(d, (x, y+1.2, x+w, y+h+1.2), r, fill=(205,216,232))
+    rr(d, (x, y+1.2, x+w, y+h+1.2), r, fill=KEYSHADOW)
     rr(d, (x, y, x+w, y+h), r, fill=fill)
     if kind == "emoji": icon(d, "emoji", x+w/2, y+h/2, 1.05, INK); return
     if kind == "shift": icon(d, "shift", x+w/2, y+h/2, 1.0, INK); return
@@ -453,8 +485,9 @@ def key(d, x, y, w, h, label="", sub="", kind="normal", label_dy=0, label_size=0
 # 两键里翻,每页 18 槽(A 行9+Z 行7+逗号/句号键上滑2)。
 # 符号池按类目原顺序连续排,《》插在常用之后,共 9 页。
 _CATS = [
-    ["！@#￥%^&*（", ["）","—","——","=","+","【","】"]],
-    ["？：；“”‘’·\\/", "「」『』〈〉〖〗〔", "〕、…△▲□■"],
+    [["-","/",":",";","(",")","~","'",'"'],
+     ["@","_","#","&","?","!","…"]],
+    ["”’·\\￥%^ *=+".replace(" ",""), "【】「」『』〈〉〖", "〗〔〕△▲□■"],
     ["×÷≠≈≤≥∞√∝±", "∓∑∏∫∂∇∈∉⊂", "⊃∩∪∀∃∴∵"],
     ["€£¢₩₽₹₺฿₫₴", "₿¤°℃℉‰№℡§", ["㎡","㎏","㎞","㎝","㎜","㎖","ℓ"]],
     ["←→↑↓↔↕↖↗↘↙", "★☆♥♠♣♦♪♫✓", "✗©®™•※¶"],
@@ -474,9 +507,9 @@ PAGES = [(_PAGE_NAMES[i],
 def draw_keys(d, y0, page=0, space_text="中文 · 长按说话", record_level=-1, pitch=53, record=False, space_fill=None):
     unit = (W-8)/10
     name, slots = PAGES[0]  # 上滑固定常用层,完整符号走符号页
-    rows = [("QWERTYUIOP", list("1234567890"), 0),
-            ("ASDFGHJKL", slots[0:9], 0.5),
-            ("ZXCVBNM", slots[9:16], 1.5)]
+    rows = [("qwertyuiop", list("1234567890"), 0),
+            ("asdfghjkl", slots[0:9], 0.5),
+            ("zxcvbnm", slots[9:16], 1.5)]
     kh = pitch - 5
     for r,(letters,ups,pad) in enumerate(rows):
         y = y0 + r*pitch
@@ -486,15 +519,21 @@ def draw_keys(d, y0, page=0, space_text="中文 · 长按说话", record_level=-
         for i,c in enumerate(letters):
             key(d, 4+(pad+i)*unit+2, y+2.5, unit-4, kh, c, ups[i] if i<len(ups) else "")
     y = y0 + 3*pitch
-    # 底行左下两键:表情(与繁简调换)+符号(打开符号页)
-    bottom = [(0,1.08,"表情","","emoji"),(1.08,1.08,"符号","","func"),
-              (2.16,0.9,"，",slots[16],"func"),(3.06,3.54,"",space_text,"space"),
-              (6.6,0.9,"。",slots[17],"func"),(7.5,1.2,"中","En","func"),
-              (8.7,1.3,"换行","","accent")]
+    # 底行左下符号/表情;逗号句号键面露上滑《》
+    bottom = [(0,1.22,"符号","","func"),(1.22,1.22,"表情","","func"),
+              (2.44,0.98,"，","《","func"),(3.42,2.82,"","|||||","space"),
+              (6.24,0.98,"。","》","func"),(7.22,1.22,"中","英","func"),
+              (8.44,1.36,"换行","","func")]
     for xu,wu,label,sub,kind in bottom:
         # 气泡状态色衍生到空格:错误/取消浅红,正常白,收起恢复白
+        if label == "中":  # 豆包截图:中左上蓝、英右下灰
+            key(d, 4+xu*unit+2, y+2.5, wu*unit-4, kh, "", "", kind)
+            cx = 4+(xu+wu/2)*unit
+            text(d, (cx-7, y+2.5+kh/2-6), "中", 13, BLUE, "mm")
+            text(d, (cx+7, y+2.5+kh/2+8), "英", 13, MUTED, "mm")
+            continue
         key(d, 4+xu*unit+2, y+2.5, wu*unit-4, kh, label, sub, kind,
-            label_size=13 if label == "符号" else 0,
+            label_size=15 if label in ("符号","表情","换行") else 0,
             fill=space_fill if kind == "space" else None)
     if record_level >= 0:
         level_bar(d, 4+4.95*unit, y+2.5+kh-10, 96, record_level)
@@ -525,7 +564,7 @@ def record_bubble(d, alert=False, title=None, hint=None, level=True):
     # 与空格胶囊圆相切,切线连续汇入胶囊肩部;填充沿胶囊轮廓
     # 走不探尖唇,描边端点落在切点。状态色衍生到空格同底色。
     unit = (W-8)/10
-    space_cx = 4 + (3.06 + 3.54/2) * unit
+    space_cx = 4 + (3.42 + 2.82/2) * unit
     space_top = TOP_H + 4 + 3*53 + 2.5
     bw, bh = 252, 106
     x0 = space_cx - bw/2; y0 = space_top - bh + 12
@@ -629,33 +668,74 @@ def btn_row(d, y, labels, primary_idx=-1, on_idx=-1):
         btn(d, 7+3+i*(bw+6), y, bw, 42, l, i==primary_idx, i==on_idx)
 
 def edit():
-    # 与键盘同一套键面:白键/功能键 FUNC/动作蓝键,圆角8,
-    # 间距2x2.5,无描边无卡片;行高按预览0.6/中间2.4/底行1
+    # 0.0.61 视觉分层:预览条上下文/选中高亮;十字区、动作组、
+    # 底行三组用发丝线分隔,不堆卡片框;总高仍 219(不含顶栏/边距)
     H = TOP_H + 219 + 16
     img = Image.new("RGB", (W*S, H*S), BG); d = ImageDraw.Draw(img)
     topbar(d, "idle")
-    y0 = TOP_H
-    SHADOW=(205,216,229)
-    def key(x,y,w,h,label,fill=WHITE,color=INK,size=14):
-        rr(d,(x,y+1.2,x+w,y+h+1.2),8,fill=SHADOW)
-        rr(d,(x,y,x+w,y+h),8,fill=fill)
-        if label: text(d,(x+w/2,y+h/2),label,size,color,"mm")
-    unit=(219-7)/4
-    # 选区预览:白键面
-    key(6,y0+4+2.5,W-12,unit*0.6-5,"",WHITE)
-    text(d,(18,y0+4+unit*0.3),"已选中 4 字：你好世界",13,INK,"lm")
-    my=y0+4+unit*0.6; mh=unit*2.4
-    cw=(W-8)*3/7/3; ch=mh/3
-    for col,row,label in [(1,0,"↑"),(0,1,"←"),(2,1,"→"),(1,2,"↓")]:
-        key(4+col*cw+2,my+row*ch+2.5,cw-4,ch-5,label,WHITE,INK,16)
-    sx,sy=4+cw+2,my+ch+2.5
-    key(sx,sy,cw-4,ch-5,"选择",BLUE,WHITE,13)  # 开=蓝色,关=蓝灰底深蓝字
-    ax=4+(W-8)*3/7; aw=(W-8)*4/7/2; ah=mh/2
-    for i,label in enumerate(["全选","复制","剪切","粘贴"]):
-        key(ax+(i%2)*aw+2,my+(i//2)*ah+2.5,aw-4,ah-5,label,WHITE,INK,14)
-    by=my+mh; bw=(W-8)/6
-    for i,label in enumerate(["行首","行尾","删除","清空","转繁","转简"]):
-        key(4+i*bw+2,by+2.5,bw-4,unit-5,label,FUNC,DEEP,13)
+    body_top = TOP_H
+    body_bot = TOP_H + 219
+    pad = 6
+    # 预览条
+    py = body_top + pad + 2
+    ph = 30
+    rr(d, (pad+2, py, W-pad-2, py+ph), 10, fill=KEYFACE,
+       outline=LINE, width=0.75)
+    label = "已选中 4 字  "
+    text(d, (pad+16, py+ph/2), label, 13, MUTED, "lm")
+    lw = d.textlength(label, font=font(13)) / S
+    selx = pad + 16 + lw
+    selw = d.textlength("你好世界", font=font(13)) / S
+    rr(d, (selx-4, py+4, selx+selw+4, py+ph-4), 5, fill=TINT)
+    text(d, (selx, py+ph/2), "你好世界", 13, DEEP, "lm")
+    # 中间:左十字(3/7) + 右动作组(4/7)
+    my = py + ph + 4
+    avail = (body_bot - pad) - my
+    mh = avail * 2.4 / 3.4
+    cw = (W - pad*2) * 3 / 7
+    aw = (W - pad*2) - cw
+    bx = pad
+    cw3 = cw / 3
+    ch3 = mh / 3
+    def dkey(x, y, w, h, lab, fill=KEYFACE, fg=INK, size=15.5):
+        rr(d, (x+2, y+2, x+w-2, y+h-2), 10, fill=fill,
+           outline=LINE if fill == KEYFACE else None, width=0.75)
+        text(d, (x+w/2, y+h/2), lab, size, fg, "mm")
+    for col, row, lab in [(1, 0, "↑"), (0, 1, "←"), (2, 1, "→"), (1, 2, "↓")]:
+        dkey(bx + col*cw3, my + row*ch3, cw3, ch3, lab)
+    dkey(bx + cw3, my + ch3, cw3, ch3, "选择", TINT, DEEP, 12.5)
+    ax = bx + cw
+    rr(d, (ax+2, my+2, ax+aw-2, my+mh-2), 12, fill=KEYFACE,
+       outline=LINE, width=0.75)
+    half_h = mh / 2
+    half_w = aw / 2
+    for i, lab in enumerate(["全选", "复制"]):
+        text(d, (ax + half_w/2 + i*half_w, my + half_h/2), lab, 14, INK, "mm")
+    for i, lab in enumerate(["剪切", "粘贴"]):
+        text(d, (ax + half_w/2 + i*half_w, my + half_h + half_h/2), lab,
+             14, INK, "mm")
+    d.line([(ax + half_w)*S, (my+8)*S, (ax + half_w)*S,
+            (my+mh-8)*S], fill=LINE, width=int(1*S))
+    d.line([(ax+8)*S, (my+half_h)*S, (ax+aw-8)*S, (my+half_h)*S],
+           fill=LINE, width=int(1*S))
+    # 底行:一组容器,发丝线分隔;转繁简与移动键之间留组间距
+    by = my + mh + 4
+    bh = body_bot - pad - by
+    rr(d, (pad+2, by+2, W-pad-2, by+bh-2), 12, fill=FUNC,
+       outline=LINE, width=0.75)
+    labels = ["行首", "行尾", "删除", "清空", "转繁", "转简"]
+    inner_w = (W - pad*2) - 4 - 5
+    unit = inner_w / 6
+    x = pad + 4
+    for i, lab in enumerate(labels):
+        if i == 4:
+            x += 5
+        text(d, (x + unit/2, by + bh/2), lab, 12.5,
+             DEEP if i >= 4 else INK, "mm")
+        x += unit
+        if i < 5 and i != 3:
+            d.line([x*S, (by+9)*S, x*S, (by+bh-9)*S], fill=LINE,
+                   width=int(0.6*S))
     gy = H-9
     rr(d, (W*0.38, gy, W*0.62, gy+4), 2, fill=(140,155,175))
     img.save(f"{OUT}/preview-edit.png"); print("edit", img.size)
@@ -750,13 +830,14 @@ def emoji():
     H = TOP_H + 219 + 16
     img = Image.new("RGB", (W*S, H*S), BG); d = ImageDraw.Draw(img)
     topbar(d, "emoji", menu="menu_back")
-    efont = ImageFont.truetype("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf", 109)
+    ep = EMOJI_FONT if os.path.exists(EMOJI_FONT) else EMOJI_LINUX
+    efont = ImageFont.truetype(ep, 109)
     def paste_emoji(e, cx, cy, size=25):
         tile = Image.new("RGBA", (140,140), (0,0,0,0))
         ImageDraw.Draw(tile).text((70,70), e, font=efont, anchor="mm", embedded_color=True)
         tile = tile.resize((int(size*S), int(size*S)), Image.LANCZOS)
         img.paste(tile, (int(cx*S-size*S/2), int(cy*S-size*S/2)), tile)
-    faces = "😀 😃 😄 😁 😆 🤣 😊 😇 🙂 🙃 😉 😌 😍 🥰 😘 😗 😙 😚 😋 😛 😝 😜 🤪 🤨 🧐 🤓 😎 🥸 🤩 🥳 😏 😒 😞 😔 😟 😕 🙁 ☹️ 😣 😖 😫 😩 🥺 😢 😭 😤 😠 😡 🤬".split()
+    faces = "🥰 😊 😄 😁 🤣 😍 😘 😎 🤔 🫡 😴 😭 😱 😏 🙄 🥺 😳 😀 😃 😆 🙂 🙃 😉 😌 😇 🤩 🥳 😋 😛 😜 🤪 😝 🤗 🤭 🤫 🤨 😐 😑 😶 😌 😔 😪 🤤".split()
     text(d, (12, TOP_H+10), "笑脸", 11, MUTED, "lm")
     for r in range(5):
         for i, e in enumerate(faces[r*8:(r+1)*8]):
@@ -765,7 +846,7 @@ def emoji():
             paste_emoji(e, cx, cy, 25)
             if r == 1 and i == 6:  # 已固定示例:格右上小蓝点
                 d.ellipse([(cx+13)*S, (cy-13)*S, (cx+18)*S, (cy-8)*S], fill=BLUE)
-    text(d, (12, TOP_H+19+5*33+8), "手势", 11, MUTED, "lm")
+    text(d, (12, TOP_H+19+5*33+8), "人物", 11, MUTED, "lm")
     rr(d, (W-68, H-16-54, W-10, H-16-10), 20, fill=WHITE, outline=LINE, width=0.75)
     icon(d, "back", W-39, H-16-32, 0.95, INK)
     gy = H-9
@@ -779,7 +860,7 @@ def emoji_kaomoji():
     topbar(d, "emoji", menu="menu_back")
     # 盖掉下排重画:下滑到颜文字段,它自动滑入中间选择框
     d.rectangle([64*S, 42*S, 370*S, TOP_H*S], fill=TOP)
-    cat_picker(d, ["笑脸","手势","动物","食物","活动","物品","符号","旗帜","颜文字"], 8)
+    cat_picker(d, ["笑脸","人物","动物","食物","活动","旅行","物体","符号","旗帜","颜文字"], 9)
     text(d, (12, TOP_H+10), "颜文字", 11, MUTED, "lm")
     # 预览字体缺部分颜文字字形,挑云端能渲染的示意整串排版(真机字体全)
     kao = ["(^_^)","(¬_¬)","(눈_눈)","(￣▽￣)~*","(≖_≖ )",
@@ -803,12 +884,8 @@ def symbols(raised=False):
     H = TOP_H + body + 16
     img = Image.new("RGB", (W*S, H*S), BG); d = ImageDraw.Draw(img)
     topbar(d, "symbols", raised=raised, menu="menu_back")
-    items = (list("1234567890") + list(_CATS[0][0]) + list(_CATS[0][1])
-             + ["《", "》"] + list(_CATS[1][0]) + list(_CATS[1][1])
-             + list(_CATS[1][2])
-             + list("。，、；：？！·…—～")
-             + ["/", "\\", "|", "~", "`", '"', "'", "-", "_", "$",
-                "{", "}", "[", "]", "<", ">", "／", "＼", "｜", "～"])
+    # 标点段打头:数字、逗号句号、书名号,下滑连续不硬拆
+    items = "1 2 3 4 5 6 7 8 9 0 ， 。 《 》 — 、 ： ； （ ） ～ ‘ “ @ —— # & ？ ！ …".split()
     text(d, (12, TOP_H+10), "标点", 11, MUTED, "lm")
     y = TOP_H + 19
     bar_y = H - 16
@@ -817,7 +894,7 @@ def symbols(raised=False):
         for col, sym in enumerate(items[start:start+8]):
             cx = 4 + col*(W-8)/8 + (W-8)/16
             text(d, (cx, y+20), sym, 14 if len(sym)>1 else 19, INK, "mm")
-            if sym == "！":  # 已固定示例
+            if sym == "？":  # 已固定示例
                 d.ellipse([(cx+13)*S, (y+7)*S, (cx+18)*S, (y+12)*S], fill=BLUE)
         y += 40
     rr(d, (W-68, H-16-54, W-10, H-16-10), 20, fill=WHITE, outline=LINE, width=0.75)
@@ -910,24 +987,22 @@ def cand_expand():
 
 def function(clipboard=False):
     # 四宫格方块瓷砖:通用六项3x2,剪贴板同步三项3x1单排近方形;
-    # 白底圆角16,图标在上文字在下,状态胶囊收进方块内。
-    # 上下文区分不变:剪贴板态不混其他功能,通用态不混同步
+    # 0.0.61 图标/标题/状态按横屏压缩后的高度重排,状态不再裁半截
     H = TOP_H + 219 + 16
     img = Image.new("RGB", (W*S, H*S), BG); d = ImageDraw.Draw(img)
     topbar(d, "idle")
     if clipboard:
-        tiles = [("clip", "同步剪贴板", "立即同步", TINT, DEEP),
-                 ("gear", "自动同步", "开", BLUE, WHITE),
-                 ("gear", "同步设置", "坚果云账号", None, MUTED)]
+        tiles = [("clip", "同步剪贴板", "立即同步", True, DEEP),
+                 ("gear", "自动同步", "● 开", True, DEEP),
+                 ("gear", "同步设置", "坚果云账号", False, MUTED)]
         cols, rows_n = 3, 1
     else:
-        # 中列两开关替表情/符号瓷砖(入口底行左下还在),设置保留
-        tiles = [("edit", "编辑", None, None, None),
-                 ("lift", "应用内容", "抬高", TINT, DEEP),
-                 ("translate", "翻译模式", None, None, None),
-                 ("clip", "剪贴板", None, None, None),
-                 ("float", "悬浮键盘", "关", None, MUTED),
-                 ("gear", "设置", None, None, None)]
+        tiles = [("edit", "编辑", None, False, None),
+                 ("lift", "应用内容", "● 抬高", True, DEEP),
+                 ("translate", "翻译模式", None, False, None),
+                 ("clip", "剪贴板", None, False, None),
+                 ("float", "悬浮键盘", "○ 关", False, MUTED),
+                 ("gear", "设置", None, False, None)]
         cols, rows_n = 3, 2
     pad, gap = 10, 8
     tw = (W - pad*2 - gap*(cols-1)) / cols
@@ -937,28 +1012,26 @@ def function(clipboard=False):
     else:
         th = (219 - pad*2 - gap*(rows_n-1)) / rows_n
         y0 = TOP_H + pad
-    for i, (kind, title, status, pill, pill_fg) in enumerate(tiles):
+    for i, (kind, title, status, on, status_fg) in enumerate(tiles):
         x = pad + (i % cols) * (tw + gap)
         y = y0 + (i // cols) * (th + gap)
-        rr(d, (x, y, x+tw, y+th), 16, fill=WHITE)
+        tinted = (kind == "float" and on) or (kind == "lift" and "遮盖" in (status or ""))
+        rr(d, (x, y, x+tw, y+th), 16, fill=TINT if tinted else KEYFACE)
         cx = x + tw/2
-        # 有状态的瓷砖内容整体上移给状态文字留位
-        iy = y + th/2 - (24 if status else 16)
+        iy = y + th/2 - (16 if status else 8)
         if kind == "translate":
-            text(d, (cx-5, iy-6), "文", 13, ICON, "mm")
-            text(d, (cx+7, iy+8), "A", 12, ICON, "mm")
+            text(d, (cx-5, iy-5), "文", 13, ICON, "mm")
+            text(d, (cx+7, iy+7), "A", 12, ICON, "mm")
         elif kind == "trad":
             text(d, (cx, iy), "#", 22, ICON, "mm")
         else:
-            icon(d, kind, cx, iy, 1.25)
-        text(d, (cx, iy+30), title, 14.5, INK, "mm")
+            icon(d, kind, cx, iy, 1.0)
+        text(d, (cx, iy+22), title, 12.5, INK, "mm")
         if status:
-            if pill is not None:
-                # 状态 S2:蓝字+下划线,无胶囊底
-                text(d, (cx, iy+55), status, 12, DEEP, "mm")
-                sel_line(d, cx, iy+65, len(status)*12)
-            else:
-                text(d, (cx, iy+55), status, 11.5, pill_fg, "mm")
+            text(d, (cx, iy+40), status, 10, status_fg, "mm")
+            if on:
+                wd = d.textlength(status, font=font(10)) / S
+                sel_line(d, cx, iy+46, wd)
     gy = H-9
     rr(d, (W*0.38, gy, W*0.62, gy+4), 2, fill=(140,155,175))
     name = ("preview-clipboard-function.png" if clipboard
@@ -973,7 +1046,7 @@ def settings():
     # 值纯文字,阴影只一层轻的。
     H=892; STATUS=38; NAV=24; RAIL=76; X=RAIL+24; RX=W-14
     HEAD=STATUS+14; CONTENT=HEAD+58
-    cats=["启用","键盘","输入","语音","纠错","同步","数据","关于"]
+    cats=["启用","键盘","输入","词典","语音","纠错","同步","数据","关于"]
     def bubble(img,box,r,fill=WHITE,shadow=22):
         sh=Image.new("RGBA",img.size,(0,0,0,0)); sd=ImageDraw.Draw(sh)
         sd.rounded_rectangle([(box[0])*S,(box[1]+2)*S,(box[2])*S,(box[3]+2)*S],
@@ -995,7 +1068,7 @@ def settings():
         d.rectangle([(RX-24)*S,(STATUS/2-4)*S,(RX-9)*S,(STATUS/2+4)*S],fill=INK)
         # 页眉纯文字
         text(d,(20,HEAD),"雪Touch",20,INK,"la")
-        text(d,(RX,HEAD+6),"v0.0.34",12.5,MUTED,"ra")
+        text(d,(RX,HEAD+6),"v0.0.58",12.5,MUTED,"ra")
         text(d,(20,HEAD+30),"语音模型已就绪 · 同步已配置 · 云端纠错关",12.5,MUTED,"la")
         # 左栏浮岛:一个容器,分类44高紧凑堆顶部
         rail_h=12+len(cats)*44+(len(cats)-1)*2
@@ -1030,6 +1103,34 @@ def settings():
                 d.line([(X+20)*S,(cy+h)*S,(RX-14)*S,(cy+h)*S],fill=(227,236,246),width=2)
             cy+=h
         y[0]+=gh+12
+    def fold_group(img,y,title,rows,expanded=True):
+        # 二级折叠组:标题行+箭头,展开才画小项
+        hs=[60 if r[1] else 52 for r in rows] if expanded else []
+        gh=12+48+sum(hs)
+        d=bubble(img,(X,y[0],RX,y[0]+gh),20,WHITE,22)
+        text(d,(X+20,y[0]+30),title,13.5,INK,"lm")
+        text(d,(RX-20,y[0]+30),"收起" if expanded else "展开",15,MUTED,"mm")
+        if expanded:
+            # 复用 group 的行绘制:临时把 y 移到标题下再画无框行
+            cy=y[0]+54
+            for i,(t,sub,kind,val) in enumerate(rows):
+                h=hs[i]; mid=cy+h/2
+                if sub:
+                    text(d,(X+20,cy+12),t,14.5,INK,"la")
+                    text(d,(X+20,cy+35),sub,11.5,MUTED,"la")
+                else:
+                    text(d,(X+20,mid),t,14.5,INK,"lm")
+                if kind=="switch":
+                    rr(d,(RX-62,mid-11,RX-16,mid+11),11,fill=BLUE if val else (201,216,236))
+                    cx=RX-27 if val else RX-51
+                    d.ellipse([(cx-9)*S,(mid-9)*S,(cx+9)*S,(mid+9)*S],fill=WHITE)
+                elif kind in ("cycle","action"):
+                    if val: text(d,(RX-30,mid),val,13.5,DEEP,"rm")
+                    text(d,(RX-16,mid),"›",15,(169,188,212),"mm")
+                if i<len(rows)-1:
+                    d.line([(X+20)*S,(cy+h)*S,(RX-14)*S,(cy+h)*S],fill=(227,236,246),width=2)
+                cy+=h
+        y[0]+=gh+12
     def field(img,y,label,value=""):
         d=bubble(img,(X,y[0],RX,y[0]+84),20,WHITE,20)
         text(d,(X+16,y[0]+11),label,11.5,MUTED,"la")
@@ -1054,14 +1155,14 @@ def settings():
                  ("麦克风权限","","action","已授权")])
     img.save(f"{OUT}/preview-settings-enable.png"); print("preview-settings-enable.png",img.size)
     img,y=page(1)
-    group(img,y,[("按键震动","","switch",True),
+    fold_group(img,y,"按键反馈",[("按键震动","","switch",True),
                  ("震动强度","","cycle","中"),
-                 ("按键音","","switch",False),
-                 ("键盘高度","","cycle","标准"),
+                 ("按键音","","switch",False)],True)
+    fold_group(img,y,"键盘外观",[("键盘高度","","cycle","标准"),
                  ("候选字号","","cycle","标准"),
-                 ("候选个数","","cycle","30")])
+                 ("候选个数","","cycle","30")],False)
     img.save(f"{OUT}/preview-settings.png"); print("preview-settings.png",img.size)
-    img,y=page(5)
+    img,y=page(6)
     group(img,y,[("自动同步","复制后推送,打开键盘拉取","switch",True),
                  ("历史条数上限","","cycle","50"),
                  ("历史保留时长","","cycle","30 天")])
@@ -1075,7 +1176,7 @@ def settings():
     text(d,(X+8,y[0]+4),"还没有记录。",13,MUTED,"la")
     img.save(f"{OUT}/preview-settings-2.png"); print("preview-settings-2.png",img.size)
     # 语音页:模型没下完+残文件单独一行(断点续传)
-    img,y=page(3)
+    img,y=page(4)
     note(img,y,["模型没下完 · 残留 128MB,点继续下载接着下"])
     buttons(img,y,[("继续下载",True)])
     note(img,y,["下载残文件 · 128MB · 2 个(半成品/旧残留)"])
@@ -1083,6 +1184,18 @@ def settings():
     note(img,y,["Paraformer 大版 int8,本地识别,录音不上传。",
                 "下载失败会保留已下部分,下次接着下,不用从头来。"])
     img.save(f"{OUT}/preview-settings-voice-part.png"); print("preview-settings-voice-part.png",img.size)
+    # 语音组合:识别->切段->标点,每槽一个折叠容器,切换先确认
+    img,y=page(4)
+    fold_group(img,y,"当前组合",[("识别:增强 Fun-ASR-Nano","","cycle",""),
+                 ("切段:Silero VAD","","cycle",""),
+                 ("标点:自带标点","","cycle","")],True)
+    fold_group(img,y,"识别模型 · 基础 Paraformer",[("使用基础模型","","cycle","切换")],False)
+    fold_group(img,y,"识别模型 · 增强 Fun-ASR-Nano",[("使用增强模型","","cycle","使用中"),
+                 ("已就绪 · 963MB","","cycle",""),
+                 ("重新下载 / 删除增强模型","","cycle","")],True)
+    fold_group(img,y,"VAD 切段 · Silero",[],False)
+    fold_group(img,y,"本地标点 · 基础档用",[],False)
+    img.save(f"{OUT}/preview-voice-tiers.png"); print("preview-voice-tiers.png",img.size)
 
 def raised_emoji():
     # ∧○∨ 拖动跟手中间态(0.0.20):拖到哪停哪,这里 body=263
@@ -1284,6 +1397,186 @@ def landscape():
     img.save(f"{OUT}/preview-landscape.png")
     print("landscape", img.size)
 
+
+def _mix(a, b, t):
+    return tuple(int(round(a[i]*(1-t) + b[i]*t)) for i in range(3))
+
+def mini_keyboard(d, x, y, w, h, primary, bg, key, ink, radius=13):
+    line = _mix(bg, ink, 0.14)
+    top = _mix(bg, key, 0.60)
+    rr(d, (x, y, x+w, y+h), 12, fill=bg, outline=line, width=0.75)
+    rr(d, (x, y, x+w, y+18), 12, fill=top)
+    rr(d, (x, y+9, x+w, y+18), 0, fill=top)
+    text(d, (x+8, y+12), "你好", 7.5, primary, "lm")
+    text(d, (x+30, y+12), "世界", 7.5, _mix(ink, bg, 0.25), "lm")
+    pad, gap = 5, 1.6
+    kt = y + 18 + pad
+    rows_h = h - (kt - y) - pad - 2
+    row_h = (rows_h - gap*3) / 4
+    kw = (w - pad*2 - gap*9) / 10
+    def k(x0, y0, w0, h0, fill, lab="", fg=None):
+        rad = min(radius, h0/2)
+        rr(d, (x0, y0, x0+w0, y0+h0), rad, fill=fill,
+           outline=line if fill != primary else None, width=0.6)
+        if lab:
+            text(d, (x0+w0/2, y0+h0/2), lab, 7,
+                 fg or (WHITE if fill == primary else ink), "mm")
+    for r, letters in enumerate(["qwertyuiop", "asdfghjkl"]):
+        yy = kt + r*(row_h+gap)
+        for i in range(len(letters)):
+            xx = x + pad + i*(kw+gap) + (row_h*0 if r == 0 else (kw+gap)*0.5)
+            k(xx, yy, kw, row_h, key if i >= 3 else _mix(key, bg, 0.22),
+              letters[i])
+    yy = kt + 2*(row_h+gap)
+    unit = (w - pad*2) / 9
+    k(x+pad, yy, unit*1.3-gap, row_h, _mix(key, bg, 0.22), "Aa")
+    for i in range(7):
+        k(x+pad+unit*1.3+i*(unit-gap), yy, unit-gap*2, row_h, key,
+          "zxcvbnm"[i])
+    k(x+w-pad-unit*1.3, yy, unit*1.3-gap, row_h, _mix(key, bg, 0.22), "删")
+    yy = kt + 3*(row_h+gap)
+    k(x+pad, yy, unit, row_h, _mix(key, bg, 0.22), "123")
+    k(x+pad+unit, yy, w-pad*2-unit*2.4, row_h, key, "")
+    k(x+w-pad-unit*1.4, yy, unit*1.4, row_h, primary, "换行")
+
+def theme_settings():
+    # 设置「键盘外观」主题区:滑动选预设 + 小键盘预览 + 自定义色板
+    H = 840; STATUS = 38; RAIL = 76
+    X = RAIL + 24; RX = W - 14
+    HEAD = STATUS + 14; CONTENT = HEAD + 58
+    img = Image.new("RGB", (W*S, H*S), (240,244,250)); d = ImageDraw.Draw(img)
+    text(d, (20, STATUS/2), "16:33", 12, INK, "lm")
+    d.ellipse([(W/2-11)*S, 7*S, (W/2+11)*S, 29*S], fill=(20,24,30))
+    d.ellipse([(W/2-4)*S, 14*S, (W/2+4)*S, 22*S], fill=(52,72,96))
+    text(d, (20, HEAD), "雪Touch", 20, INK, "la")
+    text(d, (RX, HEAD+6), "v0.0.61", 12.5, MUTED, "ra")
+    text(d, (20, HEAD+30), "主题可切;蓝白为默认", 12.5, MUTED, "la")
+    # 左栏
+    rr(d, (14, CONTENT, 14+RAIL, CONTENT+len(["启用","键盘","输入","词典","语音","纠错","同步","数据","关于"])*46+12),
+       20, fill=(255,255,255), outline=(220,233,247), width=0.75)
+    for i, c in enumerate(["启用","键盘","输入","词典","语音","纠错","同步","数据","关于"]):
+        by = CONTENT + 6 + i*46
+        text(d, (14+RAIL/2, by+22), c, 13.5, DEEP if i == 1 else MUTED, "mm")
+        if i == 1: sel_line(d, 14+RAIL/2, by+34, len(c)*13)
+    # 右侧键盘外观组
+    gy = CONTENT
+    gh = 760
+    rr(d, (X, gy, RX, gy+gh), 20, fill=(255,255,255),
+       outline=(220,233,247), width=0.75)
+    text(d, (X+20, gy+26), "键盘外观", 13.5, INK, "lm")
+    text(d, (RX-22, gy+26), "收起", 13, MUTED, "rm")
+    text(d, (X+20, gy+58), "主题", 13, INK, "lm")
+    # 自定义紫调预览
+    cp = dict(primary=(123,97,201), bg=(243,238,255), key=(255,255,255),
+              ink=(34,26,51))
+    mini_keyboard(d, X+16, gy+72, RX-X-32, 86,
+                  cp["primary"], cp["bg"], cp["key"], cp["ink"], 13)
+    # 滑动选择主题:自定义居中
+    swipe_pick(d, ["蓝白","深色","纯白极简","秋日暖色","自定义"], 4,
+               X+12, RX-12, gy+184, 66, 70)
+    text(d, (X+20, gy+208), "改完预览立即变;点「保存主题」后回键盘生效。",
+         11, MUTED, "lm")
+    text(d, (X+20, gy+238), "自定义颜色", 12, MUTED, "lm")
+    rows = [("主色", "#7B61C9", (123,97,201),
+             [(43,125,224),(60,154,95),(15,163,163),(194,112,61),
+              (123,97,201),(210,82,127),(24,42,64),(102,112,124)]),
+            ("背景", "#F3EEFF", (243,238,255),
+             [(226,235,246),(255,255,255),(247,236,221),(18,24,32),
+              (240,244,250),(238,243,248),(253,242,248),(234,243,236)]),
+            ("键面", "#FFFFFF", (255,255,255),
+             [(255,255,255),(247,249,252),(255,249,240),(35,47,61),
+              (240,243,248),(239,247,255),(245,240,255),(240,250,244)]),
+            ("文字", "#221A33", (34,26,51),
+             [(24,42,64),(61,43,31),(20,24,29),(230,237,245),
+              (47,58,70),(74,58,90),(90,46,46),(31,58,52)])]
+    ry = gy + 252
+    for name, hexv, cur, sw in rows:
+        text(d, (X+24, ry+17), name, 12.5, INK, "lm")
+        rr(d, (X+66, ry+3, X+150, ry+31), 10, fill=(242,247,253))
+        text(d, (X+74, ry+17), hexv, 11.5, INK, "lm")
+        for j, c in enumerate(sw[:6]):
+            sx = X+150 + j*24
+            rr(d, (sx, ry+5, sx+22, ry+27), 7, fill=c,
+               outline=DEEP if c == cur else (210,220,232), width=1.2 if c == cur else 0.6)
+        ry += 42
+    # 圆角滑杆
+    text(d, (X+24, ry+18), "键圆角", 12.5, INK, "lm")
+    text(d, (X+84, ry+18), "13dp", 11.5, DEEP, "lm")
+    d.line([(X+150)*S, (ry+19)*S, (RX-30)*S, (ry+19)*S],
+           fill=(210,220,232), width=int(3*S))
+    kx = X+150 + (RX-30-(X+150))*13/20
+    d.line([(X+150)*S, (ry+19)*S, kx*S, (ry+19)*S], fill=BLUE,
+           width=int(3*S))
+    d.ellipse([(kx-7)*S, (ry+12)*S, (kx+7)*S, (ry+26)*S], fill=WHITE,
+              outline=BLUE, width=int(1.5*S))
+    ry += 44
+    def swrow(y, label, on):
+        text(d, (X+24, y+16), label, 13, INK, "lm")
+        rr(d, (RX-62, y+5, RX-16, y+27), 11,
+           fill=BLUE if on else (201,216,236))
+        cx = RX-27 if on else RX-51
+        d.ellipse([(cx-9)*S, (y+7)*S, (cx+9)*S, (y+25)*S], fill=WHITE)
+    swrow(ry, "键面描边", True)
+    swrow(ry+36, "键面底影", True)
+    ry += 78
+    bw = (RX-X-24-8)/2
+    rr(d, (X+20, ry, X+20+bw, ry+40), 16, fill=BLUE)
+    text(d, (X+20+bw/2, ry+20), "保存主题", 13.5, WHITE, "mm")
+    rr(d, (X+28+bw, ry, X+28+bw*2, ry+40), 16, fill=WHITE,
+       outline=(220,233,247), width=0.75)
+    text(d, (X+28+bw+bw/2, ry+20), "恢复默认", 13.5, INK, "mm")
+    gy = H-13
+    rr(d, (W*0.38, gy, W*0.62, gy+4), 2, fill=(140,155,175))
+    img.save(f"{OUT}/preview-theme-settings.png")
+    print("preview-theme-settings.png", img.size)
+
+def theme_presets():
+    # 主题选择:预设滑动选择 + 小键盘预览(纯白极简选中)
+    H = 500; STATUS = 38; RAIL = 76
+    X = RAIL + 24; RX = W - 14
+    HEAD = STATUS + 14; CONTENT = HEAD + 58
+    img = Image.new("RGB", (W*S, H*S), (240,244,250)); d = ImageDraw.Draw(img)
+    text(d, (20, STATUS/2), "16:33", 12, INK, "lm")
+    d.ellipse([(W/2-11)*S, 7*S, (W/2+11)*S, 29*S], fill=(20,24,30))
+    d.ellipse([(W/2-4)*S, 14*S, (W/2+4)*S, 22*S], fill=(52,72,96))
+    text(d, (20, HEAD), "雪Touch", 20, INK, "la")
+    text(d, (RX, HEAD+6), "v0.0.61", 12.5, MUTED, "ra")
+    text(d, (20, HEAD+30), "预设四套 + 自定义槽,滑动选择", 12.5, MUTED, "la")
+    rr(d, (14, CONTENT, 14+RAIL, CONTENT+9*46+12), 20, fill=WHITE,
+       outline=(220,233,247), width=0.75)
+    for i, c in enumerate(["启用","键盘","输入","词典","语音","纠错","同步","数据","关于"]):
+        by = CONTENT + 6 + i*46
+        text(d, (14+RAIL/2, by+22), c, 13.5, DEEP if i == 1 else MUTED, "mm")
+        if i == 1: sel_line(d, 14+RAIL/2, by+34, len(c)*13)
+    gy = CONTENT; gh = 330
+    rr(d, (X, gy, RX, gy+gh), 20, fill=WHITE, outline=(220,233,247), width=0.75)
+    text(d, (X+20, gy+26), "键盘外观", 13.5, INK, "lm")
+    text(d, (RX-22, gy+26), "收起", 13, MUTED, "rm")
+    text(d, (X+20, gy+58), "主题", 13, INK, "lm")
+    mini_keyboard(d, X+16, gy+72, RX-X-32, 86,
+                  (43,125,224), (255,255,255), (255,255,255), (20,24,29), 10)
+    swipe_pick(d, ["蓝白","深色","纯白极简","秋日暖色","自定义"], 2,
+               X+8, RX-8, gy+184, 66, 70)
+    text(d, (X+20, gy+210), "小键盘预览随选中即时变;保存后回键盘立即生效。",
+         11, MUTED, "lm")
+    text(d, (X+20, gy+244), "蓝白(默认)  深色  纯白极简  秋日暖色  自定义",
+         12, INK, "lm")
+    text(d, (X+20, gy+268), "自定义可调主色/背景/键面/文字色、键圆角、描边和底影。",
+         11.5, MUTED, "lm")
+    gy = H-13
+    rr(d, (W*0.38, gy, W*0.62, gy+4), 2, fill=(140,155,175))
+    img.save(f"{OUT}/preview-theme-presets.png")
+    print("preview-theme-presets.png", img.size)
+
+
+def dark_keyboard():
+    apply_palette(DARK_PALETTE)
+    try:
+        keyboard(0, "preview-keyboard-dark.png", mode="cand")
+    finally:
+        apply_palette(LIGHT_PALETTE)
+
+
 if __name__ == "__main__":
     menu_states(); grid_icons()
     keyboard(0)
@@ -1299,3 +1592,4 @@ if __name__ == "__main__":
     emoji_search(); emoji_kaomoji()
     raised_emoji()
     handle_preview(); cursor_swipe(); selected_s2(); landscape()
+    theme_settings(); theme_presets(); dark_keyboard()

@@ -124,8 +124,9 @@ public class SyncManager {
             if (!existing.isEmpty() && existing.get(0).text.equals(text)) {
                 return; // 已是最新,打开键盘补读不刷时间
             }
+            // 复用同一份 existing 合并,不再为合并再解析一遍整份 clip_json
             List<ClipboardData.Entry> merged = ClipboardData.merge(
-                    Prefs.clipboard(ctx),
+                    existing,
                     Collections.singletonList(new ClipboardData.Entry(
                             text, System.currentTimeMillis(),
                             Prefs.deviceName(), false)),

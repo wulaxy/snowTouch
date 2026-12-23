@@ -13,6 +13,19 @@ public class OfflineStream {
         acceptWaveform(ptr, samples, sampleRate);
     }
 
+    /**
+     * 每条流的运行时选项(v2.0.4 per-stream prompt options):
+     * FunASR-Nano 可逐句设 "hotwords"(逗号分隔)等提示选项,
+     * 不用为换热词重建识别器重载模型。
+     */
+    public void setOption(String key, String value) {
+        setOption(ptr, key, value);
+    }
+
+    public String getOption(String key) {
+        return getOption(ptr, key);
+    }
+
     public void release() {
         if (ptr != 0) {
             delete(ptr);

@@ -54,6 +54,21 @@ public class SherpaJniSelfTest {
                         float[].class, int[].class);
         ok(res != null, "OfflineRecognizerResult 构造签名");
 
+        // OfflineStream.setOption:逐句动态热词走 per-stream 选项,
+        // native 签名 (JLjava/lang/String;Ljava/lang/String;)V 钉死
+        Class<?> stream = Class.forName(
+                "com.k2fsa.sherpa.onnx.OfflineStream", false,
+                SherpaJniSelfTest.class.getClassLoader());
+        Method setOpt = stream.getDeclaredMethod(
+                "setOption", long.class, String.class, String.class);
+        ok(Modifier.isNative(setOpt.getModifiers())
+                && Modifier.isPrivate(setOpt.getModifiers()),
+                "OfflineStream.setOption(long,String,String) 必须是 private native");
+        Method pubSetOpt = stream.getMethod(
+                "setOption", String.class, String.class);
+        ok(!Modifier.isNative(pubSetOpt.getModifiers()),
+                "OfflineStream.setOption(String,String) 公开包装必须存在");
+
         // keep 规则:sherpa 全包保留,build.gradle 两处都挂上
         String rules = new String(Files.readAllBytes(
                 Paths.get("proguard-rules.pro")), "UTF-8");

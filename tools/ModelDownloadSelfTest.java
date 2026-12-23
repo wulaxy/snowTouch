@@ -44,6 +44,14 @@ public class ModelDownloadSelfTest {
         check("删残文件不动完整模型", dest.length() == data.length
                 && ModelDownload.partSize(dest) == 0);
         check("没残文件删返回 0", ModelDownload.deletePart(dest) == 0);
+        // 已下好+残文件并存(重新下载中途断):跳过时清残文件,
+        // 不然残文件账永远清不掉、点继续下载假成功
+        Files.write(ModelDownload.partFile(dest).toPath(), new byte[999]);
+        ModelDownload.download("http://127.0.0.1:1/m", dest, "模型",
+                data.length, false, null);
+        check("已下好跳过时清孤儿残文件",
+                ModelDownload.partSize(dest) == 0
+                        && dest.length() == data.length);
 
         // 残留扫描:正式名半成品、旧名字、.part 都算,完整文件不算
         Path mdir = Files.createTempDirectory("modelres");
@@ -99,6 +107,29 @@ public class ModelDownloadSelfTest {
                         ex.sendResponseHeaders(200, full.length);
                         ex.getResponseBody().write(full);
                         break;
+                    case "/flaky": {
+                        long seen = reqLog.stream()
+                                .filter(x -> x.startsWith("/flaky")).count();
+                        if (seen <= 1) {
+                            ex.sendResponseHeaders(200, full.length);
+                            ex.getResponseBody().write(full, 0,
+                                    full.length / 2);
+                            ex.getResponseBody().flush();
+                        } else {
+                            long off2 = 0;
+                            if (range != null && range.startsWith("bytes=")) {
+                                off2 = Long.parseLong(range.substring(6,
+                                        range.indexOf('-')));
+                            }
+                            ex.getResponseHeaders().set("Content-Range",
+                                    "bytes " + off2 + "-" + (full.length - 1)
+                                            + "/" + full.length);
+                            ex.sendResponseHeaders(206, full.length - off2);
+                            ex.getResponseBody().write(full, (int) off2,
+                                    full.length - (int) off2);
+                        }
+                        break;
+                    }
                     case "/notfound":
                         ex.sendResponseHeaders(404, -1);
                         break;
@@ -230,6 +261,46 @@ public class ModelDownloadSelfTest {
             }
             check("206 起点对不上报错保留 .part", threw && !dest2.exists()
                     && ModelDownload.partSize(dest2) == 10_000);
+
+            // 正式文件已下满但预期大小对不上(上游换文件):
+            // 探服务器总大小正好相等就直接认,不重下
+            Files.write(dest2.toPath(), full);
+            reqLog.clear();
+            ModelDownload.download(base + "/full", dest2, "模型",
+                    full.length + 12345, false, null);
+            check("下满文件大小对不上预期也认(探总大小)",
+                    Arrays.equals(Files.readAllBytes(dest2.toPath()), full)
+                            && reqLog.toString().contains(
+                                    "Range=bytes=" + full.length + "-"));
+            dest2.delete();
+
+            // 断一次自动续传重试:一次调用内下完,不用人再点
+            ModelDownload.retryBaseMs = 10;
+            reqLog.clear();
+            ModelDownload.download(base + "/flaky", dest2, "模型",
+                    full.length, false, null);
+            check("中断自动续传重试下完",
+                    Arrays.equals(Files.readAllBytes(dest2.toPath()), full)
+                            && reqLog.toString().contains("Range=bytes="));
+            dest2.delete();
+
+            // 并发下载同一文件:串行化,不互相截断拼错
+            Thread t1 = new Thread(() -> {
+                try {
+                    ModelDownload.download(base + "/full", dest2, "模型",
+                            full.length, false, null);
+                } catch (Exception e) { throw new RuntimeException(e); }
+            });
+            Thread t2 = new Thread(() -> {
+                try {
+                    ModelDownload.download(base + "/full", dest2, "模型",
+                            full.length, false, null);
+                } catch (Exception e) { throw new RuntimeException(e); }
+            });
+            t1.start(); t2.start(); t1.join(); t2.join();
+            check("并发下载串行不拼错",
+                    Arrays.equals(Files.readAllBytes(dest2.toPath()), full));
+            dest2.delete();
 
             // 下载中断(截断):.part 保留已下部分,下次续上
             ModelDownload.deletePart(dest2);
