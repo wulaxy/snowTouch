@@ -412,9 +412,12 @@ public class VoiceSegmentEarlyEndSelfTest {
         check("段数/空段/末段可信校验", ime.contains("VoiceSegmentCheck.trustStitch")
                 && ime.contains("earlySession.segmentCount()")
                 && ime.contains("tailPresent, tailText"));
-        check("不可信或空结果走整段兜底",
+        check("不可信或空结果走整段兜底(未裁剪原音频)",
                 ime.contains("!stitchOk || raw.isEmpty()")
-                        && ime.contains("raw = voice.transcribe(vad.samples, samples,"));
+                        && ime.contains("raw = voice.transcribe(samples, samples,"));
+        check("短句整句不分段拼接",
+                ime.contains("VoiceSegmentCheck.isShortUtterance(samples.length)")
+                        && ime.contains("短句整句 samples="));
         check("松手多录 300ms 收字尾", ime.contains("tailCapture")
                 && ime.contains("}, 300);"));
         check("日志不含识别文本内容",

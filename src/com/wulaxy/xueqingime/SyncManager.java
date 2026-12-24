@@ -220,14 +220,17 @@ public class SyncManager {
         List<ClipboardData.Tombstone> tombs =
                 ClipboardData.mergeTombstones(Prefs.tombstones(ctx),
                         ClipboardData.tombstonesFromJson(remote));
+        // 远端 JSON 只有云端副本:local=false,不冒充本机复制
+        List<ClipboardData.Entry> remoteEntries =
+                ClipboardData.fromSyncJson(remote);
+        List<ClipboardData.ImageEntry> remoteImages =
+                ClipboardData.imagesFromSyncJson(remote);
         List<ClipboardData.Entry> merged =
                 ClipboardData.mergeWithTombstones(Prefs.clipboard(ctx),
-                        ClipboardData.fromJson(remote), tombs,
-                        Prefs.clipMax(ctx));
+                        remoteEntries, tombs, Prefs.clipMax(ctx));
         List<ClipboardData.ImageEntry> mergedImages =
                 ClipboardData.mergeImagesWithTombstones(
-                        Prefs.clipImages(ctx),
-                        ClipboardData.imagesFromJson(remote), tombs);
+                        Prefs.clipImages(ctx), remoteImages, tombs);
         mergedImages = ClipboardData.pruneImages(mergedImages,
                 ClipboardData.IMAGE_MAX, Prefs.clipKeepDays(ctx),
                 System.currentTimeMillis(), Prefs.pinnedClips(ctx));
@@ -237,8 +240,7 @@ public class SyncManager {
                 ClipboardData.userWordsFromJson(remote)));
         // 云端图片:本地缺文件就下载(超 5MB 的不下),本地有就上传
         java.util.Set<String> remoteImageIds = new java.util.HashSet<>();
-        for (ClipboardData.ImageEntry e
-                : ClipboardData.imagesFromJson(remote)) {
+        for (ClipboardData.ImageEntry e : remoteImages) {
             remoteImageIds.add(e.id);
         }
         for (ClipboardData.ImageEntry e : mergedImages) {

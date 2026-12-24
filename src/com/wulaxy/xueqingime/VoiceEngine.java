@@ -32,20 +32,93 @@ public class VoiceEngine {
     private Vad vad;
     private int vadGen = -1;
     private long vadFailedLen = -1; // VAD 加载失败时的模型大小,换文件才重试
-    // 闲置释放:键盘/语音可能用到时预热,最后一次使用后 5 分钟没再动就
-    // 释放识别器/VAD/标点,省内存和电量;下次呼出键盘或长按说话会重建。
-    static final long IDLE_RELEASE_MS = 5 * 60 * 1000L;
+    // 闲置释放基线 30 分钟(0.0.70);0.0.71 起由「语音模型常驻」三档
+    // 决定实际闲置时长(0=不排闲置释放,30 分钟,5 分钟)。
+    // 系统内存压力时由 ImeService.onTrimMemory 主动释放,不无上限
+    // 常驻近 1GB 增强模型。策略见 VoiceWarmPolicy。
+    static final long IDLE_RELEASE_MS = VoiceWarmPolicy.IDLE_RELEASE_MS;
+    // 同进程内活着的引擎与录音守卫:设置页改档位/切换模型时立即生效。
+    private static volatile VoiceEngine liveEngine;
+    private static volatile java.util.function.BooleanSupplier recordingGuard;
+
+    public static void setRecordingGuard(
+            java.util.function.BooleanSupplier guard) {
+        recordingGuard = guard;
+    }
+
+    private static boolean isRecording() {
+        java.util.function.BooleanSupplier g = recordingGuard;
+        return g != null && g.getAsBoolean();
+    }
+
+    /**
+     * 设置页切换「语音模型常驻」档位后立即生效:取消旧定时器,
+     * 一直保留不放;30/5 分钟档按最后活动时间重排。录音中不放也不排,
+     * 录音结束会按当前档位重新安排。
+     */
+    public static void applyKeepPolicy() {
+        VoiceEngine e = liveEngine;
+        if (e == null) return;
+        synchronized (e) {
+            e.cancelIdleRelease();
+            if (isRecording()) return;
+            int keep = Prefs.voiceModelKeep(e.ctx);
+            if (keep == ImeSettings.VOICE_KEEP_ALWAYS) {
+                CrashLog.event(e.ctx, "voice-keep", "切换为一直保留");
+                return;
+            }
+            e.scheduleIdleRelease();
+            CrashLog.event(e.ctx, "voice-keep", "切换常驻档位=" + keep);
+        }
+    }
+
+    /** 切换识别模型时释放常驻模型(录音中不放),下次按需重建。 */
+    public static void onModelSwitched() {
+        VoiceEngine e = liveEngine;
+        if (e == null || isRecording()) return;
+        CrashLog.event(e.ctx, "voice-keep", "切换模型释放识别器");
+        e.release();
+    }
+
+    private final VoiceWarmPolicy.WarmGate warmGate =
+            new VoiceWarmPolicy.WarmGate();
+    private boolean firstRealDecodeDone; // 本代识别器是否已跑过真实解码
+    // ready=识别器建好且 dummy 热身(或真实解码)完成;释放/重建回未ready。
+    // 状态变化回调通知界面刷新空格波形颜色,不靠轮询。
+    public interface ReadyListener { void onReadyChanged(boolean ready); }
+    private final VoiceWarmPolicy.ReadyTracker readyTracker =
+            new VoiceWarmPolicy.ReadyTracker();
+    private volatile ReadyListener readyListener;
+
+    public void setReadyListener(ReadyListener listener) {
+        readyListener = listener;
+    }
+
+    public boolean isWarmedReady() { return readyTracker.isReady(); }
+
+    private void setWarmedReady(boolean ready) {
+        if (readyTracker.set(ready)) {
+            ReadyListener listener = readyListener;
+            if (listener != null) listener.onReadyChanged(ready);
+        }
+    }
     private android.os.Handler idleHandler;
     private volatile int releaseEpoch;
     private boolean prewarming;
+    private long lastActiveMs; // 最后一次语音使用/预热时间,算闲置剩余时长
     private final Runnable idleRelease;
 
     public VoiceEngine(Context ctx) {
         this.ctx = ctx.getApplicationContext();
         this.idleRelease = () -> {
+            if (isRecording() || !VoiceWarmPolicy.shouldReleaseOnIdle(
+                    Prefs.voiceModelKeep(ctx), false)) {
+                return; // 录音中或已改为一直保留:不放
+            }
             CrashLog.event(this.ctx, "voice-idle", "闲置释放识别器");
             release();
         };
+        liveEngine = this;
     }
 
     public boolean modelReady() {
@@ -136,38 +209,57 @@ public class VoiceEngine {
         release();
     }
 
-    /** 取消闲置释放(开始使用语音/键盘呼出时调用)。 */
+    /** 标记最后一次语音活动,供「闲置 N 分钟释放」按剩余时长计时。 */
+    private synchronized void markActive() {
+        lastActiveMs = System.currentTimeMillis();
+        cancelIdleRelease();
+    }
+
+    /** 取消闲置释放(开始使用语音/键盘呼出/释放时调用)。 */
     public synchronized void cancelIdleRelease() {
         if (idleHandler != null) idleHandler.removeCallbacks(idleRelease);
     }
 
-    /** 安排闲置释放(最后一次语音使用/预热后调用)。 */
+    /** 安排闲置释放(最后一次语音使用/预热后调用);一直保留/录音中不排。 */
     public synchronized void scheduleIdleRelease() {
         cancelIdleRelease();
+        int keep = Prefs.voiceModelKeep(ctx);
+        if (!VoiceWarmPolicy.shouldReleaseOnIdle(keep, isRecording())) return;
+        long idleMs = VoiceWarmPolicy.idleReleaseMs(keep);
+        long base = lastActiveMs > 0 ? lastActiveMs : System.currentTimeMillis();
+        long delay = Math.max(0L, idleMs - (System.currentTimeMillis() - base));
         if (idleHandler == null) {
             idleHandler = new android.os.Handler(
                     android.os.Looper.getMainLooper());
         }
-        idleHandler.postDelayed(idleRelease, IDLE_RELEASE_MS);
+        idleHandler.postDelayed(idleRelease, delay);
     }
 
     /** 后台预热: 提前建识别器/VAD/标点, 键盘呼出或长按说话时不用等加载。失败只记日志不崩。 */
     public void prewarm() {
         if (!modelReady()) return;
-        cancelIdleRelease();
+        markActive();
         synchronized (this) {
             if (prewarming) return;
             prewarming = true;
         }
         final int epoch = releaseEpoch;
         Thread prewarmThread = new Thread(() -> {
-            // 预热是后台重活,低优先级,别跟键盘呼出/词典加载抢 CPU
-            Thread.currentThread().setPriority(Thread.MIN_PRIORITY + 2);
+            // 预热延后 300ms 才启动(见 ImeService),首帧已出来;
+            // 用接近正常优先级尽快热完,旧版低优先级拖太久,用户
+            // 立刻长按说话时正好撞上没热完的识别器。
+            Thread.currentThread().setPriority(Thread.NORM_PRIORITY - 1);
             boolean ok = false;
             try {
                 CrashLog.event(ctx, "voice-prewarm",
                         "开始 tier=" + effectiveTier());
-                if (epoch == releaseEpoch) recognizer();
+                if (epoch == releaseEpoch) {
+                    recognizer();
+                    // 只建识别器不够:首次真实解码才触发 ONNX 图优化/
+                    // arena 扩容/线程池/模型页调入。新建后立刻跑一次
+                    // dummy decode 热透推理路径,已热不重复。
+                    warmUp(effectiveTier());
+                }
                 CrashLog.event(ctx, "voice-prewarm", "识别器就绪");
             } catch (Throwable e) {
                 CrashLog.write(ctx, "voice-prewarm", e);
@@ -190,6 +282,49 @@ public class VoiceEngine {
             ok = true;
         }, "voice-prewarm");
         prewarmThread.start();
+    }
+
+    /**
+     * dummy 热身:合成类语音短音频真跑一遍编码器+解码器,绕开
+     * 学习/热词/上屏,不记文本。只在识别器新建后跑一次(WarmGate
+     * 按 tier+模型代际去重);失败只记日志并放行下次重试,不崩。
+     * 全程持 VoiceEngine 锁与真实解码互斥(sherpa 识别器不保证
+     * 并发 decode 安全);录音采集不拿这把锁,不挡录音。
+     */
+    private void warmUp(int tier) {
+        synchronized (this) {
+            if (recognizer == null || recognizerTier != tier) return;
+            String key = tier + ":" + recognizerGen;
+            if (!warmGate.tryClaim(key)) {
+                CrashLog.event(ctx, "voice-warm",
+                        "已热跳过 tier=" + tier);
+                return;
+            }
+            long t0 = System.currentTimeMillis();
+            OfflineStream stream = null;
+            try {
+                float[] dummy = VoiceWarmPolicy.dummySamples();
+                stream = recognizer.createStream();
+                if (tier == VoiceTier.ENHANCED) {
+                    stream.setOption("hotwords", "");
+                }
+                stream.acceptWaveform(dummy, 16000);
+                recognizer.decode(stream);
+                String text = recognizer.getResult(stream).text;
+                setWarmedReady(true);
+                CrashLog.event(ctx, "voice-warm", "dummy热身完成 tier="
+                        + tier + " samples=" + dummy.length
+                        + " warmMs=" + (System.currentTimeMillis() - t0)
+                        + " textLen=" + (text == null ? 0 : text.length()));
+            } catch (Throwable e) {
+                warmGate.releaseClaim(key); // 失败不钉死,下次预热重试
+                CrashLog.write(ctx, "voice-warm", e);
+            } finally {
+                if (stream != null) {
+                    try { stream.release(); } catch (Throwable ignored) {}
+                }
+            }
+        }
     }
 
     private synchronized OfflineRecognizer recognizer() {
@@ -237,8 +372,11 @@ public class VoiceEngine {
             mc.provider = "cpu";
             mc.debug = false;
             CrashLog.event(ctx, "voice-asr", "建识别器 tier=" + tier);
+            setWarmedReady(false);
+            long buildT0 = System.currentTimeMillis();
             recognizer = new OfflineRecognizer(null, config);
-            CrashLog.event(ctx, "voice-asr", "识别器建好");
+            CrashLog.event(ctx, "voice-asr", "识别器建好 buildMs="
+                    + (System.currentTimeMillis() - buildT0));
             recognizerTier = tier;
             recognizerGen = Prefs.modelGeneration;
         }
@@ -277,7 +415,7 @@ public class VoiceEngine {
      * 才拒识,幻听守卫在识别后照旧。在后台线程调用。
      */
     public VoiceVad.Result processVad(float[] samples) {
-        cancelIdleRelease();
+        markActive();
         if (Prefs.vadReady(ctx)
                 && Prefs.vadFile(ctx).length() != vadFailedLen) {
             try {
@@ -369,7 +507,7 @@ public class VoiceEngine {
 
     public synchronized String transcribe(float[] samples, float[] original,
             String context, String cache) {
-        cancelIdleRelease();
+        markActive();
         java.util.Map<String, Integer> fixes =
                 Prefs.learnOn(ctx) ? Prefs.voiceFix(ctx) : null;
         String hotwords = effectiveTier() == VoiceTier.ENHANCED
@@ -409,6 +547,10 @@ public class VoiceEngine {
                 + " hotwords=" + hwCount);
         long t0 = System.currentTimeMillis();
         OfflineRecognizer rec = recognizer(tier);
+        long buildMs = System.currentTimeMillis() - t0;
+        // 真实解码本身就热透推理路径,标记已热,预热不再补 dummy
+        warmGate.tryClaim(tier + ":" + recognizerGen);
+        boolean firstReal = !firstRealDecodeDone;
         OfflineStream stream = rec.createStream();
         try {
             if (tier == VoiceTier.ENHANCED) {
@@ -420,8 +562,12 @@ public class VoiceEngine {
             rec.decode(stream);
             String text = rec.getResult(stream).text;
             text = text == null ? "" : text.trim();
+            firstRealDecodeDone = true;
+            setWarmedReady(true); // 真实解码跑完同样算热透
             CrashLog.event(ctx, "voice-asr", "解码完成 stage=" + stage
+                    + " buildMs=" + buildMs
                     + " decodeMs=" + (System.currentTimeMillis() - t0)
+                    + " firstReal=" + firstReal
                     + " textLen=" + text.length());
             return text;
         } finally {
@@ -435,6 +581,9 @@ public class VoiceEngine {
             recognizer = null;
             recognizerTier = -1;
         }
+        warmGate.reset();
+        firstRealDecodeDone = false;
+        setWarmedReady(false);
     }
 
     public synchronized void release() {
@@ -450,6 +599,15 @@ public class VoiceEngine {
             vad = null;
         }
         vadFailedLen = -1;
+        warmGate.reset();
+        firstRealDecodeDone = false;
+        setWarmedReady(false);
         VoicePunct.release();
+    }
+
+    /** 服务销毁:释放模型并清掉静态实例引用。 */
+    public void destroy() {
+        release();
+        if (liveEngine == this) liveEngine = null;
     }
 }

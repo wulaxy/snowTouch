@@ -234,9 +234,11 @@ public class ImeService extends InputMethodService {
     private boolean traditional;
     private SyncManager sync;
     private VoiceEngine voice;
+    private boolean voiceWarmedReady; // 主线程读:模型预热完成才 true
     private final Handler main = new Handler(Looper.getMainLooper());
-    // 语音预热延后:键盘刚呼出先让词典/界面跑,识别器建模是重活,
-    // 立刻预热会跟它们抢 CPU,键盘本身更慢。长按说话时仍立即预热。
+    // 语音预热延后 300ms:让键盘首帧/候选先出来,又不像旧版
+    // 1.2 秒那样用户立刻长按说话时撞上没热完的识别器。
+    // 长按说话时仍立即预热。
     private final Runnable delayedPrewarm = () -> {
         if (!isPasswordField() && voice != null && voice.modelReady()) {
             voice.prewarm();
@@ -532,6 +534,13 @@ public class ImeService extends InputMethodService {
         CrashLog.install(this);
         traditional = Prefs.traditional(this);
         voice = new VoiceEngine(this);
+        VoiceEngine.setRecordingGuard(() -> recording);
+        // 预热状态变化回调刷新空格波形:未录音时红=还没预热好,
+        // 热好恢复正常色。不轮询,状态变了才刷。
+        voice.setReadyListener(ready -> main.post(() -> {
+            voiceWarmedReady = ready;
+            refreshSpaceWaveform();
+        }));
         sync = new SyncManager(this);
         sync.setListener(() -> {
             if (engine != null) engine.setLearned(Prefs.learnOn(this)
@@ -620,11 +629,30 @@ public class ImeService extends InputMethodService {
         return (traditional && s2t != null) ? s2t.toTraditional(text) : text;
     }
 
+    /**
+     * 系统内存压力:闲置释放延到 30 分钟后,靠这里兜底——前台
+     * 告急或进程进后台就主动释放识别器,不无上限常驻近 1GB
+     * 增强模型;收键盘的 TRIM_UI_HIDDEN 不放(见 VoiceWarmPolicy)。
+     * 录音中不放,免得打断正在说的话。
+     */
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        try {
+            if (voice != null && !recording
+                    && VoiceWarmPolicy.shouldReleaseOnTrim(level)) {
+                CrashLog.event(this, "voice-trim",
+                        "内存压力释放识别器 level=" + level);
+                voice.release();
+            }
+        } catch (Throwable ignored) {}
+    }
+
     @Override
     public void onDestroy() {
         try { stopRecording(false); } catch (Throwable ignored) {}
         if (sync != null) sync.stop();
-        if (voice != null) voice.release();
+        if (voice != null) voice.destroy();
         super.onDestroy();
     }
 
@@ -694,9 +722,11 @@ public class ImeService extends InputMethodService {
         super.onWindowShown();
         try {
             applyFloatingWindow(); // 系统每次显示可能重置窗口属性
-            // 预热延后 1.2 秒:先让键盘/词典起来,不抢呼出那一下
+            refreshSpaceWaveform();
+            // 预热延后 300ms:先让键盘首帧出来,不抢呼出那一下
             main.removeCallbacks(delayedPrewarm);
-            main.postDelayed(delayedPrewarm, 1200);
+            main.postDelayed(delayedPrewarm,
+                    VoiceWarmPolicy.PREWARM_DELAY_MS);
         } catch (Throwable t) {
             CrashLog.write(this, "window-shown", t);
         }
@@ -757,7 +787,8 @@ public class ImeService extends InputMethodService {
             sync.captureCurrent(); // 后台读不到,打开键盘补读刚复制的
             sync.pullIfStale();
             main.removeCallbacks(delayedPrewarm);
-            main.postDelayed(delayedPrewarm, 1200);
+            main.postDelayed(delayedPrewarm,
+                    VoiceWarmPolicy.PREWARM_DELAY_MS);
         }
     }
 
@@ -1917,6 +1948,9 @@ public class ImeService extends InputMethodService {
         spaceKey = new KeyView("", "", false); // 豆包截图空格中央波形,长按说话不变
         spaceKey.space = true;
         spaceKey.longPressVoice = true;
+        spaceKey.warmAlert = VoiceWarmPolicy.waveformRed(recording,
+                voice != null && voice.modelReady(), voiceWarmedReady,
+                false);
         spaceKey.setOnKey((id, gesture) -> onSpaceKey(gesture));
         row.addView(spaceKey, keyParams(2.82f));
 
@@ -2145,6 +2179,7 @@ public class ImeService extends InputMethodService {
         ClipItem(ClipboardData.ImageEntry i) { text = null; image = i; }
 
         long ts() { return text != null ? text.ts : image.ts; }
+        boolean local() { return text != null ? text.local : image.local; }
         boolean cloud() { return text != null ? text.cloud : image.cloud; }
         boolean pending() {
             return text != null ? (text.cloud && !text.synced)
@@ -2162,11 +2197,16 @@ public class ImeService extends InputMethodService {
         clipboardList.removeAllViews();
         List<ClipItem> local = new ArrayList<>();
         List<ClipItem> cloud = new ArrayList<>();
+        // local 与 cloud 独立:本机上传的条目两边都显示,不是搬走
         for (ClipboardData.Entry e : Prefs.clipboard(this)) {
-            (e.cloud ? cloud : local).add(new ClipItem(e));
+            ClipItem item = new ClipItem(e);
+            if (e.local) local.add(item);
+            if (e.cloud) cloud.add(item);
         }
         for (ClipboardData.ImageEntry e : Prefs.clipImages(this)) {
-            (e.cloud ? cloud : local).add(new ClipItem(e));
+            ClipItem item = new ClipItem(e);
+            if (e.local) local.add(item);
+            if (e.cloud) cloud.add(item);
         }
         refreshClipTabs(local.size(), cloud.size());
         List<ClipItem> entries = clipCloudTab ? cloud : local;
@@ -2584,11 +2624,15 @@ public class ImeService extends InputMethodService {
                 moveClipOutOfCloud(item);
             }));
         }
-        box.addView(clipActionRow("删除", DANGER, v -> {
+        // 同时有本地+云端副本时,「删除」只删本地这份,云端不动
+        boolean both = item.local() && item.cloud();
+        box.addView(clipActionRow(both ? "删除本地(云端保留)" : "删除",
+                DANGER, v -> {
             deleteClip(item);
             clipActionOverlay.setVisibility(View.GONE);
             refreshClipboardList();
-            setStatus("已删除");
+            setStatus(both ? "已删本地副本,云端保留"
+                    : item.cloud() ? "已删云端副本" : "已删除");
         }));
         box.addView(clipActionRow("取消", MUTED,
                 v -> clipActionOverlay.setVisibility(View.GONE)));
@@ -2623,13 +2667,13 @@ public class ImeService extends InputMethodService {
             }
             Prefs.saveClipImages(this, all);
         }
-        clipCloudTab = true; // 上传完切到云端页签,看见它进去了
+        // 留在当前页签:本地这条还在,云端也多一份,不是搬走
         refreshClipboardList();
         if (Prefs.webdavConfigured(this)) {
-            setStatus("待上传,同步中");
+            setStatus("已上传云端,本地保留 · 同步中");
             sync.syncCloudSoon();
         } else {
-            setStatus("待上传,填坚果云账号后同步");
+            setStatus("已标记上传,本地保留 · 填账号后同步");
         }
     }
 
@@ -2660,6 +2704,28 @@ public class ImeService extends InputMethodService {
     }
 
     private void deleteClip(ClipItem item) {
+        if (item.local() && item.cloud()) {
+            // 只删本地这份:云端副本不动,不写墓碑、不推同步,
+            // 图片文件也不能删(云端副本还要显示/上传)
+            if (item.text != null) {
+                List<ClipboardData.Entry> all = new ArrayList<>();
+                for (ClipboardData.Entry x : Prefs.clipboard(this)) {
+                    all.add(x.text.equals(item.text.text)
+                            ? x.removeLocal() : x);
+                }
+                Prefs.saveClipboard(this, all);
+            } else {
+                List<ClipboardData.ImageEntry> all = new ArrayList<>();
+                for (ClipboardData.ImageEntry x : Prefs.clipImages(this)) {
+                    all.add(x.id.equals(item.image.id)
+                            ? x.removeLocal() : x);
+                }
+                Prefs.saveClipImages(this, all);
+            }
+            Prefs.setClipPinned(this, item.key(), false);
+            return;
+        }
+        // 纯本地直接删;纯云端写墓碑并删云端副本,其他设备本地副本仍保留
         if (item.cloud()) {
             Prefs.addTombstone(this, item.text != null
                     ? item.text.text : "img:" + item.image.fileName());
@@ -5298,8 +5364,7 @@ public class ImeService extends InputMethodService {
             updateCandidates();
             return;
         }
-        String key = Prefs.polishKey(this);
-        if (key == null || key.trim().isEmpty()) {
+        if (!VoicePolish.hasUsableProvider(Prefs.polishProviders(this))) {
             voiceNotice = "还没填 API Key";
             voiceNoticeSettings = true;
             polishPreview = null;
@@ -5351,14 +5416,19 @@ public class ImeService extends InputMethodService {
         voiceNotice = null;
         voiceNoticeSettings = false;
         updateCandidates();
-        final String base = Prefs.polishBase(this);
-        final String model = Prefs.polishModel(this);
-        final String key = Prefs.polishKey(this);
+        final java.util.List<VoicePolish.Provider> providers =
+                Prefs.polishProviders(this);
         final String prompt = Prefs.polishPrompt(this);
         new Thread(() -> {
             try {
+                // 多套依次故障转移;全挂抛错走下面保留原文
                 String corrected = maybeTraditional(
-                        VoicePolish.correct(base, model, key, prompt, original));
+                        VoicePolish.correctWithFailover(providers, prompt,
+                                original,
+                                (name, status, ms) -> CrashLog.event(this,
+                                        "voice-polish",
+                                        name + " " + status + " ms=" + ms))
+                                .text);
                 main.post(() -> {
                     if (!polishTracker.isCurrent(version)) return; // 旧结果丢弃
                     polishBusy = false;
@@ -5757,6 +5827,7 @@ public class ImeService extends InputMethodService {
         if (spaceKey != null) {
             spaceKey.active = true;
             spaceKey.recordAlert = recordCancelArmed;
+            spaceKey.warmAlert = false; // 录音中红只表示取消区
             spaceKey.invalidate();
         }
         if (recordBubble == null) return;
@@ -5871,6 +5942,19 @@ public class ImeService extends InputMethodService {
         }, 2600);
     }
 
+    /**
+     * 空格波形颜色:未录音红=预热中,录音中红只表示取消区
+     * (recordAlert 单独管),没下模型不红。见 VoiceWarmPolicy。
+     * 长按说话不因未 ready 被拦,照常录音,解码等热身完成。
+     */
+    private void refreshSpaceWaveform() {
+        if (spaceKey == null) return;
+        spaceKey.warmAlert = !recording && VoiceWarmPolicy.waveformRed(
+                recording, voice != null && voice.modelReady(),
+                voiceWarmedReady, spaceKey.recordAlert);
+        spaceKey.invalidate();
+    }
+
     private void clearRecordUi() {
         main.removeCallbacks(recordTicker);
         recordCancelArmed = false;
@@ -5880,6 +5964,7 @@ public class ImeService extends InputMethodService {
             spaceKey.recordAlert = false;
             spaceKey.invalidate();
         }
+        refreshSpaceWaveform(); // 录音结束回未录音态:没热好仍红
     }
 
     private void cancelRecording() {
@@ -5982,13 +6067,20 @@ public class ImeService extends InputMethodService {
                     });
                     return;
                 }
-                // 先收尾后台分段:等已切出的完整段识别完(只取结果,不上屏);
-                // 最后一截留到松手后识别
+                // 短句整句识别:8 秒以内不分段拼接,整段一次送识别
+                // 保上下文(分段独立解码没语境,短句错字明显);
+                // 后台已切出的段结果直接丢弃,不等它跑完。
+                // 长句才收尾后台分段:等已切出的完整段识别完
+                // (只取结果,不上屏),最后一截留到松手后识别。
+                boolean shortWhole =
+                        VoiceSegmentCheck.isShortUtterance(samples.length);
                 float[] tail = null;
                 List<String> done = new ArrayList<>();
                 int expectedSegments = 0;
                 boolean earlyComplete = true;
-                if (earlySession != null) {
+                if (earlySession != null && shortWhole) {
+                    earlySession.cancel();
+                } else if (earlySession != null) {
                     tail = earlySession.finish();
                     earlySession.awaitCompleted(EARLY_AWAIT_MS);
                     earlyComplete = earlySession.isComplete();
@@ -6020,7 +6112,19 @@ public class ImeService extends InputMethodService {
                     });
                     return;
                 }
-                // 已完成分段 + 松手后只识别最后一截,再按标点/空格规则拼接
+                String raw;
+                if (shortWhole) {
+                    // 短句整句:未裁剪原音频一次送识别,头尾轻声字
+                    // 和整句上下文都在;VAD 只做拒识守卫,不裁音频
+                    long sw0 = System.currentTimeMillis();
+                    raw = voice.transcribe(samples, samples,
+                            voiceContext, voiceCache);
+                    CrashLog.event(this, "voice-asr", "短句整句 samples="
+                            + samples.length
+                            + " decodeMs=" + (System.currentTimeMillis() - sw0)
+                            + " textLen=" + raw.length());
+                } else {
+                // 长句:已完成分段 + 松手后只识别最后一截,再拼接
                 List<String> parts = new ArrayList<>();
                 for (String s : done) {
                     if (s != null && !s.isEmpty()) parts.add(s);
@@ -6045,7 +6149,7 @@ public class ImeService extends InputMethodService {
                         || VoiceSegmentCheck.trustStitch(done, expectedSegments,
                                 earlyComplete, earlySession.isCancelled(),
                                 tailPresent, tailText);
-                String raw = stitchOk ? VoiceStitch.join(parts) : "";
+                raw = stitchOk ? VoiceStitch.join(parts) : "";
                 long stitchMs = System.currentTimeMillis() - t0;
                 CrashLog.event(this, "voice-asr", "分段完成 done=" + done.size()
                         + " expected=" + expectedSegments
@@ -6055,13 +6159,16 @@ public class ImeService extends InputMethodService {
                         + " earlyMs=" + earlyMs + " stitchMs=" + stitchMs
                         + " textLen=" + raw.length());
                 if (!stitchOk || raw.isEmpty()) {
-                    // 分段缺段/空段/没出字:整段兜底识别,不丢内容
+                    // 分段缺段/空段/没出字:整段兜底识别,不丢内容;
+                    // 用未裁剪原音频,不用 VAD 裁过的 vad.samples,
+                    // 免得兜底又把轻声头尾裁掉
                     long fb0 = System.currentTimeMillis();
-                    raw = voice.transcribe(vad.samples, samples,
+                    raw = voice.transcribe(samples, samples,
                             voiceContext, voiceCache);
                     CrashLog.event(this, "voice-asr", "整段兜底 decodeMs="
                             + (System.currentTimeMillis() - fb0)
                             + " textLen=" + raw.length());
+                }
                 }
                 CrashLog.event(this, "voice-asr",
                         "识别完成 textLen=" + raw.length());
@@ -7330,7 +7437,8 @@ public class ImeService extends InputMethodService {
         boolean repeat;
         boolean clearSwipe; // 退格:长按后上下滑清光标前/后全部
         boolean active;
-        boolean recordAlert; // 空格录音取消区:字变红
+        boolean recordAlert; // 空格录音取消区:波形变红(只录音中)
+        boolean warmAlert;   // 空格波形变红:模型还没预热好(只未录音)
         int bubbleColor; // 气泡可见时衍生到空格的底色,0=无气泡恢复白键
         boolean accent; // 动作键(换行):蓝底白字
         boolean space;  // 空格:白底胶囊
@@ -7478,7 +7586,7 @@ public class ImeService extends InputMethodService {
             if (label.isEmpty()) {
                 // 空格键:豆包截图中央波形(自绘竖条,不靠字形);
                 // 录音状态在上方气泡里,键面不重复显示文字
-                paint.setColor(recordAlert ? DANGER : MUTED);
+                paint.setColor(recordAlert || warmAlert ? DANGER : MUTED);
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(dp(2.2f));
                 paint.setStrokeCap(Paint.Cap.ROUND);

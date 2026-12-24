@@ -441,11 +441,42 @@ public final class Prefs {
 
     public static void savePolish(Context c, String base, String model,
                                   String key, String prompt) {
+        // 旧单套入口保留:同步成列表第一套,免得两处配置打架
+        savePolishProviders(c,
+                VoicePolish.migrateLegacy(base, model, key), prompt);
+    }
+
+    /** 纠错服务列表:没存过列表就把旧单套迁移成第一套,Key 不丢。 */
+    public static java.util.List<VoicePolish.Provider> polishProviders(
+            Context c) {
+        String raw = sp(c).getString("polish_providers", null);
+        if (raw != null) {
+            java.util.List<VoicePolish.Provider> list =
+                    VoicePolish.providersFromJson(raw);
+            if (!list.isEmpty()) return list;
+        }
+        return VoicePolish.migrateLegacy(
+                sp(c).getString("polish_base", VoicePolish.DEFAULT_BASE),
+                sp(c).getString("polish_model", ""),
+                sp(c).getString("polish_key", ""));
+    }
+
+    /** 存列表+提示词;旧单套字段同步第一套,降级旧版/旧备份还能用。 */
+    public static void savePolishProviders(Context c,
+            java.util.List<VoicePolish.Provider> providers, String prompt) {
+        java.util.List<VoicePolish.Provider> list =
+                providers == null || providers.isEmpty()
+                        ? VoicePolish.migrateLegacy("", "", "")
+                        : providers;
+        VoicePolish.Provider first = list.get(0);
         sp(c).edit()
-                .putString("polish_base", base == null ? "" : base.trim())
-                .putString("polish_model", model == null ? "" : model.trim())
-                .putString("polish_key", key == null ? "" : key.trim())
-                .putString("polish_prompt", prompt == null ? "" : prompt.trim())
+                .putString("polish_providers",
+                        VoicePolish.providersToJson(list))
+                .putString("polish_base", first.base)
+                .putString("polish_model", first.model)
+                .putString("polish_key", first.key)
+                .putString("polish_prompt",
+                        prompt == null ? "" : prompt.trim())
                 .apply();
     }
 
@@ -488,7 +519,7 @@ public final class Prefs {
             "float_x_port", "float_x_land", "float_bottom_port",
             "float_bottom_land", "float_width_idx", "app_content_mode",
             "theme_id", "theme_material", "emoji_sort", "symbol_sort",
-            "voice_tier"};
+            "voice_tier", "voice_model_keep"};
 
     public static String exportBackup(Context c) {
         java.util.Map<String, Object> root = new java.util.LinkedHashMap<>();
@@ -508,6 +539,10 @@ public final class Prefs {
         settings.put("dav_base", webdavBase(c));
         settings.put("dav_user", webdavUser(c));
         settings.put("dav_pass", webdavPassword(c));
+        // 纠错多套列表整表进备份(含每套 Key,明文提醒沿用);
+        // 旧单套字段同步第一套,旧版恢复这份备份也能用第一套
+        settings.put("polish_providers",
+                VoicePolish.providersToObject(polishProviders(c)));
         settings.put("polish_base", polishBase(c));
         settings.put("polish_model", polishModel(c));
         settings.put("polish_key", polishKey(c));
@@ -549,6 +584,9 @@ public final class Prefs {
         if (!"xueqing-ime".equals(root.get("app"))) {
             throw new IllegalArgumentException("不是雪Touch的备份文件");
         }
+        java.util.List<VoicePolish.Provider> currentProviders =
+                polishProviders(c);
+        String currentPrompt = polishPrompt(c);
         SharedPreferences.Editor ed = sp(c).edit();
         Object settingsObj = root.get("settings");
         if (settingsObj instanceof java.util.Map) {
@@ -581,7 +619,37 @@ public final class Prefs {
                 }
             }
         }
+        // 旧备份没有「语音模型常驻」这一项时恢复默认一直保留,
+        // 不让本机残留的 30/5 分钟档被误当成备份里的设置。
+        Object keepObj = settingsObj instanceof java.util.Map
+                ? ((java.util.Map<?, ?>) settingsObj).get("voice_model_keep")
+                : null;
+        if (!(keepObj instanceof Number)) {
+            ed.putInt("voice_model_keep", ImeSettings.VOICE_KEEP_DEFAULT);
+        }
         ed.apply();
+        VoiceEngine.applyKeepPolicy(); // 恢复后立即按新档位生效
+        if (settingsObj instanceof java.util.Map) {
+            // 新备份整表恢复列表;旧备份从单套字段迁移,空 Key 不抹本机
+            java.util.Map<?, ?> settingsMap =
+                    (java.util.Map<?, ?>) settingsObj;
+            Object legacyBase = settingsMap.get("polish_base");
+            Object legacyModel = settingsMap.get("polish_model");
+            Object legacyKey = settingsMap.get("polish_key");
+            Object legacyPrompt = settingsMap.get("polish_prompt");
+            java.util.List<VoicePolish.Provider> resolved =
+                    VoicePolish.resolveBackupProviders(currentProviders,
+                            settingsMap.get("polish_providers"),
+                            legacyBase instanceof String
+                                    ? (String) legacyBase : polishBase(c),
+                            legacyModel instanceof String
+                                    ? (String) legacyModel : polishModel(c),
+                            legacyKey instanceof String
+                                    ? (String) legacyKey : "");
+            savePolishProviders(c, resolved,
+                    legacyPrompt instanceof String
+                            ? (String) legacyPrompt : currentPrompt);
+        }
         if (root.get("recentEmoji") instanceof String) {
             // 最近表情合并:备份的在前,本机独有的接后面,不整表覆盖
             java.util.List<String> mergedRecent = new java.util.ArrayList<>();
@@ -675,14 +743,18 @@ public final class Prefs {
             sp(c).edit().putString("clip_use", Json.stringify(out)).apply();
         }
         boolean hasKey = settingsObj instanceof java.util.Map
-                && ((java.util.Map<?, ?>) settingsObj).get("polish_key")
-                        instanceof String
-                && !((String) ((java.util.Map<?, ?>) settingsObj)
-                        .get("polish_key")).isEmpty();
+                && (VoicePolish.hasAnyKey(VoicePolish.providersFromObject(
+                        ((java.util.Map<?, ?>) settingsObj)
+                                .get("polish_providers")))
+                        || (((java.util.Map<?, ?>) settingsObj)
+                                .get("polish_key") instanceof String
+                                && !((String) ((java.util.Map<?, ?>)
+                                        settingsObj).get("polish_key"))
+                                        .isEmpty()));
         return "完全体恢复完成:设置、学习、短语、表情统计已恢复,"
                 + "剪贴板本地 " + localClips + " 条+云端 " + clips
                 + " 条按条合并;" + (hasKey
-                        ? "纠错 API Key 已随备份恢复。"
+                        ? "纠错服务列表与 API Key 已随备份恢复。"
                         : "这份备份没有纠错 API Key,本机已填的没动。");
     }
 
@@ -840,6 +912,17 @@ public final class Prefs {
 
     public static void setVoiceTier(Context c, int tier) {
         sp(c).edit().putInt("voice_tier", VoiceTier.clamp(tier)).apply();
+    }
+
+    /** 语音模型常驻档位:0 一直保留(默认) / 1 闲置30分钟 / 2 闲置5分钟。 */
+    public static int voiceModelKeep(Context c) {
+        return ImeSettings.clampVoiceKeep(
+                sp(c).getInt("voice_model_keep", ImeSettings.VOICE_KEEP_DEFAULT));
+    }
+
+    public static void setVoiceModelKeep(Context c, int mode) {
+        sp(c).edit().putInt("voice_model_keep",
+                ImeSettings.clampVoiceKeep(mode)).apply();
     }
 
     public static File funDir(Context c) {

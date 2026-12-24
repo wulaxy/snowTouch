@@ -36,6 +36,12 @@ public class SettingsSelfTest {
         check("候选排序副标题与档位一一对应",
                 ImeSettings.CAND_SORT_SUBS.length
                         == ImeSettings.CAND_SORT_LABELS.length);
+        eq("语音模型常驻默认一直保留", ImeSettings.VOICE_KEEP_DEFAULT,
+                ImeSettings.VOICE_KEEP_ALWAYS);
+        eq("一直保留不排闲置释放", ImeSettings.voiceKeepIdleMs(0), 0L);
+        eq("闲置30分钟档", ImeSettings.voiceKeepIdleMs(1), 30 * 60 * 1000L);
+        eq("闲置5分钟档", ImeSettings.voiceKeepIdleMs(2), 5 * 60 * 1000L);
+        eq("常驻档位怪值钳制", ImeSettings.clampVoiceKeep(99), 2);
 
         // 英文自动大写
         check("空输入大写", ImeSettings.shouldCapitalize(null));

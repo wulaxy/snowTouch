@@ -11,6 +11,9 @@ def localPropsFile = rootProject.file('local.properties')
 if (localPropsFile.exists()) {
     localPropsFile.withInputStream { localProps.load(it) }
 }
+// debug.keystore 只在本地(不进仓库);没有它时不挂自定义签名,
+// AGP 用默认调试签名,克隆仓库也能编译。
+def localDebugKeystore = rootProject.file('debug.keystore')
 
 android {
     namespace 'com.wulaxy.xueqingime'
@@ -23,8 +26,8 @@ android {
         minSdk 26
         targetSdk 35
         // 版本只在这里改;AndroidManifest 里不再写 package/version/uses-sdk。
-        versionCode 67
-        versionName '0.0.67'
+        versionCode 72
+        versionName '0.0.72'
         // 原生库只有 arm64-v8a(sherpa),别打包出空的其它 ABI 目录。
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -44,22 +47,24 @@ android {
     signingConfigs {
         // 与手工构建同一把 debug.keystore,装机覆盖升级不断签名。
         debug {
-            storeFile file('debug.keystore')
-            storePassword localProps.getProperty('snowtouch.storePassword', '')
-            keyAlias 'androiddebugkey'
-            keyPassword localProps.getProperty('snowtouch.keyPassword', '')
-            // 手工 apksigner 实际是 v2+v3(v1 因 minSdk 26 没启用);
-            // 显式对齐,同证书同签名形态,覆盖安装不断。
-            enableV1Signing true
-            enableV2Signing true
-            enableV3Signing true
-            enableV4Signing false
+            if (localDebugKeystore.exists()) {
+                storeFile localDebugKeystore
+                storePassword localProps.getProperty('snowtouch.storePassword', '')
+                keyAlias 'androiddebugkey'
+                keyPassword localProps.getProperty('snowtouch.keyPassword', '')
+                // 手工 apksigner 实际是 v2+v3(v1 因 minSdk 26 没启用);
+                // 显式对齐,同证书同签名形态,覆盖安装不断。
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+                enableV4Signing false
+            }
         }
     }
 
     buildTypes {
         debug {
-            signingConfig signingConfigs.debug
+            if (localDebugKeystore.exists()) signingConfig signingConfigs.debug
             // 手工包 manifest 没写 debuggable,默认不可调试;
             // 保持一致,别因为换 Gradle 就把包变成可 run-as。
             debuggable false
@@ -72,7 +77,7 @@ android {
         release {
             // 还没有正式签名,release 暂同 debug 签名且不混淆,
             // 与手工包行为一致;真发版再议。
-            signingConfig signingConfigs.debug
+            if (localDebugKeystore.exists()) signingConfig signingConfigs.debug
             minifyEnabled false
             shrinkResources false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'),

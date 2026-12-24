@@ -18,6 +18,14 @@ import java.util.Map;
  * 远端(待上传/待同步删除),推成功才置 true,多设备状态一致。
  * 删除/移出云端写墓碑:其他设备同步后云端副本消失,本地已有
  * 副本的降回本地保留(不删本地),没副本的不再被远端带回来。
+ *
+ * 0.0.72:local 与 cloud 独立——
+ * local=true,cloud=false=本机复制(只进本地页签,不同步);
+ * local=true,cloud=true=本机上传(本地页签和云端页签都显示,复制不是搬走);
+ * local=false,cloud=true=云端副本(他机同步来的或本机删了本地副本的,
+ * 只进云端页签,不冒充本机复制)。
+ * 旧数据/旧备份没有 local 字段时按 local=true 迁移(原来的 cloud=true
+ * 都是本机上传的),坚果云 syncOnly 报文不写 local,读回来一律 local=false。
  */
 public final class ClipboardData {
     public static final int MAX = 50;
@@ -33,6 +41,8 @@ public final class ClipboardData {
         public final String text;
         public final long ts;
         public final String device;
+        /** 本机是否还留着这份副本(与 cloud 独立)。 */
+        public final boolean local;
         public final boolean cloud;
         public final long cloudTs;
         public final boolean synced;
@@ -41,28 +51,46 @@ public final class ClipboardData {
             this(text, ts, device, false);
         }
 
+        /** 兼容旧构造:本机副本 local=true,cloud 独立。 */
         public Entry(String text, long ts, String device, boolean cloud) {
             this(text, ts, device, cloud, cloud ? ts : 0, cloud);
         }
 
         public Entry(String text, long ts, String device, boolean cloud,
                      long cloudTs, boolean synced) {
+            this(text, ts, device, cloud, true, cloudTs, synced);
+        }
+
+        public Entry(String text, long ts, String device, boolean cloud,
+                     boolean local, long cloudTs, boolean synced) {
             this.text = text;
             this.ts = ts;
             this.device = device == null ? "" : device;
+            // 不在云端就必然是本地副本,不产生两标志都 false 的幽灵条目
+            this.local = local || !cloud;
             this.cloud = cloud;
             this.cloudTs = cloudTs;
             this.synced = cloud && synced;
         }
 
-        /** 手动上传/移出:云端状态变更,待推远端(synced=false)。 */
+        /** 手动上传/移出:云端状态变更,待推远端(synced=false),本地副本保留。 */
         public Entry withCloud(boolean c, long now) {
             return new Entry(text, c ? Math.max(ts, now) : ts, device, c,
-                    now, false);
+                    true, now, false);
+        }
+
+        /** 只删本地这份:云端副本不动,不写墓碑、不推同步。 */
+        public Entry removeLocal() {
+            return cloud ? new Entry(text, ts, device, true, false,
+                    cloudTs, synced) : this;
+        }
+
+        public Entry withLocal(boolean l) {
+            return new Entry(text, ts, device, cloud, l, cloudTs, synced);
         }
 
         public Entry withSynced(boolean s) {
-            return new Entry(text, ts, device, cloud, cloudTs, s);
+            return new Entry(text, ts, device, cloud, local, cloudTs, s);
         }
     }
 
@@ -72,6 +100,8 @@ public final class ClipboardData {
         public final String mime;
         public final long ts;
         public final String device;
+        /** 本机是否还留着这份副本(与 cloud 独立)。 */
+        public final boolean local;
         public final boolean cloud;
         public final int width;
         public final int height;
@@ -88,10 +118,18 @@ public final class ClipboardData {
         public ImageEntry(String id, String mime, long ts, String device,
                           boolean cloud, int width, int height, long bytes,
                           long cloudTs, boolean synced) {
+            this(id, mime, ts, device, cloud, true, width, height, bytes,
+                    cloudTs, synced);
+        }
+
+        public ImageEntry(String id, String mime, long ts, String device,
+                          boolean cloud, boolean local, int width, int height,
+                          long bytes, long cloudTs, boolean synced) {
             this.id = id == null ? "" : id;
             this.mime = mime == null || mime.isEmpty() ? "image/png" : mime;
             this.ts = ts;
             this.device = device == null ? "" : device;
+            this.local = local || !cloud;
             this.cloud = cloud;
             this.width = width;
             this.height = height;
@@ -100,13 +138,25 @@ public final class ClipboardData {
             this.synced = cloud && synced;
         }
 
+        /** 手动上传/移出:云端状态变更,待推远端(synced=false),本地副本保留。 */
         public ImageEntry withCloud(boolean c, long now) {
             return new ImageEntry(id, mime, c ? Math.max(ts, now) : ts,
-                    device, c, width, height, bytes, now, false);
+                    device, c, true, width, height, bytes, now, false);
+        }
+
+        /** 只删本地这份:云端副本和图片文件都不动。 */
+        public ImageEntry removeLocal() {
+            return cloud ? new ImageEntry(id, mime, ts, device, true, false,
+                    width, height, bytes, cloudTs, synced) : this;
+        }
+
+        public ImageEntry withLocal(boolean l) {
+            return new ImageEntry(id, mime, ts, device, cloud, l, width,
+                    height, bytes, cloudTs, synced);
         }
 
         public ImageEntry withSynced(boolean s) {
-            return new ImageEntry(id, mime, ts, device, cloud, width,
+            return new ImageEntry(id, mime, ts, device, cloud, local, width,
                     height, bytes, cloudTs, s);
         }
 
@@ -193,6 +243,9 @@ public final class ClipboardData {
                     Entry state = e.cloudTs > old.cloudTs ? e : old;
                     boolean cloud = e.cloudTs == old.cloudTs
                             ? (old.cloud || e.cloud) : state.cloud;
+                    // 本地副本只要任一侧有就留着;他机云端条目 local=false
+                    // 不会把本机已有本地副本顶掉,也不会凭空生成本地副本
+                    boolean local = old.local || e.local;
                     // 已同步只认推上过当前 cloudTs 版本的副本:
                     // 墓碑后重新上传 cloudTs 更新,旧副本的 synced 不算
                     long stateTs = Math.max(old.cloudTs, e.cloudTs);
@@ -200,7 +253,7 @@ public final class ClipboardData {
                             && old.cloudTs >= stateTs)
                             || (e.cloud && e.synced && e.cloudTs >= stateTs));
                     byText.put(e.text, new Entry(newer.text, newer.ts,
-                            newer.device, cloud,
+                            newer.device, cloud, local,
                             Math.max(old.cloudTs, e.cloudTs), synced));
                 }
             }
@@ -222,7 +275,9 @@ public final class ClipboardData {
         Map<String, Long> tomb = tombMap(tombs);
         java.util.Set<String> localTexts = new java.util.HashSet<>();
         if (local != null) {
-            for (Entry e : local) if (e != null) localTexts.add(e.text);
+            for (Entry e : local) {
+                if (e != null && e.local) localTexts.add(e.text);
+            }
         }
         List<Entry> merged = merge(local, remote, Integer.MAX_VALUE);
         List<Entry> out = new ArrayList<>();
@@ -231,10 +286,11 @@ public final class ClipboardData {
             // 墓碑只压云端状态(cloudTs),重新复制刷 ts 不复活;
             // 墓碑后重新手动上传(cloudTs 更新)才复活。
             if (t != null && e.cloud && e.cloudTs <= t) {
-                // 本地已有副本:降回本地保留,不删本地;没有就不带回来
+                // 墓碑只压云端副本:本地已有副本降回本地保留,不删本地;
+                // 没有本地副本就不带回来(也不把云端副本变成新本地条目)
                 if (localTexts.contains(e.text)) {
                     out.add(new Entry(e.text, e.ts, e.device, false,
-                            t, false));
+                            true, t, false));
                 }
                 continue;
             }
@@ -277,12 +333,13 @@ public final class ClipboardData {
                     ImageEntry state = e.cloudTs > old.cloudTs ? e : old;
                     boolean cloud = e.cloudTs == old.cloudTs
                             ? (old.cloud || e.cloud) : state.cloud;
+                    boolean local = old.local || e.local;
                     long stateTs = Math.max(old.cloudTs, e.cloudTs);
                     boolean synced = cloud && ((old.cloud && old.synced
                             && old.cloudTs >= stateTs)
                             || (e.cloud && e.synced && e.cloudTs >= stateTs));
                     byId.put(e.id, new ImageEntry(newer.id, newer.mime,
-                            newer.ts, newer.device, cloud,
+                            newer.ts, newer.device, cloud, local,
                             Math.max(old.width, e.width),
                             Math.max(old.height, e.height),
                             Math.max(old.bytes, e.bytes),
@@ -301,7 +358,9 @@ public final class ClipboardData {
         Map<String, Long> tomb = tombMap(tombs);
         java.util.Set<String> localIds = new java.util.HashSet<>();
         if (local != null) {
-            for (ImageEntry e : local) if (e != null) localIds.add(e.id);
+            for (ImageEntry e : local) {
+                if (e != null && e.local) localIds.add(e.id);
+            }
         }
         List<ImageEntry> out = new ArrayList<>();
         for (ImageEntry e : mergeImages(local, remote)) {
@@ -310,7 +369,7 @@ public final class ClipboardData {
             if (t != null && e.cloud && e.cloudTs <= t) {
                 if (localIds.contains(e.id)) {
                     out.add(new ImageEntry(e.id, e.mime, e.ts, e.device,
-                            false, e.width, e.height, e.bytes, t, false));
+                            false, true, e.width, e.height, e.bytes, t, false));
                 }
                 continue;
             }
@@ -383,7 +442,8 @@ public final class ClipboardData {
 
     /**
      * syncOnly=true 是推坚果云的版本:只含 cloud 条目/图片+墓碑+userWords,
-     * 本地条目一个字都不出门。false 是本机存储,全含。
+     * 本地条目一个字都不出门,且不写 local 字段(远端条目只算云端副本)。
+     * false 是本机存储/完全体备份,全含并写 local 字段区分本地+云端与纯云端。
      */
     public static String toJson(List<Entry> entries, String device,
                                 Map<String, Integer> userWords,
@@ -402,6 +462,7 @@ public final class ClipboardData {
                 m.put("ts", e.ts);
                 m.put("device", e.device);
                 m.put("cloud", e.cloud);
+                if (!syncOnly) m.put("local", e.local);
                 m.put("cloudTs", e.cloudTs);
                 m.put("synced", e.synced);
                 arr.add(m);
@@ -418,6 +479,7 @@ public final class ClipboardData {
                 m.put("ts", e.ts);
                 m.put("device", e.device);
                 m.put("cloud", e.cloud);
+                if (!syncOnly) m.put("local", e.local);
                 m.put("w", e.width);
                 m.put("h", e.height);
                 m.put("bytes", e.bytes);
@@ -467,11 +529,21 @@ public final class ClipboardData {
     }
 
     /**
-     * 读文字条目。老格式没有 cloud 字段:那是自动同步时代的条目,
-     * 已经在云端,按 cloud=true 迁移;新本地条目显式写 cloud=false。
+     * 读本机/完全体备份的文字条目。老格式没有 cloud 字段:那是自动同步
+     * 时代的条目,按 cloud=true 迁移;没有 local 字段按 local=true 迁移
+     * (旧 cloud=true 本来就是本机上传的,迁移后本地页签也看得见)。
      */
-    @SuppressWarnings("unchecked")
     public static List<Entry> fromJson(String json) {
+        return fromJson(json, false);
+    }
+
+    /** 读坚果云同步 JSON:远端条目只是云端副本,一律 local=false。 */
+    public static List<Entry> fromSyncJson(String json) {
+        return fromJson(json, true);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Entry> fromJson(String json, boolean syncOnly) {
         List<Entry> out = new ArrayList<>();
         Map<String, Object> root = rootOf(json);
         if (root == null) return out;
@@ -486,18 +558,31 @@ public final class ClipboardData {
             String dev = m.get("device") instanceof String ? (String) m.get("device") : "";
             boolean cloud = !(m.get("cloud") instanceof Boolean)
                     || (Boolean) m.get("cloud");
+            boolean local = !syncOnly && (!(m.get("local") instanceof Boolean)
+                    || (Boolean) m.get("local"));
             long cloudTs = m.get("cloudTs") instanceof Number
                     ? ((Number) m.get("cloudTs")).longValue()
                     : (cloud ? ts : 0);
             boolean synced = !(m.get("synced") instanceof Boolean)
                     || (Boolean) m.get("synced");
-            out.add(new Entry((String) text, ts, dev, cloud, cloudTs, synced));
+            out.add(new Entry((String) text, ts, dev, cloud, local,
+                    cloudTs, synced));
         }
         return merge(out, null, Integer.MAX_VALUE);
     }
 
-    @SuppressWarnings("unchecked")
     public static List<ImageEntry> imagesFromJson(String json) {
+        return imagesFromJson(json, false);
+    }
+
+    /** 读坚果云同步 JSON 里的图片:远端副本一律 local=false。 */
+    public static List<ImageEntry> imagesFromSyncJson(String json) {
+        return imagesFromJson(json, true);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<ImageEntry> imagesFromJson(String json,
+                                                   boolean syncOnly) {
         List<ImageEntry> out = new ArrayList<>();
         Map<String, Object> root = rootOf(json);
         if (root == null) return out;
@@ -512,6 +597,8 @@ public final class ClipboardData {
             long ts = m.get("ts") instanceof Number ? ((Number) m.get("ts")).longValue() : 0;
             String dev = m.get("device") instanceof String ? (String) m.get("device") : "";
             boolean cloud = m.get("cloud") instanceof Boolean && (Boolean) m.get("cloud");
+            boolean local = !syncOnly && (!(m.get("local") instanceof Boolean)
+                    || (Boolean) m.get("local"));
             int w = m.get("w") instanceof Number ? ((Number) m.get("w")).intValue() : 0;
             int h = m.get("h") instanceof Number ? ((Number) m.get("h")).intValue() : 0;
             long bytes = m.get("bytes") instanceof Number
@@ -521,8 +608,8 @@ public final class ClipboardData {
                     : (cloud ? ts : 0);
             boolean synced = !(m.get("synced") instanceof Boolean)
                     || (Boolean) m.get("synced");
-            out.add(new ImageEntry((String) id, mime, ts, dev, cloud, w, h,
-                    bytes, cloudTs, synced));
+            out.add(new ImageEntry((String) id, mime, ts, dev, cloud, local,
+                    w, h, bytes, cloudTs, synced));
         }
         return mergeImages(out, null);
     }

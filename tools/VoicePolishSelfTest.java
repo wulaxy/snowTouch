@@ -124,6 +124,134 @@ public class VoicePolishSelfTest {
         check("连说时前段丢弃", !t.isCurrent(v2) && t.isCurrent(v3));
 
 
+
+        // ---- 0.0.70 多套列表故障转移 ----
+        VoicePolish.Provider pa = new VoicePolish.Provider(
+                "甲", "https://a.example/v1", "m-a", "sk-a", true);
+        VoicePolish.Provider pb = new VoicePolish.Provider(
+                "乙", "https://b.example/v1", "m-b", "sk-b", true);
+        VoicePolish.Provider pc = new VoicePolish.Provider(
+                "丙", "https://c.example/v1", "m-c", "sk-c", false);
+        java.util.List<VoicePolish.Provider> providers =
+                java.util.Arrays.asList(pa, pb, pc);
+        check("有可用套", VoicePolish.hasUsableProvider(providers));
+        check("列表版shouldCorrect", VoicePolish.shouldCorrect(
+                true, providers, false, false, "你好"));
+        check("全停用不纠错", !VoicePolish.shouldCorrect(true,
+                java.util.Collections.singletonList(pc),
+                false, false, "你好"));
+
+        // 顺序切换:甲失败(429式)切乙成功,丙停用不试
+        java.util.List<String> tried = new java.util.ArrayList<>();
+        java.util.List<String> logs = new java.util.ArrayList<>();
+        VoicePolish.Failover fo = new VoicePolish.Failover(60_000);
+        VoicePolish.Result r1 = fo.correct(providers, p -> {
+            tried.add(p.name);
+            if (p.name.equals("甲")) throw new Exception("HTTP 429");
+            return "纠正后。";
+        }, (name, status, ms) -> logs.add(name + ":" + status), 1_000);
+        eq("切到乙成功", r1.providerName, "乙");
+        eq("结果文本", r1.text, "纠正后。");
+        eq("依次试甲乙不试停用丙", tried.toString(), "[甲, 乙]");
+        check("日志只有套名状态", logs.toString().contains("甲:fail")
+                && logs.toString().contains("乙:success")
+                && !logs.toString().contains("sk-"));
+
+        // 冷却:甲冷却内跳过直接乙;冷却过后再试甲
+        tried.clear(); logs.clear();
+        VoicePolish.Result r2 = fo.correct(providers, p -> {
+            tried.add(p.name);
+            return "乙的结果。";
+        }, (name, status, ms) -> logs.add(name + ":" + status), 2_000);
+        eq("冷却内只试乙", tried.toString(), "[乙]");
+        check("冷却跳过有日志", logs.toString().contains("甲:cooldown-skip"));
+        tried.clear();
+        fo.correct(providers, p -> {
+            tried.add(p.name);
+            return "甲恢复。";
+        }, null, 1_000 + 60_001);
+        eq("冷却结束恢复顺序先试甲", tried.toString(), "[甲]");
+
+        // 空返回也切下一套
+        VoicePolish.Failover fo2 = new VoicePolish.Failover(60_000);
+        VoicePolish.Result r3 = fo2.correct(providers,
+                p -> p.name.equals("甲") ? "  " : "乙兜住。",
+                null, 5_000);
+        eq("空返回切乙", r3.providerName, "乙");
+
+        // 全挂抛错(上层保留原文);全冷却仍依次试不干等
+        boolean allFailed = false;
+        try {
+            fo2.correct(providers, p -> {
+                throw new Exception("超时");
+            }, null, 6_000);
+        } catch (Exception e) {
+            allFailed = true;
+        }
+        check("全挂抛错保留原文", allFailed);
+        tried.clear();
+        VoicePolish.Result r4 = fo2.correct(providers, p -> {
+            tried.add(p.name);
+            if (p.name.equals("甲")) throw new Exception("还挂");
+            return "乙又兜住。";
+        }, null, 7_000);
+        eq("全冷却仍依次试", tried.toString(), "[甲, 乙]");
+        eq("全冷却乙成功", r4.providerName, "乙");
+
+        // 迁移:旧单套成第一套,Key 不丢,名称按地址猜
+        java.util.List<VoicePolish.Provider> migrated =
+                VoicePolish.migrateLegacy(
+                        "https://api-inference.modelscope.cn/v1",
+                        "Qwen/Qwen3.8-Flash-Next", "sk-old");
+        eq("迁移一套", migrated.size(), 1);
+        eq("迁移猜名魔搭", migrated.get(0).name, "魔搭");
+        eq("迁移Key保留", migrated.get(0).key, "sk-old");
+        eq("迁移模型保留", migrated.get(0).model,
+                "Qwen/Qwen3.8-Flash-Next");
+        check("迁移默认启用", migrated.get(0).enabled);
+
+        // 序列化往返(含启停与 Key)
+        String providersJson = VoicePolish.providersToJson(providers);
+        java.util.List<VoicePolish.Provider> back =
+                VoicePolish.providersFromJson(providersJson);
+        eq("往返三套", back.size(), 3);
+        eq("往返名称", back.get(1).name, "乙");
+        eq("往返Key", back.get(1).key, "sk-b");
+        check("往返停用保留", !back.get(2).enabled);
+        eq("乱码列表回空", VoicePolish.providersFromJson("不是JSON").size(), 0);
+
+        // 排序移动
+        java.util.List<VoicePolish.Provider> moved =
+                VoicePolish.moveProvider(providers, 1, -1);
+        eq("上移后乙第一", moved.get(0).name, "乙");
+        eq("越界移动不变",
+                VoicePolish.moveProvider(providers, 0, -1).get(0).name, "甲");
+
+        // 备份兼容:新备份整表 / 旧备份迁移 / 空Key不抹本机
+        java.util.List<VoicePolish.Provider> current =
+                VoicePolish.migrateLegacy("", "", "sk-current");
+        java.util.List<VoicePolish.Provider> fromNew =
+                VoicePolish.resolveBackupProviders(current,
+                        VoicePolish.providersToObject(providers),
+                        "", "", "");
+        eq("新备份整表恢复", fromNew.size(), 3);
+        eq("新备份Key恢复", fromNew.get(0).key, "sk-a");
+        java.util.List<VoicePolish.Provider> fromOld =
+                VoicePolish.resolveBackupProviders(current, null,
+                        VoicePolish.DEFAULT_BASE, "glm-4.7-flash", "sk-legacy");
+        eq("旧备份迁移一套", fromOld.size(), 1);
+        eq("旧备份Key恢复", fromOld.get(0).key, "sk-legacy");
+        java.util.List<VoicePolish.Provider> oldNoKey =
+                VoicePolish.resolveBackupProviders(current, null,
+                        VoicePolish.DEFAULT_BASE, "glm-4.7-flash", "");
+        eq("旧备份空Key保留本机", oldNoKey.get(0).key, "sk-current");
+        java.util.List<VoicePolish.Provider> newNoKey =
+                VoicePolish.resolveBackupProviders(current,
+                        VoicePolish.providersToObject(
+                                VoicePolish.migrateLegacy("", "", "")),
+                        "", "", "");
+        eq("新备份全空Key不抹本机", newNoKey.get(0).key, "sk-current");
+
         // ---- 本地 mock:correct() 的 HTTP 行为 ----
         String[] seen = new String[3]; // Authorization, User-Agent, body
         int[] mode = {200};
@@ -165,7 +293,7 @@ public class VoicePolishSelfTest {
                     "嗯那个我今天想去买点东西");
             eq("mock 纠错结果", fixed, "我想去买点东西。");
             eq("Authorization Bearer", seen[0], "Bearer sk-test");
-            eq("User-Agent 不变", seen[1], "XueqingIME/0.0.19");
+            eq("User-Agent 不变", seen[1], "XueqingIME/0.0.70");
             check("请求体带原文", seen[2].contains("买点东西"));
 
             mode[0] = 401;

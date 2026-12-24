@@ -123,11 +123,22 @@ public class SettingsActivity extends Activity {
     private Button modelPartDeleteButton;
     private TextView davStatus;
     private EditText phrasesField;
-    private EditText polishBase;
-    private EditText polishModel;
-    private EditText polishKey;
+    private LinearLayout polishList;
+    private java.util.List<VoicePolish.Provider> polishDraft =
+            new ArrayList<>();
+    private final java.util.List<PolishHolder> polishHolders =
+            new ArrayList<>();
     private EditText polishPrompt;
     private TextView polishStatus;
+
+    /** 纠错列表一行的输入框引用,保存/增删排序前先收集回草稿。 */
+    private static final class PolishHolder {
+        EditText name;
+        EditText base;
+        EditText model;
+        EditText key;
+        Switch enabled;
+    }
     private EditText davBase;
     private EditText davUser;
     private EditText davPass;
@@ -411,6 +422,18 @@ public class SettingsActivity extends Activity {
         fold(voiceSec, "当前组合", true);
         voiceComboStatus = note(voiceSec, "");
         note(voiceSec, "长按空格说话,松手出字,上滑取消。录音只在本机识别,不上传。");
+        divider(voiceSec);
+        cycleRowDyn(voiceSec, "语音模型常驻",
+                () -> ImeSettings.VOICE_KEEP_SUBS[Prefs.voiceModelKeep(this)],
+                () -> ImeSettings.VOICE_KEEP_LABELS[Prefs.voiceModelKeep(this)],
+                () -> {
+                    int next = ImeSettings.nextIndex(
+                            Prefs.voiceModelKeep(this),
+                            ImeSettings.VOICE_KEEP_LABELS.length);
+                    Prefs.setVoiceModelKeep(this, next);
+                    VoiceEngine.applyKeepPolicy(); // 切换选项立即生效
+                    return ImeSettings.VOICE_KEEP_LABELS[next];
+                });
 
         fold(voiceSec, "识别模型 · 基础 Paraformer",
                 Prefs.voiceTier(this) == VoiceTier.BASIC);
@@ -434,6 +457,7 @@ public class SettingsActivity extends Activity {
                             if (Prefs.voiceTier(this) == VoiceTier.BASIC
                                     && Prefs.funReady(this)) {
                                 Prefs.setVoiceTier(this, VoiceTier.ENHANCED);
+                                VoiceEngine.onModelSwitched();
                             }
                             refreshModelStatus();
                             toast(a || b ? "基础模型已删除" : "没有可删的基础模型");
@@ -455,6 +479,7 @@ public class SettingsActivity extends Activity {
                                 + "删后自动切回基础模型,重新下载约 963MB。",
                         () -> {
                             long n = Prefs.deleteFunModel(this);
+                            VoiceEngine.onModelSwitched();
                             refreshModelStatus();
                             toast(n > 0 ? "增强模型已删除" : "没有可删的增强模型");
                         }));
@@ -522,37 +547,34 @@ public class SettingsActivity extends Activity {
                     refreshHeaderStatus();
                 });
         fold(polishSec, "服务配置", false);
-        polishBase = field(polishSec, "服务地址", Prefs.polishBase(this), false);
-        polishModel = field(polishSec, "模型", Prefs.polishModel(this), false);
-        polishKey = field(polishSec, "API Key · 随完全体备份到坚果云",
-                Prefs.polishKey(this), true);
+        note(polishSec, "多套按顺序依次试:一套超时、限流或报错就自动切下一套,"
+                + "挂掉的先冷却跳过,全挂保留本地原文。每套 Key 随完全体备份到坚果云。");
+        polishDraft = VoicePolish.copyProviders(Prefs.polishProviders(this));
+        polishList = new LinearLayout(this);
+        polishList.setOrientation(LinearLayout.VERTICAL);
+        currentBody.addView(polishList);
+        buildPolishRows(polishSec);
+        buttonRow(polishSec,
+                button("添加一套", false, v -> {
+                    collectPolishDraft();
+                    polishDraft.add(new VoicePolish.Provider(
+                            "服务" + (polishDraft.size() + 1),
+                            "", "", "", true));
+                    buildPolishRows(polishSec);
+                }),
+                button("保存", true, v -> {
+                    savePolish();
+                    polishStatus.setText("已保存 " + polishDraft.size() + " 套");
+                }));
         polishPrompt = promptField(polishSec, "提示词 · 清空用默认",
                 Prefs.polishPrompt(this), VoicePolish.DEFAULT_PROMPT, 3);
         buttonRow(polishSec,
-                button("保存", true, v -> {
-                    savePolish();
-                }),
-                button("测试连接", false, v -> {
-                    savePolish();
-                    polishStatus.setText("测试中…");
-                    new Thread(() -> {
-                        try {
-                            String r = VoicePolish.testConnection(Prefs.polishBase(this),
-                                    Prefs.polishModel(this), Prefs.polishKey(this),
-                                    Prefs.polishPrompt(this));
-                            main.post(() -> polishStatus.setText("连接成功,示例纠错:" + r));
-                        } catch (Exception e) {
-                            main.post(() ->
-                                    polishStatus.setText("连接失败:" + e.getMessage()));
-                        }
-                    }).start();
-                }),
                 button("恢复提示词", false, v -> {
                     polishPrompt.setText(VoicePolish.DEFAULT_PROMPT);
                     savePolish();
                 }));
         polishStatus = statusText(polishSec);
-        note(polishSec, "预设智谱 GLM,OpenAI 兼容格式。录音不上传,密码框和翻译模式不发。");
+        note(polishSec, "OpenAI 兼容格式,预设智谱 GLM。录音不上传,密码框和翻译模式不发。");
 
         // ---------- 剪贴板与同步 ----------
         LinearLayout syncSec = section(root, "剪贴板与同步");
@@ -606,8 +628,9 @@ public class SettingsActivity extends Activity {
                     }));
                 }));
         davStatus = statusText(syncSec);
-        note(syncSec, "复制只记本地,长按条目选「上传云端」才同步到其他设备;"
-                + "删除/移出云端也会同步,其他设备本地副本保留。"
+        note(syncSec, "复制只记本地,长按条目选「上传云端」后本地保留、云端多一份,"
+                + "两边都有;「移出云端」只删云端副本,「删除本地」只删本地副本。"
+                + "删除/移出云端同步到其他设备后,已有本地副本保留。"
                 + "图片超过 5MB 不能上传。应用密码在坚果云网页版 → "
                 + "账户信息 → 安全选项 → 第三方应用管理里生成。");
         fold(syncSec, "剪贴板历史", false);
@@ -946,10 +969,109 @@ public class SettingsActivity extends Activity {
     }
 
     private void savePolish() {
-        Prefs.savePolish(this, polishBase.getText().toString(),
-                polishModel.getText().toString(),
-                polishKey.getText().toString(),
-                polishPrompt.getText().toString());
+        collectPolishDraft();
+        Prefs.savePolishProviders(this, polishDraft,
+                polishPrompt == null ? Prefs.polishPrompt(this)
+                        : polishPrompt.getText().toString());
+    }
+
+    /** 把列表输入框收集回草稿,增删/排序/测试/保存前调用。 */
+    private void collectPolishDraft() {
+        if (polishHolders.isEmpty()) return;
+        java.util.List<VoicePolish.Provider> out = new ArrayList<>();
+        for (PolishHolder h : polishHolders) {
+            out.add(new VoicePolish.Provider(
+                    h.name.getText().toString(),
+                    h.base.getText().toString(),
+                    h.model.getText().toString(),
+                    h.key.getText().toString(),
+                    h.enabled.isChecked()));
+        }
+        polishDraft = out;
+    }
+
+    /** 纠错服务列表行:序号标题+名称/地址/模型/Key+启停/排序/测试/删除。 */
+    private void buildPolishRows(LinearLayout polishSec) {
+        if (polishList == null) return;
+        polishList.removeAllViews();
+        polishHolders.clear();
+        LinearLayout savedGroup = currentGroup;
+        LinearLayout savedBody = currentBody;
+        currentGroup = polishList;
+        currentBody = polishList;
+        for (int i = 0; i < polishDraft.size(); i++) {
+            final int idx = i;
+            VoicePolish.Provider provider = polishDraft.get(i);
+            if (i > 0) divider(polishList);
+            TextView title = text((i + 1) + " · "
+                    + (provider.name.isEmpty()
+                            ? "服务" + (i + 1) : provider.name)
+                    + (i == 0 ? "(先试这套)" : ""), 13, BLUE_DEEP);
+            title.setPadding(dp(14), dp(8), dp(14), dp(0));
+            polishList.addView(title);
+            PolishHolder h = new PolishHolder();
+            h.name = field(polishList, "名称", provider.name, false);
+            h.base = field(polishList, "服务地址", provider.base, false);
+            h.model = field(polishList, "模型", provider.model, false);
+            h.key = field(polishList, "API Key · 随完全体备份到坚果云",
+                    provider.key, true);
+            switchRow(polishList, "启用这一套", null,
+                    () -> provider.enabled, v -> { });
+            // switchRow 把 Switch 加在行尾,取回来收集状态
+            LinearLayout row = (LinearLayout) polishList.getChildAt(
+                    polishList.getChildCount() - 1);
+            h.enabled = (Switch) row.getChildAt(row.getChildCount() - 1);
+            polishHolders.add(h);
+            buttonRow(polishList,
+                    button("上移", false, v -> {
+                        collectPolishDraft();
+                        polishDraft = VoicePolish.moveProvider(
+                                polishDraft, idx, -1);
+                        buildPolishRows(polishSec);
+                    }),
+                    button("下移", false, v -> {
+                        collectPolishDraft();
+                        polishDraft = VoicePolish.moveProvider(
+                                polishDraft, idx, 1);
+                        buildPolishRows(polishSec);
+                    }),
+                    button("测试", false, v -> {
+                        savePolish();
+                        VoicePolish.Provider target = polishDraft.get(idx);
+                        polishStatus.setText(target.name + " 测试中…");
+                        new Thread(() -> {
+                            try {
+                                String r = VoicePolish.testConnection(
+                                        target, Prefs.polishPrompt(this));
+                                main.post(() -> polishStatus.setText(
+                                        target.name + " 连接成功,示例纠错:" + r));
+                            } catch (Exception e) {
+                                main.post(() -> polishStatus.setText(
+                                        target.name + " 连接失败:"
+                                                + e.getMessage()));
+                            }
+                        }).start();
+                    }),
+                    button("删除", false, v -> {
+                        collectPolishDraft();
+                        String name = polishDraft.get(idx).name;
+                        confirm("删除这一套?",
+                                "删掉「" + name + "」的地址、模型和 Key,"
+                                        + "删了不能恢复。",
+                                () -> {
+                                    polishDraft.remove(idx);
+                                    if (polishDraft.isEmpty()) {
+                                        polishDraft.add(
+                                                new VoicePolish.Provider(
+                                                        "服务1", "", "",
+                                                        "", true));
+                                    }
+                                    buildPolishRows(polishSec);
+                                });
+                    }));
+        }
+        currentGroup = savedGroup;
+        currentBody = savedBody;
     }
 
     private void saveDav() {
@@ -977,6 +1099,7 @@ public class SettingsActivity extends Activity {
                                         + "下载好后自动用这一档。"),
                 () -> {
                     Prefs.setVoiceTier(this, tier);
+                    VoiceEngine.onModelSwitched(); // 切换模型即释放常驻识别器
                     refreshModelStatus();
                 });
     }

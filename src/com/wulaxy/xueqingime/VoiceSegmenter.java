@@ -8,9 +8,13 @@ import java.util.List;
  * 供后台提前识别。和 VoiceVad 一样原样电平不放大,只做防爆音限幅。
  *
  * 只输出高置信的完整段:语音后静音 >=900ms 才切(600ms 切太碎,
- * 每段独立识别没上下文,识字错误明显),段首尾各留 300ms 防切
- * 擦音字头/字尾;太短的孤立爆发(<60ms)丢弃。没说完的最后一截由
- * finish() 返回,松手后才识别。段与段不重叠,拼接交给 VoiceStitch。
+ * 每段独立识别没上下文,识字错误明显)。长按语音是明确意图,
+ * 不裁头尾:第一段从录音开头取、最后一段取到松手(audioLen),
+ * 段与段首尾相接无缝覆盖整段录音——轻声字头(「那我怎么」)
+ * 没过音量门槛时,靠段首回退余量救不回来,只有不裁才不丢;
+ * 轻声字尾(「呢」)同理。切段只管中间停顿分段。太短的孤立
+ * 爆发(<60ms)不单独成段,但其音频留在下一段里不丢。没说完
+ * 的最后一截由 finish() 返回,松手后才识别。拼接交给 VoiceStitch。
  */
 public final class VoiceSegmenter {
     public static final int SAMPLE_RATE = 16000;
@@ -138,10 +142,10 @@ public final class VoiceSegmenter {
             if (!inSpeech) {
                 inSpeech = true;
                 segSpeechFrames = 0;
-                int start = base - PAD_SAMPLES;
-                if (start < 0) start = 0;
-                if (start < nextAllowedStart) start = nextAllowedStart;
-                segStartSample = start;
+                // 不裁段首:从上一段结束处(第一段即录音开头 0)取起。
+                // 轻声字头可能在音量门槛之下好几百毫秒,回退固定
+                // 余量仍会把字头扔在段外;整段都交模型判断。
+                segStartSample = nextAllowedStart;
             }
             segSpeechFrames++;
             lastSpeechFrame = frameIndex;
@@ -158,7 +162,11 @@ public final class VoiceSegmenter {
     private void emitSegment(long lastSpeech, boolean force) {
         if (!force && segSpeechFrames < MIN_SPEECH_FRAMES) return;
         long rawEnd = (lastSpeech + 1) * FRAME;
-        int end = (int) Math.min(audioLen, rawEnd + PAD_SAMPLES);
+        // 中间段在停顿处切,段尾留 300ms 余量,余下静音归下一段;
+        // 末段(force,松手收尾)不裁尾,取到 audioLen:轻声字尾
+        // 没过门槛时 lastSpeech 停在前一个响字,按它裁会丢尾字。
+        int end = force ? audioLen
+                : (int) Math.min(audioLen, rawEnd + PAD_SAMPLES);
         int start = Math.min(segStartSample, end);
         if (end - start < FRAME) return;
         float[] seg = new float[end - start];

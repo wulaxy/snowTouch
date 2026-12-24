@@ -180,7 +180,7 @@ public final class VoiceCorrect {
     //   话题命中(上下文碰到该话题触发词)该话题词 60;
     //   个人词库按输出次数 30+min(次数,20),次数越多越优先,
     //   只考虑次数前 10(上下文原样出现的不限);
-    //   个人短语 28;核心名(雪青/小宝)90 常带;
+    //   个人短语 28;核心名(雪青/小宝)不常带,只在上下文出现过才带;
     //   领域词/项目专名没话题命中只有 10/12 分,低于门槛 25
     //   不带——聊吃饭就不喂输入法术语。识别后同音纠错照旧兜底。
 
@@ -271,9 +271,17 @@ public final class VoiceCorrect {
             if (old == null) pool.put(w, new Scored(w, s, order[0]++));
             else if (s > old.score) old.score = s;
         };
-        // 核心名常带
-        add.accept("雪青", 90);
-        add.accept("小宝", 90);
+        // 核心名不常带:90 分常带时,语义全错的句子里也被硬塞
+        // 「小宝」(真机实测两次)。只在最近上下文/100 字缓存里
+        // 原样出现过才带(刚聊到才大概率再说),基础分 30 过门槛,
+        // 再叠上下文加分排前面;没出现给 10 分,低于门槛不带。
+        // 识别后同音纠错(血清->雪青)照旧兜底,不靠热词硬塞。
+        boolean xueqingRecent = ctx.contains("雪青")
+                || cacheText.contains("雪青");
+        boolean xiaobaoRecent = ctx.contains("小宝")
+                || cacheText.contains("小宝");
+        add.accept("雪青", xueqingRecent ? 30 : 10);
+        add.accept("小宝", xiaobaoRecent ? 30 : 10);
         // 用户改语音学到的改后词:高优先,下次同音尽量直接出对的词
         if (fixes != null) {
             for (String[] p : VoiceLearning.pairs(fixes)) {

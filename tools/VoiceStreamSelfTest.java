@@ -301,6 +301,40 @@ public class VoiceStreamSelfTest {
         check("分段可信性校验与整段兜底", ime.contains("VoiceSegmentCheck.trustStitch")
                 && ime.contains("!stitchOk || raw.isEmpty()"));
 
+        // 13. 不裁头尾:轻声字头/字尾没过音量门槛也不能丢
+        // (真机:「那我怎么去形容呢」头丢尾错,只剩「去形容啊」)
+        short[] quietHead = concat(speech(0.8, 0.012, 130),
+                speech(0.9, 0.6, 130), silence(0.1));
+        VoiceSegmenter segHead = new VoiceSegmenter();
+        feed(segHead, quietHead);
+        float[] headTail = segHead.finish();
+        check("轻声字头不丢(末段从录音开头取)",
+                headTail != null && headTail.length == quietHead.length);
+        short[] quietHeadSplit = concat(speech(0.8, 0.012, 130),
+                speech(0.9, 0.6, 130), silence(1.0), speech(0.9, 0.6, 130));
+        VoiceSegmenter segHead2 = new VoiceSegmenter();
+        List<float[]> headDone = feed(segHead2, quietHeadSplit);
+        check("轻声字头不丢(首段含字头)",
+                headDone.size() == 1
+                        && headDone.get(0).length >= (int) (1.7 * SR));
+        segHead2.finish();
+        short[] quietEnd = concat(silence(0.2), speech(0.9, 0.6, 130),
+                speech(0.6, 0.012, 130));
+        VoiceSegmenter segEnd = new VoiceSegmenter();
+        feed(segEnd, quietEnd);
+        float[] endTail = segEnd.finish();
+        check("轻声字尾不丢(末段取到松手)",
+                endTail != null && endTail.length == quietEnd.length);
+
+        // 14. 短句整句:8 秒内整句一次识别,超过才分段
+        check("短句整句判定",
+                VoiceSegmentCheck.isShortUtterance(2 * SR)
+                        && VoiceSegmentCheck.isShortUtterance(8 * SR)
+                        && !VoiceSegmentCheck.isShortUtterance(8 * SR + 1)
+                        && !VoiceSegmentCheck.isShortUtterance(0));
+        check("短句整句接线", ime.contains("isShortUtterance(samples.length)")
+                && ime.contains("短句整句 samples="));
+
         System.out.println("VoiceStreamSelfTest OK");
     }
 

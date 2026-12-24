@@ -66,6 +66,11 @@ public class BackupSelfTest {
         String prefs = Files.readString(
                 Paths.get("src/com/wulaxy/xueqingime/Prefs.java"));
         eq("backupVersion 3", prefs.contains("put(\"backupVersion\", 3)"), true);
+        eq("导出 polish_providers 整表",
+                prefs.contains("settings.put(\"polish_providers\""),
+                true);
+        eq("导入恢复 polish_providers",
+                prefs.contains("resolveBackupProviders"), true);
         eq("导出 polish_key",
                 prefs.contains("settings.put(\"polish_key\", polishKey(c))"),
                 true);
@@ -89,6 +94,11 @@ public class BackupSelfTest {
         // 语音同音纠错学习(错词->改后词)随完全体备份走
         eq("语音纠错学习进备份", prefs.contains("root.put(\"voiceFix\""), true);
         eq("语音纠错学习可从备份恢复", prefs.contains("root.get(\"voiceFix\")"),
+                true);
+        // 0.0.71 语音模型常驻随完全体备份走,旧备份无此项回默认一直保留
+        eq("语音模型常驻进备份", prefs.contains("\"voice_model_keep\""), true);
+        eq("旧备份无此项回默认", prefs.contains(
+                "ed.putInt(\"voice_model_keep\", ImeSettings.VOICE_KEEP_DEFAULT)"),
                 true);
 
         // 设置页:备份/导出/恢复都有明文安全确认,图片本体走 images/

@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.HashMap;
 
 /**
  * 云端语音纠错(0.0.17,豆包式整段纠错):本地识别出原文先上屏,
@@ -170,6 +171,311 @@ public final class VoicePolish {
         }
     }
 
+
+    // ---------- 0.0.70 多套列表故障转移 ----------
+
+    /** 一套云端纠错服务配置。Key 只存本机/完全体备份,不内置。 */
+    public static final class Provider {
+        public String name;
+        public String base;
+        public String model;
+        public String key;
+        public boolean enabled;
+
+        public Provider(String name, String base, String model,
+                        String key, boolean enabled) {
+            this.name = trim(name);
+            this.base = trim(base);
+            this.model = trim(model);
+            this.key = trim(key);
+            this.enabled = enabled;
+        }
+
+        public Provider copy() {
+            return new Provider(name, base, model, key, enabled);
+        }
+
+        public boolean usable() {
+            return enabled && !key.isEmpty();
+        }
+
+        /** 冷却身份:名称+地址+模型,不含 Key。 */
+        String cooldownId() {
+            return name + "\n" + base + "\n" + model;
+        }
+    }
+
+    private static String trim(String s) {
+        return s == null ? "" : s.trim();
+    }
+
+    public static boolean hasUsableProvider(List<Provider> providers) {
+        if (providers == null) return false;
+        for (Provider p : providers) if (p != null && p.usable()) return true;
+        return false;
+    }
+
+    public static boolean shouldCorrect(boolean enabled,
+                                        List<Provider> providers,
+                                        boolean translateMode,
+                                        boolean password, String text) {
+        return enabled && hasUsableProvider(providers)
+                && !translateMode && !password
+                && text != null && !text.trim().isEmpty();
+    }
+
+    /** 旧单套配置迁移为列表第一套,Key 原样保留。 */
+    public static List<Provider> migrateLegacy(String base, String model,
+                                               String key) {
+        String b = trim(base);
+        String name = b.contains("bigmodel") ? "智谱"
+                : b.contains("modelscope") ? "魔搭" : "服务1";
+        List<Provider> out = new ArrayList<>();
+        out.add(new Provider(name,
+                b.isEmpty() ? DEFAULT_BASE : b,
+                trim(model).isEmpty() ? DEFAULT_MODEL : trim(model),
+                trim(key), true));
+        return out;
+    }
+
+    public static List<Object> providersToObject(List<Provider> providers) {
+        List<Object> out = new ArrayList<>();
+        if (providers == null) return out;
+        for (int i = 0; i < providers.size(); i++) {
+            Provider p = providers.get(i);
+            if (p == null) continue;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("name", p.name.isEmpty() ? "服务" + (i + 1) : p.name);
+            m.put("base", p.base);
+            m.put("model", p.model);
+            m.put("key", p.key);
+            m.put("enabled", p.enabled);
+            out.add(m);
+        }
+        return out;
+    }
+
+    public static String providersToJson(List<Provider> providers) {
+        return Json.stringify(providersToObject(providers));
+    }
+
+    @SuppressWarnings("unchecked")
+    public static List<Provider> providersFromObject(Object parsed) {
+        List<Provider> out = new ArrayList<>();
+        if (!(parsed instanceof List)) return out;
+        List<?> list = (List<?>) parsed;
+        for (int i = 0; i < list.size(); i++) {
+            Object item = list.get(i);
+            if (!(item instanceof Map)) continue;
+            Map<String, Object> m = (Map<String, Object>) item;
+            String name = str(m.get("name"));
+            out.add(new Provider(
+                    name.isEmpty() ? "服务" + (i + 1) : name,
+                    str(m.get("base")), str(m.get("model")),
+                    str(m.get("key")),
+                    !(m.get("enabled") instanceof Boolean)
+                            || (Boolean) m.get("enabled")));
+        }
+        return out;
+    }
+
+    public static List<Provider> providersFromJson(String json) {
+        if (json == null || json.trim().isEmpty()) return new ArrayList<>();
+        try {
+            return providersFromObject(Json.parse(json));
+        } catch (Exception e) {
+            return new ArrayList<>();
+        }
+    }
+
+    private static String str(Object o) {
+        return o instanceof String ? trim((String) o) : "";
+    }
+
+    /**
+     * 备份恢复时定纠错列表:新备份带列表且有 Key 就整表用它;
+     * 新备份列表全空 Key 时不抹本机已填的;旧备份没列表就从旧
+     * 单套字段迁移,旧备份 Key 为空时保留本机第一套 Key。
+     */
+    public static List<Provider> resolveBackupProviders(
+            List<Provider> current, Object incomingProviders,
+            String legacyBase, String legacyModel, String legacyKey) {
+        if (incomingProviders instanceof List) {
+            List<Provider> incoming = providersFromObject(incomingProviders);
+            if (!incoming.isEmpty()) {
+                boolean anyKey = false;
+                for (Provider p : incoming) anyKey |= !p.key.isEmpty();
+                if (anyKey || !hasAnyKey(current)) return incoming;
+                return copyProviders(current);
+            }
+        }
+        List<Provider> migrated =
+                migrateLegacy(legacyBase, legacyModel, legacyKey);
+        if (migrated.get(0).key.isEmpty() && hasAnyKey(current)) {
+            for (Provider p : current) {
+                if (!p.key.isEmpty()) {
+                    migrated.get(0).key = p.key;
+                    break;
+                }
+            }
+        }
+        return migrated;
+    }
+
+    public static boolean hasAnyKey(List<Provider> providers) {
+        if (providers == null) return false;
+        for (Provider p : providers) {
+            if (p != null && !p.key.isEmpty()) return true;
+        }
+        return false;
+    }
+
+    public static List<Provider> copyProviders(List<Provider> providers) {
+        List<Provider> out = new ArrayList<>();
+        if (providers != null) {
+            for (Provider p : providers) if (p != null) out.add(p.copy());
+        }
+        return out;
+    }
+
+    /** 列表上下移,返回新列表;越界原样返回副本。 */
+    public static List<Provider> moveProvider(List<Provider> providers,
+                                              int index, int delta) {
+        List<Provider> out = copyProviders(providers);
+        int target = index + delta;
+        if (index < 0 || index >= out.size()
+                || target < 0 || target >= out.size()) return out;
+        Provider p = out.remove(index);
+        out.add(target, p);
+        return out;
+    }
+
+    /** 单套尝试(自测注入 mock,真机走 correct)。 */
+    public interface Attempt {
+        String run(Provider provider) throws Exception;
+    }
+
+    /** 尝试日志:只给套名/状态/耗时,绝不带 Key 和原文。 */
+    public interface AttemptLog {
+        void log(String providerName, String status, long elapsedMs);
+    }
+
+    public static final class Result {
+        public final String text;
+        public final String providerName;
+
+        Result(String text, String providerName) {
+            this.text = text;
+            this.providerName = providerName;
+        }
+    }
+
+    /**
+     * 故障转移:按列表顺序依次试启用的套,任一失败(超时/网络/
+     * 429/5xx/空返回/解析失败/Key 不对)切下一套;失败套冷却
+     * 一段时间跳过,成功清冷却。全部在冷却时仍按顺序试,不让
+     * 用户干等冷却结束。全挂抛错,上层保留本地原文。
+     */
+    public static final class Failover {
+        public static final long DEFAULT_COOLDOWN_MS = 5 * 60 * 1000L;
+        private final long cooldownMs;
+        private final Map<String, Long> cooldownUntil = new HashMap<>();
+
+        public Failover() { this(DEFAULT_COOLDOWN_MS); }
+
+        public Failover(long cooldownMs) {
+            this.cooldownMs = Math.max(0, cooldownMs);
+        }
+
+        public synchronized boolean cooling(Provider p, long nowMs) {
+            Long until = cooldownUntil.get(p.cooldownId());
+            return until != null && until > nowMs;
+        }
+
+        public synchronized void markSuccess(Provider p) {
+            cooldownUntil.remove(p.cooldownId());
+        }
+
+        public synchronized void markFailure(Provider p, long nowMs) {
+            cooldownUntil.put(p.cooldownId(), nowMs + cooldownMs);
+        }
+
+        public Result correct(List<Provider> providers, Attempt attempt,
+                              AttemptLog log, long nowMs) throws Exception {
+            List<Provider> usable = new ArrayList<>();
+            if (providers != null) {
+                for (Provider p : providers) {
+                    if (p != null && p.usable()) usable.add(p);
+                }
+            }
+            if (usable.isEmpty()) throw new Exception("还没填 API Key");
+            List<Provider> order = new ArrayList<>();
+            for (Provider p : usable) {
+                if (!cooling(p, nowMs)) order.add(p);
+            }
+            if (order.isEmpty()) {
+                order.addAll(usable); // 全冷却也依次试,不干等
+            } else {
+                for (Provider p : usable) {
+                    if (cooling(p, nowMs) && log != null) {
+                        log.log(p.name, "cooldown-skip", 0);
+                    }
+                }
+            }
+            Exception last = null;
+            for (Provider p : order) {
+                long t0 = System.currentTimeMillis();
+                try {
+                    String out = attempt.run(p);
+                    if (out == null || out.trim().isEmpty()) {
+                        throw new Exception("纠错服务没返回结果");
+                    }
+                    markSuccess(p);
+                    if (log != null) {
+                        log.log(p.name, "success",
+                                System.currentTimeMillis() - t0);
+                    }
+                    return new Result(out.trim(), p.name);
+                } catch (Exception e) {
+                    last = e;
+                    markFailure(p, nowMs);
+                    if (log != null) {
+                        log.log(p.name, "fail",
+                                System.currentTimeMillis() - t0);
+                    }
+                }
+            }
+            throw last == null ? new Exception("纠错服务没返回结果") : last;
+        }
+    }
+
+    private static final Failover SHARED_FAILOVER = new Failover();
+
+    /** 按列表故障转移纠错。阻塞调用,放后台线程;全挂抛错上层保留原文。 */
+    public static Result correctWithFailover(List<Provider> providers,
+                                             String prompt, String text,
+                                             AttemptLog log)
+            throws Exception {
+        return SHARED_FAILOVER.correct(providers,
+                p -> correct(p.base, p.model, p.key, prompt, text),
+                log, System.currentTimeMillis());
+    }
+
+    /** 单套测连接:不走故障转移,结果同步进冷却状态。阻塞调用。 */
+    public static String testConnection(Provider provider, String prompt)
+            throws Exception {
+        try {
+            String r = correct(provider.base, provider.model, provider.key,
+                    prompt, "嗯那个我今天想去买点东西");
+            SHARED_FAILOVER.markSuccess(provider);
+            return r;
+        } catch (Exception e) {
+            SHARED_FAILOVER.markFailure(provider,
+                    System.currentTimeMillis());
+            throw e;
+        }
+    }
+
     /** 阻塞调用,放后台线程。失败抛 Exception,message 是给用户看的原因。 */
     public static String correct(String base, String model, String apiKey,
                                  String prompt, String text) throws Exception {
@@ -179,7 +485,7 @@ public final class VoicePolish {
         String body = buildRequestBody(model, prompt, text);
         Request req = Net.request(endpoint(base))
                 .header("Authorization", "Bearer " + apiKey.trim())
-                .header("User-Agent", "XueqingIME/0.0.19")
+                .header("User-Agent", "XueqingIME/0.0.70")
                 .post(RequestBody.create(body, JSON))
                 .build();
         try (Response resp = HTTP.newCall(req).execute()) {

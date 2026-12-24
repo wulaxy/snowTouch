@@ -87,8 +87,8 @@ public class VoiceCorrectSelfTest {
         // 动态热词:话题相关+输出次数优先,不每次全带
         String dynNone = VoiceCorrect.hotwordsDynamic(
                 "自定义短语", lw, "");
-        check("动态无话题只带核心高频",
-                dynNone.contains("雪青") && dynNone.contains("小宝")
+        check("动态无话题只带高频学过词",
+                dynNone.contains("雪青") && !dynNone.contains("小宝")
                 && dynNone.contains("大肥鱼")
                 && dynNone.contains("自定义短语")
                 && !dynNone.contains("输入法")
@@ -142,6 +142,25 @@ public class VoiceCorrectSelfTest {
                 && dynExact.indexOf("稀有词") < dynExact.indexOf("苹果")
                 && dynExact.split(",").length <= 24
                 ? "yes" : dynExact, "yes");
+
+        // 核心名不常带:上下文没出现就不喂,免得错句里硬塞「小宝」;
+        // 上下文/最近缓存出现过才带
+        String dynNoName = VoiceCorrect.hotwordsDynamic(
+                null, null, "晚上吃什么好呢");
+        check("核心名不常带",
+                !dynNoName.contains("小宝") && !dynNoName.contains("雪青")
+                ? "yes" : dynNoName, "yes");
+        String dynName = VoiceCorrect.hotwordsDynamic(
+                null, null, "小宝你看雪青这个界面");
+        check("核心名上下文出现才带",
+                dynName.contains("小宝") && dynName.contains("雪青")
+                ? "yes" : dynName, "yes");
+        String dynCacheName = VoiceCorrect.hotwordsDynamic(
+                null, null, null, "刚才小宝说了这个");
+        check("核心名缓存出现才带",
+                dynCacheName.contains("小宝")
+                && !dynCacheName.contains("雪青")
+                ? "yes" : dynCacheName, "yes");
 
         System.out.println("VOICECORRECT ALL OK");
     }

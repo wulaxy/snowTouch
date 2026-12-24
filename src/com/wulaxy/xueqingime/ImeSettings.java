@@ -52,6 +52,30 @@ public final class ImeSettings {
     // 悬浮键盘宽度:窄/标准/宽(标准=原竖屏 88%、横屏 60%)
     public static final String[] FLOAT_WIDTH_LABELS = {"窄", "标准", "宽"};
 
+    // 语音模型常驻(0.0.71):一直保留(默认)/闲置30分钟释放/闲置5分钟释放。
+    // 一直保留只在内存告急、切换模型、服务销毁时释放,录音中不放;
+    // 0=不排闲置释放定时器,1/2=最后一次使用后闲置对应时长释放。
+    public static final int VOICE_KEEP_ALWAYS = 0;
+    public static final int VOICE_KEEP_30M = 1;
+    public static final int VOICE_KEEP_5M = 2;
+    public static final int VOICE_KEEP_DEFAULT = VOICE_KEEP_ALWAYS;
+    public static final String[] VOICE_KEEP_LABELS =
+            {"一直保留", "闲置30分钟释放", "闲置5分钟释放"};
+    public static final String[] VOICE_KEEP_SUBS = {
+            "仅内存告急/切换模型/服务销毁时释放,录音中不放",
+            "闲置 30 分钟释放,录音中不放",
+            "闲置 5 分钟释放,录音中不放"};
+    public static final long[] VOICE_KEEP_IDLE_MS = {
+            0L, VoiceWarmPolicy.IDLE_RELEASE_MS, 5 * 60 * 1000L};
+
+    public static int clampVoiceKeep(int idx) {
+        return clampIndex(idx, VOICE_KEEP_IDLE_MS.length);
+    }
+
+    public static long voiceKeepIdleMs(int idx) {
+        return VOICE_KEEP_IDLE_MS[clampVoiceKeep(idx)];
+    }
+
     public static int clampIndex(int idx, int len) {
         if (len <= 0) return 0;
         return Math.max(0, Math.min(len - 1, idx));
