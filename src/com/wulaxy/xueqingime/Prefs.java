@@ -391,9 +391,11 @@ public final class Prefs {
                 themeMaterial(c)));
     }
 
-    /** 自动同步开关:关了只停自动拉/推,设置页手动同步照常。 */
-    public static boolean autoSync(Context c) { return bool(c, "auto_sync", true); }
-    public static void setAutoSync(Context c, boolean v) { putBool(c, "auto_sync", v); }
+    /** 0.0.77 起剪贴板同步全部手动:自动同步恒关,忽略旧存档。 */
+    public static boolean autoSync(Context c) { return false; }
+    public static void setAutoSync(Context c, boolean v) {
+        putBool(c, "auto_sync", false);
+    }
 
     /** 上次剪贴板云同步成功时刻(只存本机显示,不进备份/同步协议)。 */
     public static long clipLastSync(Context c) {
@@ -401,6 +403,40 @@ public final class Prefs {
     }
     public static void setClipLastSync(Context c, long ms) {
         sp(c).edit().putLong("clip_last_sync", ms).apply();
+    }
+
+    /** 上次成功上传 clipboard.json 的规范化内容哈希,重复内容跳过上传。 */
+    public static String clipLastHash(Context c) {
+        String v = sp(c).getString("clip_last_hash", "");
+        return v == null ? "" : v;
+    }
+    public static void setClipLastHash(Context c, String hash) {
+        sp(c).edit().putString("clip_last_hash", hash == null ? "" : hash)
+                .apply();
+    }
+
+    /** 最近一次同步结果/跳过原因/失败原因,状态面板直接显示。 */
+    public static String clipSyncNote(Context c) {
+        String v = sp(c).getString("clip_sync_note", "");
+        return v == null ? "" : v;
+    }
+    public static void setClipSyncNote(Context c, String note) {
+        sp(c).edit().putString("clip_sync_note",
+                note == null ? "" : note).apply();
+    }
+
+    public static int clipFailCount(Context c) {
+        return sp(c).getInt("clip_fail_count", 0);
+    }
+    public static void setClipFailCount(Context c, int n) {
+        sp(c).edit().putInt("clip_fail_count", Math.max(0, n)).apply();
+    }
+
+    public static long clipNextAutoAt(Context c) {
+        return sp(c).getLong("clip_next_auto_at", 0L);
+    }
+    public static void setClipNextAutoAt(Context c, long ms) {
+        sp(c).edit().putLong("clip_next_auto_at", Math.max(0L, ms)).apply();
     }
 
     public static int clipMaxIdx(Context c) {

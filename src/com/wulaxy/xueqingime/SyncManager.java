@@ -31,8 +31,6 @@ public class SyncManager {
     private final Handler main = new Handler(Looper.getMainLooper());
     private Listener listener;
     private boolean suppressClipEvent;
-    private long lastPullAt;
-    private Runnable pendingSync;
     private String lastImageUriKey; // 同一图片 URI 不重复导入刷时间
 
     private final ClipboardManager.OnPrimaryClipChangedListener clipListener;
@@ -155,22 +153,10 @@ public class SyncManager {
         if (listener != null) main.post(() -> listener.onHistoryChanged());
     }
 
-    /** 云端条目变更后防抖同步;自动同步关时等手动同步。 */
-    public void syncCloudSoon() {
-        if (!Prefs.autoSync(ctx) || !Prefs.webdavConfigured(ctx)) return;
-        if (pendingSync != null) main.removeCallbacks(pendingSync);
-        pendingSync = () -> pull(null);
-        main.postDelayed(pendingSync, 800);
-    }
-
-    /** 打开键盘时拉一次云端(30 秒内不重复)。 */
-    public void pullIfStale() {
-        if (!Prefs.autoSync(ctx)) return;
-        long now = System.currentTimeMillis();
-        if (now - lastPullAt < 30000) return;
-        lastPullAt = now;
-        pull(null);
-    }
+    // 0.0.77:剪贴板云端同步全部手动。原来的 syncCloudSoon/pullIfStale
+    // 自动触发已删除:定时/打开键盘/复制/下载合并/失败重试都不会拉取或
+    // 上传 clipboard.json 与图片。只有设置页/四宫格手动同步按钮与单条
+    // 「上传到坚果云(仅此条)」调用 pull()。
 
     public interface Callback {
         void done(String message);
@@ -197,11 +183,17 @@ public class SyncManager {
                     });
                     return;
                 } catch (WebDavClient.ConflictException e) {
-                    if (attempt == 2 && cb != null) {
-                        main.post(() -> cb.done(
-                                "同步失败:其他设备也在同步,稍后再试"));
+                    if (attempt == 2) {
+                        recordFailure(e, 0);
+                        if (cb != null) {
+                            main.post(() -> cb.done(
+                                    "同步失败:其他设备也在同步,稍后再试"));
+                        }
                     }
                 } catch (Exception e) {
+                    int st = e instanceof WebDavClient.StatusException
+                            ? ((WebDavClient.StatusException) e).status : 0;
+                    recordFailure(e, st);
                     if (cb != null) {
                         main.post(() -> cb.done("同步失败:" + e.getMessage()));
                     }
@@ -271,17 +263,31 @@ public class SyncManager {
             }
         }
         ClipImages.cleanup(ctx, Prefs.clipImages(ctx));
-        dav.uploadFile(WebDavClient.FILE,
-                ClipboardData.toJson(merged, Prefs.deviceName(),
-                        Prefs.userWords(ctx), mergedImages, tombs, true),
-                etag);
-        // 推成功才算已同步:待上传/待同步删除清零,多设备状态一致
+        String payload = ClipboardData.toJson(merged, Prefs.deviceName(),
+                Prefs.userWords(ctx), mergedImages, tombs, true);
+        String payloadHash = ClipboardData.contentHash(payload);
+        String remoteHash = remote == null ? ""
+                : ClipboardData.contentHash(remote);
+        String lastHash = Prefs.clipLastHash(ctx);
+        boolean skippedUpload = (!lastHash.isEmpty()
+                && lastHash.equals(payloadHash))
+                || (!remoteHash.isEmpty() && remoteHash.equals(payloadHash));
+        if (!skippedUpload) {
+            dav.uploadFile(WebDavClient.FILE, payload, etag);
+        }
+        // 推成功(或内容未变确认云端一致)才算已同步:
+        // 待上传/待同步删除清零,多设备状态一致
         merged = ClipboardData.markSynced(merged);
         mergedImages = ClipboardData.markImagesSynced(mergedImages);
         tombs = ClipboardData.markTombsSynced(tombs);
         Prefs.saveClipAll(ctx, merged, mergedImages, tombs);
         long syncedAt = System.currentTimeMillis();
         Prefs.setClipLastSync(ctx, syncedAt);
+        Prefs.setClipLastHash(ctx, payloadHash);
+        Prefs.setClipSyncNote(ctx, SyncPolicy.successNote(
+                skippedUpload, downloadedImgs, uploadedImgs));
+        Prefs.setClipFailCount(ctx, 0);
+        Prefs.setClipNextAutoAt(ctx, 0L);
         int cloudTexts = 0;
         for (ClipboardData.Entry e : merged) if (e.cloud) cloudTexts++;
         int cloudImgs = 0;
@@ -292,9 +298,26 @@ public class SyncManager {
         final int fDownloaded = downloadedImgs;
         final int fUploaded = uploadedImgs;
         main.post(() -> applyLatestCloudToSystemClipboard(done));
+        if (skippedUpload) {
+            return "同步完成:云端文字 " + cloudTexts + " 条、图片 "
+                    + cloudImgs + " 张;内容未变,已跳过上传(下载图片 "
+                    + fDownloaded + " 张),待上传 0 条";
+        }
         return "同步成功:云端文字 " + cloudTexts + " 条、图片 " + cloudImgs
                 + " 张;本次下载图片 " + fDownloaded + " 张、上传图片 "
                 + fUploaded + " 张,待上传 0 条";
+    }
+
+    private void recordFailure(Exception e, int status) {
+        int code = status != 0 ? status : SyncPolicy.statusCode(
+                e == null ? null : e.getMessage());
+        String msg = e == null ? "未知错误" : e.getMessage();
+        int fails = Prefs.clipFailCount(ctx) + 1;
+        long now = System.currentTimeMillis();
+        long delay = SyncPolicy.failureDelayMs(fails, code, msg);
+        Prefs.setClipFailCount(ctx, fails);
+        Prefs.setClipNextAutoAt(ctx, now + delay);
+        Prefs.setClipSyncNote(ctx, SyncPolicy.failureNote(code, msg, delay));
     }
 
     /** 远端最新云端文字写回系统剪贴板方便直接粘贴;本地条目不参与。 */

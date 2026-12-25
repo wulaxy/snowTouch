@@ -842,7 +842,6 @@ public class ImeService extends InputMethodService {
         updateCandidates();
         if (!isPasswordField()) {
             sync.captureCurrent(); // 后台读不到,打开键盘补读刚复制的
-            sync.pullIfStale();
             main.removeCallbacks(delayedPrewarm);
             main.postDelayed(delayedPrewarm,
                     VoiceWarmPolicy.PREWARM_DELAY_MS);
@@ -3037,8 +3036,8 @@ public class ImeService extends InputMethodService {
         exitClipSelect(true);
         String msg;
         if (Prefs.webdavConfigured(this)) {
-            msg = "已标记上传到坚果云 1 条(本地保留),正在同步";
-            sync.syncCloudSoon();
+            msg = "已标记上传到坚果云 1 条(本地保留),正在手动同步";
+            sync.pull(null);
         } else {
             msg = "已标记上传 1 条(本地保留),填坚果云账号后同步";
         }
@@ -3073,7 +3072,7 @@ public class ImeService extends InputMethodService {
                 : "已移出云端 1 条,只留本地,填账号后同步删除";
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
         setStatus(msg);
-        sync.syncCloudSoon();
+        // 移出云端只记待同步墓碑;0.0.77 全部手动,不在后台自动上传
     }
 
     private void deleteClip(ClipItem item) {
@@ -3119,7 +3118,7 @@ public class ImeService extends InputMethodService {
             clipThumbCache.remove(item.image.id);
         }
         Prefs.setClipPinned(this, item.key(), false);
-        if (item.cloud()) sync.syncCloudSoon();
+        // 纯云端删除只写墓碑;0.0.77 全部手动,等主人点同步才推送
     }
 
     /** 多选批量删除:只确认一次,写清总数与含云端数,逐条套同一规则。 */
@@ -3252,7 +3251,7 @@ public class ImeService extends InputMethodService {
         }
         Prefs.saveClipAll(this, allText, allImg, tombs);
         ClipImages.cleanup(this, allImg);
-        if (!plan.deleteCloud.isEmpty()) sync.syncCloudSoon();
+        // 批量删除云端只写墓碑;0.0.77 全部手动,等主人点同步才推送
         String msg = ClipSelection.resultMessage(plan);
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
         setStatus(msg);
@@ -3291,7 +3290,7 @@ public class ImeService extends InputMethodService {
             if (clipTabPicker != null) clipTabPicker.setSelected(0, true);
             refreshClipboardList();
             showPanel(clipboardPanel);
-            if (!isPasswordField()) sync.pullIfStale();
+            // 0.0.77 剪贴板同步全部手动:打开面板不自动拉取/上传
         }
     }
 
@@ -3595,11 +3594,11 @@ public class ImeService extends InputMethodService {
                 }));
         funcAutoSyncBtn = new TextView(this);
         funcAutoSyncBtn.setTextSize(12.5f);
-        crow.addView(funcTile(IconView.SETTINGS, "自动同步",
+        crow.addView(funcTile(IconView.SETTINGS, "同步方式",
                 funcAutoSyncBtn, v -> {
                     vibrate();
-                    Prefs.setAutoSync(this, !Prefs.autoSync(this));
-                    refreshFuncSync();
+                    Toast.makeText(this, "自动同步已关闭，全部手动",
+                            Toast.LENGTH_SHORT).show();
                 }));
         TextView syncSub = new TextView(this);
         syncSub.setText("坚果云账号");
@@ -3727,14 +3726,14 @@ public class ImeService extends InputMethodService {
             int pending = ClipboardData.pendingCount(Prefs.clipboard(this),
                     Prefs.clipImages(this), Prefs.tombstones(this));
             funcSyncStatus.setText(ClipSyncStatus.summary(configured,
-                    Prefs.clipLastSync(this), pending));
+                    Prefs.clipLastSync(this), pending,
+                    Prefs.clipSyncNote(this)));
             styleSelectedText(funcSyncStatus, configured,
                     BLUE_DEEP, MUTED);
         }
         if (funcAutoSyncBtn != null) {
-            boolean on = Prefs.autoSync(this);
-            funcAutoSyncBtn.setText(on ? "开" : "关");
-            styleSelectedText(funcAutoSyncBtn, on, BLUE_DEEP, MUTED);
+            funcAutoSyncBtn.setText("全部手动");
+            styleSelectedText(funcAutoSyncBtn, false, BLUE_DEEP, MUTED);
         }
     }
 

@@ -87,18 +87,23 @@ public class ClipMultiSelectSelfTest {
         String formatted = ClipSyncStatus.timeText(1700000000000L);
         ok(formatted.matches("\\d{2}-\\d{2} \\d{2}:\\d{2}"),
                 "同步时间格式 MM-dd HH:mm got=" + formatted);
+        String manual = "\n自动同步已关闭，全部手动";
         eq("已配置有上次同步",
                 ClipSyncStatus.summary(true, formatted, 2),
-                "上次同步 " + formatted + "\n待上传 2 条");
+                "上次同步 " + formatted + "\n待上传 2 条" + manual);
         eq("已配置未同步过",
                 ClipSyncStatus.summary(true, "", 0),
-                "尚未同步\n待上传 0 条");
+                "尚未同步\n待上传 0 条" + manual);
         eq("未配置",
                 ClipSyncStatus.summary(false, formatted, -3),
-                "未配置坚果云\n待上传 0 条");
+                "未配置坚果云\n待上传 0 条" + manual);
         eq("ms 重载",
                 ClipSyncStatus.summary(true, 1700000000000L, 1),
-                "上次同步 " + formatted + "\n待上传 1 条");
+                "上次同步 " + formatted + "\n待上传 1 条" + manual);
+        eq("带跳过/失败原因",
+                ClipSyncStatus.summary(true, formatted, 1, "内容未变,已跳过上传"),
+                "上次同步 " + formatted + "\n待上传 1 条" + manual
+                        + "\n内容未变,已跳过上传");
 
         // ---------- 接线断言 ----------
         String ime = src("src/com/wulaxy/xueqingime/ImeService.java");
@@ -174,9 +179,9 @@ public class ClipMultiSelectSelfTest {
                 "设置页同步状态显示上次同步时间和待上传数");
 
         String gradle = src("build.gradle");
-        ok(gradle.contains("versionCode 76")
-                        && gradle.contains("versionName '0.0.76'"),
-                "版本升到 0.0.76");
+        ok(gradle.contains("versionCode 77")
+                        && gradle.contains("versionName '0.0.77'"),
+                "版本升到 0.0.77");
 
         System.out.println("ClipMultiSelectSelfTest OK " + checks + " 项");
     }

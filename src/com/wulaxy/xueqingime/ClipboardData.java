@@ -1,11 +1,14 @@
 package com.wulaxy.xueqingime;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * 剪贴板数据:文字条目 + 图片条目 + 墓碑,纯 Java 可自测。
@@ -515,6 +518,54 @@ public final class ClipboardData {
         root.put("userWords", uw);
         root.put("settings", new LinkedHashMap<>());
         return Json.stringify(root);
+    }
+
+    /**
+     * 0.0.77 同步内容规范化哈希:忽略每次生成都会变的 updated、根 device,
+     * 以及同步状态 synced;按 key 排序后 SHA-256。内容真变了哈希才变,
+     * 用来在上传前跳过内容未变的重复 PUT。
+     */
+    public static String contentHash(String json) {
+        if (json == null || json.trim().isEmpty()) return "";
+        Object root;
+        try {
+            root = Json.parse(json);
+        } catch (Exception e) {
+            root = json;
+        }
+        Object canonical = canonicalForHash(root, true);
+        String text = Json.stringify(canonical);
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] dig = md.digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(dig.length * 2);
+            for (byte b : dig) {
+                sb.append(String.format("%02x", b & 0xff));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return Integer.toHexString(text.hashCode());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Object canonicalForHash(Object v, boolean root) {
+        if (v instanceof Map) {
+            TreeMap<String, Object> out = new TreeMap<>();
+            for (Map.Entry<?, ?> e : ((Map<?, ?>) v).entrySet()) {
+                String k = String.valueOf(e.getKey());
+                if (root && ("updated".equals(k) || "device".equals(k))) continue;
+                if ("synced".equals(k)) continue;
+                out.put(k, canonicalForHash(e.getValue(), false));
+            }
+            return out;
+        }
+        if (v instanceof List) {
+            List<Object> out = new ArrayList<>();
+            for (Object o : (List<?>) v) out.add(canonicalForHash(o, false));
+            return out;
+        }
+        return v;
     }
 
     @SuppressWarnings("unchecked")

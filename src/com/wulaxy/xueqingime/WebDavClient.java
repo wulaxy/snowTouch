@@ -67,6 +67,15 @@ public class WebDavClient {
         ConflictException(String msg) { super(msg); }
     }
 
+    /** 带 HTTP 状态码的失败,供额度/权限类退避判断。 */
+    public static final class StatusException extends IOException {
+        public final int status;
+        StatusException(String msg, int status) {
+            super(msg);
+            this.status = status;
+        }
+    }
+
     private Resp request(String method, String url, byte[] data) throws IOException {
         return request(method, url, data, "application/json; charset=utf-8", null);
     }
@@ -152,7 +161,7 @@ public class WebDavClient {
         Resp r = request("GET", fileUrl(name), null);
         if (r.code == 404) return null;
         if (r.code < 200 || r.code >= 300) {
-            throw new IOException("WebDAV 下载失败 HTTP " + r.code);
+            throw new StatusException("WebDAV 下载失败 HTTP " + r.code, r.code);
         }
         return new RemoteFile(r.body, r.etag);
     }
@@ -173,7 +182,7 @@ public class WebDavClient {
             throw new ConflictException("远端已被其他设备更新");
         }
         if (r.code < 200 || r.code >= 300) {
-            throw new IOException("WebDAV 上传失败 HTTP " + r.code);
+            throw new StatusException("WebDAV 上传失败 HTTP " + r.code, r.code);
         }
         return r.code;
     }
@@ -211,7 +220,7 @@ public class WebDavClient {
         ensureImagesFolder();
         Resp r = request("PUT", imageUrl(fileName), data, mime);
         if (r.code < 200 || r.code >= 300) {
-            throw new IOException("WebDAV 图片上传失败 HTTP " + r.code);
+            throw new StatusException("WebDAV 图片上传失败 HTTP " + r.code, r.code);
         }
     }
 
@@ -221,7 +230,7 @@ public class WebDavClient {
         Resp r = request("GET", imageUrl(fileName), null);
         if (r.code == 404) return null;
         if (r.code < 200 || r.code >= 300) {
-            throw new IOException("WebDAV 图片下载失败 HTTP " + r.code);
+            throw new StatusException("WebDAV 图片下载失败 HTTP " + r.code, r.code);
         }
         return r.bytes.length <= maxBytes ? r.bytes : null;
     }

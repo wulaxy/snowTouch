@@ -584,8 +584,7 @@ public class SettingsActivity extends Activity {
         // ---------- 剪贴板与同步 ----------
         LinearLayout syncSec = section(root, "剪贴板与同步");
         fold(syncSec, "同步设置", true);
-        switchRow(syncSec, "自动同步", "日常同步只同步手动上传的云端条目;完全体备份另算",
-                () -> Prefs.autoSync(this), v -> Prefs.setAutoSync(this, v));
+        note(syncSec, "自动同步已关闭，全部手动：定时、打开键盘、复制、下载合并后都不会自动拉取或上传 clipboard.json 与图片；只有点下面「同步剪贴板与坚果云」或单条「上传到坚果云(仅此条)」才访问坚果云。完全体备份另算。");
         divider(syncSec);
         cycleRow(syncSec, "历史条数上限", null,
                 () -> String.valueOf(Prefs.clipMax(this)),
@@ -629,10 +628,11 @@ public class SettingsActivity extends Activity {
         buttonRow(syncSec,
                 button("同步剪贴板与坚果云", false, v -> {
                     saveDav();
-                    confirm("同步剪贴板与坚果云(拉取+推送)?",
-                            "先从坚果云拉取云端条目/墓碑合并,再把本机云端变更"
-                                    + "推到坚果云(xueqing-ime/clipboard.json与images/)。"
-                                    + "日常同步只处理手动上传过的云端条目;"
+                    confirm("手动同步剪贴板与坚果云?",
+                            "手动从坚果云拉取云端条目/墓碑合并;内容有变化才推送,"
+                                    + "内容未变自动跳过上传,不耗额度。"
+                                    + "推送本机云端变更到坚果云(xueqing-ime/clipboard.json与images/);"
+                                    + "日常只处理手动上传过的云端条目;"
                                     + "本地条目和本地图片不上传,也不改完全体备份文件。",
                             () -> {
                                 davStatus.setText("正在同步剪贴板…");
@@ -643,7 +643,7 @@ public class SettingsActivity extends Activity {
                             });
                 }));
         davStatus = statusText(syncSec);
-        note(syncSec, "这里只管剪贴板与坚果云的日常同步(拉取+推送):复制只记本地,"
+        note(syncSec, "这里只管剪贴板与坚果云的手动同步(拉取+按需推送,自动同步已关闭、全部手动):复制只记本地,"
                 + "长按卡片进入多选,只选 1 条点「单条操作」再选「上传到坚果云(仅此条)」"
                 + "才上传(含图片,单图上限 5MB),本地保留、云端多一份;"
                 + "「移出云端(只删云端)」只删云端副本,「删除本地副本(云端保留)」只删本地副本。"
@@ -902,7 +902,7 @@ public class SettingsActivity extends Activity {
         int pending = ClipboardData.pendingCount(Prefs.clipboard(this),
                 Prefs.clipImages(this), Prefs.tombstones(this));
         return ClipSyncStatus.summary(Prefs.webdavConfigured(this),
-                Prefs.clipLastSync(this), pending);
+                Prefs.clipLastSync(this), pending, Prefs.clipSyncNote(this));
     }
 
     private void refreshSyncStatus() {
