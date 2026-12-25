@@ -150,21 +150,41 @@ public class PunctSelfTest {
         eq("1页句号键上滑中文", Punct.bottomUps(0, true)[1], "》");
         eq("1页逗号键上滑英文", Punct.bottomUps(0, false)[0], "<");
         eq("1页句号键上滑英文", Punct.bottomUps(0, false)[1], ">");
-        // 第 0 页 Q 行 10 个符号与数字上/下滑
+        // 第 0 页 Q 行 10 个符号与数字上/下滑:0.0.75 按常用度/中英相关性筛选,
+        // 整排钉死顺序,中英同槽全/半角对应;不常用括号/几何不进键面第一页
+        String[] qEnAll = {"{", "}", "[", "]", "\\", "$", "%", "*", "=", "+"};
+        String[] qZhAll = {"｛", "｝", "【", "】", "＼", "￥", "%", "*", "=", "+"};
         String[] qEn = Punct.pageRows(0, false)[1];
         String[] qZh = Punct.pageRows(0, true)[1];
-        eq("Q行英文首", qEn[0], "{");
-        eq("Q行中文首", qZh[0], "｛");
-        eq("Q行英文[", qEn[2], "[");
-        eq("Q行中文【", qZh[2], "【");
+        for (int i = 0; i < 10; i++) {
+            eq("Q行英文" + i, qEn[i], qEnAll[i]);
+            eq("Q行中文" + i, qZh[i], qZhAll[i]);
+        }
         String[] dEn = Punct.digitUps(0, false);
         String[] dZh = Punct.digitUps(0, true);
-        eq("数字上滑英文首", dEn[0], "|");
-        eq("数字上滑中文首", dZh[0], "｜");
-        eq("数字上滑英文尾", dEn[9], "〗");
+        String[] dEnAll = {"|", "`", "×", "÷", "±", "≠", "≈", "≤", "≥", "∞"};
+        String[] dZhAll = {"｜", "·", "×", "÷", "±", "≠", "≈", "≤", "≥", "∞"};
+        for (int i = 0; i < 10; i++) {
+            eq("数字上滑英文" + i, dEn[i], dEnAll[i]);
+            eq("数字上滑中文" + i, dZh[i], dZhAll[i]);
+        }
         String[] ddEn = Punct.digitDowns(0, false);
-        eq("数字下滑英文首", ddEn[0], "〔");
-        eq("数字下滑英文尾", ddEn[9], "≈");
+        String[] ddZh = Punct.digitDowns(0, true);
+        String[] ddEnAll = {"√", "℃", "°", "€", "£", "¢", "←", "→", "↑", "↓"};
+        for (int i = 0; i < 10; i++) {
+            eq("数字下滑英文" + i, ddEn[i], ddEnAll[i]);
+            eq("数字下滑中文" + i, ddZh[i], ddEnAll[i]);
+        }
+        for (String bad : new String[]{"「", "」", "『", "』", "〈", "〉", "〖", "〗",
+                "〔", "〕", "△", "▲", "□", "■"}) {
+            for (int page = 0; page < Punct.pageCount(); page++) {
+                for (String sym : Punct.pageSlots(page, true)) {
+                    if (bad.equals(sym) && page == 0) {
+                        throw new AssertionError("不常用括号/几何不该进键面第一页: " + bad);
+                    }
+                }
+            }
+        }
 
         // 数学/货币/箭头/希腊符号一个不少(中英一致的类目)
         String[] allZh = new String[148];
@@ -186,6 +206,8 @@ public class PunctSelfTest {
         }
         // 最后一页只有希腊尾巴 4 个(ψ ω Δ Ω),后面空槽
         eq("末页首槽", Punct.pageSlots(3, true)[0], "ψ");
+        eq("末页第2槽", Punct.pageSlots(3, true)[1], "ω");
+        eq("末页第3槽", Punct.pageSlots(3, true)[2], "Δ");
         eq("末页第4槽", Punct.pageSlots(3, true)[3], "Ω");
         eq("末页空槽", Punct.pageSlots(3, true)[4], "");
         eq("末页末槽空", Punct.pageSlots(3, true)[47], "");

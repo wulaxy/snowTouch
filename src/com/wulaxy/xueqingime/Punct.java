@@ -5,17 +5,17 @@ package com.wulaxy.xueqingime;
 *
 * 字母键上滑保留第一页常用符号浮现层;完整符号另有独立符号页
 * (底行「符号」打开,分类网格可滚动,拉高调整键多露几行)。
-* 符号顺序只用豆包一套(2026-12-20 小宝截图定版,不混别家):
-* 数字键单独一排(点按 1-0,上滑/下滑各带一排符号);Q 行字母
-* 上滑一排符号(10);A 行上滑 - / : ; ( ) ~ ' "(9);Z 行上滑
-* @ _ # & ? ! …(7);底行逗号/句号上滑 《》/<>(2)。中文模式同槽位
-* 出全角对应(— 、 ： ； （ ） ～ ‘ “ / @ —— # & ？ ！ …),
-* 英文模式同槽位半角,中英一一同槽对应。
-* 键面小符号从 A/Z 原顺序接着排(Q 行、数字上滑、数字下滑各 10),
-* 每页 48 槽。符号池按常用(豆包序)→标点→数学→货币单位→箭头
-* 特殊→希腊连续排,共 148 个,48 槽一页排 4 页(最后一页不满,
-* 空槽上滑无动作);《》/<> 排在常用末尾,正好落第 1 页逗号/
-* 句号键上滑。
+* 0.0.75 符号顺序沿用豆包 A/Z/Q/底行原序,但键面第一页按常用度与
+* 中英相关性筛选:数字键单独一排(点按 1-0,上滑/下滑各带一排符号);
+* A 行上滑 - / : ; ( ) ~ ' "(9);Z 行上滑 @ _ # & ? ! …(7);底行
+* 逗号/句号上滑 <>/《》(2);Q 行上滑 { } [ ] \ $ % * = +(10);
+* 数字上滑 | ` × ÷ ± ≠ ≈ ≤ ≥ ∞(10);数字下滑 √ ℃ ° € £ ¢ ← → ↑ ↓(10)。
+* 中文模式同槽出全角对应(— 、 ： ； （ ） ～ ‘ “ / @ —— # & ？ ！ … /
+* ｛ ｝ 【 】 ＼ ￥ % * = + / ｜ · × ÷ ± ≠ ≈ ≤ ≥ ∞),英文模式同槽
+* 半角,中英一一同槽对应。
+* 不常用括号/几何(「」『』〈〉〖〗〔〕△▲□■)与生僻数学/货币/希腊
+* 不进第一页,仍留在符号页和 148 个符号池的后续页(池大小不变,只是
+* 第一页 48 槽先放常用符号,48 槽一页共 4 页,最后一页不满、空槽上滑无动作)。
 * 独立符号页是下滑滚动的,不照豆包分页硬拆成一堆小类:
 * 只分标点/数学/货币单位/箭头特殊/希腊/其他文字六大段连续
 * 下滑,点分类只是定位到该段。同一符号在整个符号页只出现
@@ -137,26 +137,60 @@ slots[i] = start + i < pool.length ? pool[start + i] : "";
 return slots;
 }
 
-/** 实际符号语言:中英模式与长按中英键临时翻转叠加。 */
+/** 符号语言:0.0.75 中英键按下即切语言,不再另叠临时翻转;
+* 保留纯逻辑函数供符号页/自测直接表达两种语言的对应关系。 */
 public static boolean symbolChinese(boolean chinese, boolean tempFlip) {
 return tempFlip ? !chinese : chinese;
 }
 
 /**
-* 符号池:六个类目按原顺序展开(常用跳过数字行),
-* 《》/<> 插在常用 16 个之后。共 148 个,48 槽一页排 4 页。
+* 键面第一页 48 槽(英文半角),槽位顺序:
+* A 9 / Z 7 / 底行 2 / Q 10 / 数字上滑 10 / 数字下滑 10。
+* 中文模式每格用 map(en, true) 得全角,天然同槽对应。
+* 口径:中文优先常用全角标点、英文优先常用半角符号;不常用括号/几何、
+* 生僻数学/货币单位留在符号页,不进第一页。
+*/
+private static final String[] KEY_FACE_EN = {
+"-", "/", ":", ";", "(", ")", "~", "'", "\"",
+"@", "_", "#", "&", "?", "!", "…",
+"<", ">",
+"{", "}", "[", "]", "\\", "$", "%", "*", "=", "+",
+"|", "`", "×", "÷", "±", "≠", "≈", "≤", "≥", "∞",
+"√", "℃", "°", "€", "£", "¢", "←", "→", "↑", "↓",
+};
+
+private static String[] keyFaceSymbols(boolean chinese) {
+String[] out = new String[KEY_FACE_EN.length];
+for (int i = 0; i < out.length; i++) {
+out[i] = chinese ? map(KEY_FACE_EN[i], true) : KEY_FACE_EN[i];
+}
+return out;
+}
+
+/**
+* 符号池:第一页放筛选后的常用 48 槽,其后接原六类目顺序的剩余符号
+* (常用跳过数字行,《》/<> 在常用里);总共仍 148 个不增不减,48 槽一页 4 页。
 */
 private static String[] pool(boolean chinese) {
+String[] keyFace = keyFaceSymbols(chinese);
 java.util.List<String> out = new java.util.ArrayList<>();
+java.util.Set<String> seen = new java.util.HashSet<>();
+for (String sym : keyFace) {
+if (seen.add(sym)) out.add(sym);
+}
 for (int cat = 0; cat < 6; cat++) {
 String[][] rows = categoryRows(cat, chinese);
 // 常用类目第一行是数字(已固定顶排),不进池;其余类目三行全进
 for (int r = cat == 0 ? 1 : 0; r < 3; r++) {
-for (String sym : rows[r]) out.add(sym);
+for (String sym : rows[r]) {
+if (seen.add(sym)) out.add(sym);
+}
 }
 if (cat == 0) {
-out.add(chinese ? "《" : "<");
-out.add(chinese ? "》" : ">");
+for (String sym : new String[]{chinese ? "《" : "<",
+chinese ? "》" : ">"}) {
+if (seen.add(sym)) out.add(sym);
+}
 }
 }
 return out.toArray(new String[0]);

@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -348,8 +349,22 @@ public class ImeService extends InputMethodService {
     private final TranslateMode translateMode = new TranslateMode();
     private final TranslateCache translateCache = new TranslateCache(); // 多句 LRU,重复译秒出
     private final Runnable translateDebounce = this::doTranslateNow;
-    // 0.0.74 长按中英键临时翻转符号语言(不改 chinese,松手恢复)
-    private boolean langTempSymbolFlip;
+    // 0.0.75 中英键状态机:按下即切、轻点保持、长按临时、松手/取消回退
+    private final LangKeyLogic langLogic = new LangKeyLogic(true);
+    private Bitmap emojiIconBitmap;
+    private boolean emojiIconTried;
+    private final Runnable insetsKick = () -> {
+        try {
+            if (rootView == null || getWindow() == null) return;
+            applyFloatingWindow();
+            rootView.requestLayout();
+            rootView.requestApplyInsets();
+            Window window = getWindow().getWindow();
+            if (window != null) window.getDecorView().requestLayout();
+        } catch (Throwable t) {
+            CrashLog.write(this, "ime-insets-kick", t);
+        }
+    };
     private final java.util.List<KeyView> symbolKeys = new ArrayList<>();
     private KeyView emojiKey; // 底行表情/符号键,长按中英翻符号期间原地同步激活态不重建
     private KeyView symbolKey;
@@ -721,11 +736,37 @@ public class ImeService extends InputMethodService {
         }
     }
 
+    /**
+     * 非全屏时按键盘根视图在窗口中的实际顶部显式报 IME insets,
+     * 防止首次弹出时窗口布局未稳导致 WhatsApp 等 edge-to-edge 应用
+     * 收不到正确的输入法高度而不抬高;全屏 extract 保持系统默认不缩应用。
+     */
+    @Override
+    public void onComputeInsets(Insets outInsets) {
+        super.onComputeInsets(outInsets);
+        try {
+            if (isFullscreenMode() || isExtractViewShown()) return;
+            View input = rootView;
+            if (input == null || input.getHeight() <= 0) return;
+            int[] loc = new int[2];
+            input.getLocationInWindow(loc);
+            outInsets.contentTopInsets = loc[1];
+            outInsets.visibleTopInsets = loc[1];
+        } catch (Throwable t) {
+            CrashLog.write(this, "compute-insets", t);
+        }
+    }
+
     @Override
     public void onWindowShown() {
         super.onWindowShown();
         try {
             applyFloatingWindow(); // 系统每次显示可能重置窗口属性
+            // 窗口真正可见后补一次重排/insets 分发,强制 IME insets 源框重报:
+            // 首帧窗口还没显示时 requestLayout 可能被吞,应用要等拖高度才抬高
+            main.removeCallbacks(insetsKick);
+            main.post(insetsKick);
+            main.postDelayed(insetsKick, 80);
             refreshSpaceWaveform();
             // 预热延后 300ms:先让键盘首帧出来,不抢呼出那一下
             main.removeCallbacks(delayedPrewarm);
@@ -810,6 +851,7 @@ public class ImeService extends InputMethodService {
         try { clearVoiceEditWatch(); } catch (Throwable ignored) {}
         stopRecording(false);
         main.removeCallbacks(delayedPrewarm);
+        main.removeCallbacks(insetsKick);
         try { if (voice != null) voice.scheduleIdleRelease(); }
         catch (Throwable ignored) {}
         super.onFinishInputView(finishingInput);
@@ -1814,17 +1856,18 @@ public class ImeService extends InputMethodService {
         syncSpaceBubbleColor(); // 重建空格键也跟上当前气泡色
     }
 
-    /** 当前符号语言:中英模式叠加上中英键长按临时翻转。 */
+    /** 当前符号语言:直接跟当前中英语言(中英键按下即切,不再另叠临时翻转)。 */
     private boolean symbolChinese() {
-        return Punct.symbolChinese(chinese, langTempSymbolFlip);
+        return chinese;
     }
 
-    /** 长按中英键临时翻转/松手恢复:原地换小符号,不重建按住的键。 */
+    /** 中英/临时切换:原地换键面小符号与中英键蓝字,不重建按住的键。 */
     private void applySymbolLanguage() {
         boolean symZh = symbolChinese();
         for (KeyView k : symbolKeys) k.applySymbolLanguage(symZh);
         if (langKey != null) {
-            langKey.active = langTempSymbolFlip; // 长按期间键面高亮,松手恢复
+            langKey.langChinese = chinese;
+            langKey.active = langLogic.isTemporary(); // 长按临时期间键面高亮,松手恢复
             langKey.invalidate();
         }
     }
@@ -1926,7 +1969,7 @@ public class ImeService extends InputMethodService {
             k.subDownEn = downEn;
             k.subDown = symZh ? downZh : downEn;
             k.labelTextSize = 14f;
-            k.labelShiftUpDp = -3f; // 两排小符号占键面上方,数字略下移
+            k.labelShiftUpDp = 0f; // 三区布局:左上一符号、正中数字、右下一符号
             symbolKeys.add(k);
             k.setOnKey((id, gesture) -> onDigit(digit, k, gesture));
             row.addView(k, keyParams(1f));
@@ -2001,9 +2044,8 @@ public class ImeService extends InputMethodService {
     private LinearLayout bottomRow() {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        // 0.0.74 中英键与符号键交换位置:中英 / 表情 / , / 空格 / . / 符号 / 换行。
-        // 中英键长按临时翻转所有符号语言(另一只手可点符号),松手恢复;
-        // 点按仍正常切中英,不与长按冲突。
+        // 底行顺序:中英 / 表情 / , / 空格 / . / 符号 / 换行。
+        // 中英键按下即原地切中英并同步符号,轻点保持,长按临时、松手/取消回退。
         langKey = new KeyView("中", "英", true);
         langKey.langChinese = chinese;
         langKey.longPressLang = true;
@@ -2013,6 +2055,7 @@ public class ImeService extends InputMethodService {
         KeyView emojiBtn = new KeyView("表情", "", true);
         emojiKey = emojiBtn;
         emojiKey.labelTextSize = 15f;
+        emojiKey.icon = KeyView.ICON_EMOJI; // Doro 提供的蓝白表情图标,不自绘
         emojiKey.active = emojiPanel != null
                 && emojiPanel.getVisibility() == View.VISIBLE;
         emojiKey.setOnKey((id, gesture) -> {
@@ -2987,10 +3030,11 @@ public class ImeService extends InputMethodService {
         refreshPanelChrome(panel == clipboardPanel && panel != null);
         // 四宫格三态:表情/符号=返回,组词=展开,语音=优化,其余普通
         refreshExpandBtn();
-        // 长按中英键翻转符号期间不能重建键盘(会销毁按住的键且松手收不到恢复)
+        // 中英键按住期间(含长按临时)不能重建键盘,否则会销毁按住的键、
+        // 松手收不到回退;只原地刷底行激活态,等松手再恢复
         if (keysBox != null) {
-            if (!langTempSymbolFlip) buildKeys();
-            else syncBottomKeyActive(); // 长按翻符号期间只原地刷激活态,不销毁按住的键
+            if (!langLogic.isPressed()) buildKeys();
+            else syncBottomKeyActive();
         }
         // 正常顶栏常驻:表情面板打开时候选/工具图标照常显示可用,
         // 面板只占键盘区高度(默认统一,抬高态跟着抬),总高不跳
@@ -4967,44 +5011,56 @@ public class ImeService extends InputMethodService {
     }
 
     /**
-     * 中英键手势:点按切中英;长按进入临时符号语言(当前中→符号英,
-     * 当前英→符号中,另一只手可点符号/符号页),松手或取消恢复,
-     * 不改 chinese 本身。
+     * 中英键手势(0.0.75 状态机 LangKeyLogic):
+     * 8=按下即切语言并原地刷新符号,不重建按键;
+     * 3=长按到点标记临时,按住期间保持切后语言、键面高亮;
+     * 0=轻点松手保持切后语言;
+     * 4=长按松手、5=取消/横滑接管/上下滑/窗口丢触摸都恢复按下前语言。
      */
     private void onLangKey(int gesture) {
-        if (gesture == 3) {
-            if (!langTempSymbolFlip) {
-                langTempSymbolFlip = true;
+        switch (gesture) {
+            case 8:
+                if (langLogic.isPressed()) return;
                 vibrate();
-                applySymbolLanguage();
-                refreshSymbolPanelIfOpen();
-            }
-            return;
-        }
-        if (gesture == 4 || gesture == 5) {
-            if (langTempSymbolFlip) {
-                langTempSymbolFlip = false;
-                applySymbolLanguage();
-                refreshSymbolPanelIfOpen();
-                // 原地恢复并同步底行激活态,不重建键盘:另一只手可能仍按着符号键
-                syncBottomKeyActive();
-            }
-            return;
-        }
-        if (gesture == 0) {
-            langTempSymbolFlip = false;
-            toggleLanguage();
+                applyLanguageState(langLogic.onDown());
+                break;
+            case 3:
+                if (langLogic.onLongPress()) {
+                    if (langKey != null) {
+                        langKey.langChinese = chinese;
+                        langKey.active = true;
+                        langKey.invalidate();
+                    }
+                }
+                break;
+            case 0:
+            case 4:
+                applyLanguageState(langLogic.onUp());
+                break;
+            case 5:
+            case 1:
+            case 2:
+                applyLanguageState(langLogic.onCancel());
+                break;
+            default:
+                break;
         }
     }
 
-    private void toggleLanguage() {
-        invalidatePolish();
-        flushComposition(false);
-        chinese = !chinese;
-        langTempSymbolFlip = false;
-        buildKeys(); // 符号页不变,浮现标点随中英重映射
-        setStatus("");
-        updateCandidates();
+    /** 应用中英键状态机结果:语言真变了才清组词/刷候选,键面始终原地同步不重建。 */
+    private void applyLanguageState(boolean newChinese) {
+        boolean changed = chinese != newChinese;
+        if (changed) {
+            invalidatePolish();
+            flushComposition(false);
+            chinese = newChinese;
+            setStatus("");
+        }
+        applySymbolLanguage();
+        if (changed) {
+            refreshSymbolPanelIfOpen();
+            updateCandidates();
+        }
     }
 
     // 候选 TextView 复用池:候选行每次按键都重建,原来每键 new 二三十个
@@ -7694,6 +7750,24 @@ public class ImeService extends InputMethodService {
             }
         }
 
+        /** 懒加载 Doro 提供的表情图标(256×256 透明底);失败返回 null 走文字兜底。 */
+        private Bitmap emojiBitmap() {
+            if (!emojiIconTried) {
+                emojiIconTried = true;
+                try {
+                    int id = getResources().getIdentifier(
+                            "emoji_icon", "drawable", getPackageName());
+                    if (id != 0) {
+                        emojiIconBitmap = BitmapFactory.decodeResource(
+                                getResources(), id);
+                    }
+                } catch (Throwable t) {
+                    emojiIconBitmap = null;
+                }
+            }
+            return emojiIconBitmap;
+        }
+
         /** 原地切符号语言:中英长按期间所有符号键换另一套,松手换回。 */
         void applySymbolLanguage(boolean symZh) {
             if (labelZh != null) label = symZh ? labelZh : labelEn;
@@ -7808,17 +7882,19 @@ public class ImeService extends InputMethodService {
                 canvas.drawText("英", getWidth() / 2f + dp(7), getHeight() / 2f + dp(13), paint);
                 return;
             }
+            boolean hasSubDown = subDown != null && !subDown.isEmpty();
             if (!sub.isEmpty()) {
                 paint.setTextSize(dp(8.5f));
                 paint.setTextAlign(Paint.Align.LEFT);
                 paint.setColor(gesture == 1 ? BLUE : INK); // 小符号与字母同色
                 canvas.drawText(sub, dp(6),
-                        subDown == null || subDown.isEmpty() ? dp(13) : dp(11),
-                        paint);
-                if (subDown != null && !subDown.isEmpty()) {
-                    // 数字键:两排小符号都放键面上方(上滑/下滑),不挤出数字
+                        hasSubDown ? dp(12) : dp(13), paint);
+                if (hasSubDown) {
+                    // 数字键三区:左上是上滑符号、正中数字、右下是下滑符号
+                    paint.setTextAlign(Paint.Align.RIGHT);
                     paint.setColor(gesture == 2 ? BLUE : INK);
-                    canvas.drawText(subDown, dp(6), dp(20), paint);
+                    canvas.drawText(subDown, getWidth() - dp(6),
+                            getHeight() - dp(5), paint);
                 }
                 paint.setTextAlign(Paint.Align.CENTER);
             }
@@ -7831,7 +7907,8 @@ public class ImeService extends InputMethodService {
                     : (letter ? 18 : (special ? 13 : 16))));
             paint.getFontMetrics(keyFm);
             float y = getHeight() / 2f - (keyFm.ascent + keyFm.descent) / 2f
-                    + (sub.isEmpty() ? 0 : dp(2.5f)) - dp(labelShiftUpDp);
+                    + ((sub.isEmpty() || hasSubDown) ? 0 : dp(2.5f))
+                    - dp(labelShiftUpDp);
             canvas.drawText(mainText, getWidth() / 2f, y, paint);
             if (active && !accent) drawSelLine(canvas);
         }
@@ -7874,15 +7951,30 @@ public class ImeService extends InputMethodService {
                 } else {
                     canvas.drawPath(path, paint);
                 }
-            } else if (icon == ICON_EMOJI) { // 表情:圆脸+双眼+笑弧
-                float r = dp(9);
-                canvas.drawCircle(cx, cy, r, paint);
-                paint.setStyle(Paint.Style.FILL);
-                canvas.drawCircle(cx - dp(3.4f), cy - dp(2), dp(1.2f), paint);
-                canvas.drawCircle(cx + dp(3.4f), cy - dp(2), dp(1.2f), paint);
-                paint.setStyle(Paint.Style.STROKE);
-                canvas.drawArc(new RectF(cx - dp(4.8f), cy - dp(3.6f),
-                        cx + dp(4.8f), cy + dp(4.8f)), 25, 130, false, paint);
+            } else if (icon == ICON_EMOJI) { // 表情:用 Doro 提供的蓝白图标,不自绘
+                Bitmap bmp = emojiBitmap();
+                if (bmp != null) {
+                    float size = dp(25);
+                    float left = cx - size / 2f, top = cy - size / 2f;
+                    RectF dst = new RectF(left, top, left + size, top + size);
+                    // 深色键面蓝线对比不足:先垫白色圆底保证图标清楚
+                    if (Theme.luminance(KEY_FACE) < 0.35) {
+                        paint.setStyle(Paint.Style.FILL);
+                        paint.setColor(0xFFFFFFFF);
+                        canvas.drawCircle(cx, cy, size * 0.46f, paint);
+                    }
+                    paint.setStyle(Paint.Style.FILL);
+                    canvas.drawBitmap(bmp, null, dst, paint);
+                } else {
+                    // 资源缺失兜底:退回文字「表情」,不画自绘假图标
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setColor(color);
+                    paint.setTextAlign(Paint.Align.CENTER);
+                    paint.setTextSize(dp(15f));
+                    paint.getFontMetrics(keyFm);
+                    canvas.drawText(label, cx,
+                            cy - (keyFm.ascent + keyFm.descent) / 2f, paint);
+                }
             } else { // backspace:圆角框 + ×
                 float w = dp(13), h = dp(9.5f);
                 path.moveTo(cx - w + dp(5), cy - h);
@@ -7916,6 +8008,8 @@ public class ImeService extends InputMethodService {
                     downTimeMs = System.currentTimeMillis();
                     lastX = downX;
                     invalidate();
+                    // 0.0.75 中英键按下即切:不等松手/长按计时,ACTION_DOWN 立刻通知
+                    if (longPressLang && onKey != null) onKey.onKey(label, 8);
                     if (repeat && onKey != null) {
                         onKey.onKey(label, 0);
                         handler.postDelayed(repeater, 400);
@@ -7960,6 +8054,10 @@ public class ImeService extends InputMethodService {
                                                         .SWIPE_THRESHOLD_DP)) {
                             cursorSwipe = true;
                             handler.removeCallbacks(longTimer);
+                            // 横滑接管光标=取消中英键本次按下,临时/按下即切都回退
+                            if (longPressLang && onKey != null) {
+                                onKey.onKey(label, 5);
+                            }
                             vibrate();
                         }
                         if (cursorSwipe) {
@@ -7975,6 +8073,10 @@ public class ImeService extends InputMethodService {
                             if (g != gesture) {
                                 gesture = g;
                                 invalidate();
+                                // 中英键上下滑不取符号/大写,立即取消并回退语言
+                                if (longPressLang && g != 0 && onKey != null) {
+                                    onKey.onKey(label, 5);
+                                }
                             }
                         }
                     }
@@ -8002,6 +8104,7 @@ public class ImeService extends InputMethodService {
                     handler.removeCallbacks(longTimer);
                     handler.removeCallbacks(clearCheck);
                     if (longFired && onKey != null) onKey.onKey(label, 5);
+                    else if (longPressLang && onKey != null) onKey.onKey(label, 5);
                     longFired = false;
                     cancelArmed = false;
                     cursorSwipe = false;

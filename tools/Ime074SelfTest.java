@@ -82,29 +82,31 @@ public class Ime074SelfTest {
                         && bottom.contains("onLangKey(gesture)"));
         ok("长按中英键启动计时",
                 ime.contains("if (longPressVoice || longPressLang)"));
+        // 0.0.75 改为按下即切 + LangKeyLogic 状态机:原长按才翻的断言按新语义更新
         String langKey = between(ime, "private void onLangKey(int gesture)",
-                "private void toggleLanguage()");
-        ok("长按进入临时翻转(gesture 3)", langKey.contains("gesture == 3")
-                && langKey.contains("langTempSymbolFlip = true"));
-        ok("松手/取消恢复(gesture 4/5)",
-                langKey.contains("gesture == 4 || gesture == 5")
-                        && langKey.contains("langTempSymbolFlip = false"));
-        ok("点按才切中英(gesture 0)",
-                langKey.contains("gesture == 0")
-                        && langKey.contains("toggleLanguage()"));
-        ok("临时翻转原地换键面不重建",
+                "private void applyLanguageState(");
+        ok("中英键按状态机处理按下/长按/松手/取消",
+                langKey.contains("langLogic.onDown()")
+                        && langKey.contains("langLogic.onLongPress()")
+                        && langKey.contains("langLogic.onUp()")
+                        && langKey.contains("langLogic.onCancel()"));
+        ok("按下即切语言(gesture 8)",
+                langKey.contains("case 8:")
+                        && ime.contains("if (longPressLang && onKey != null) onKey.onKey(label, 8);"));
+        ok("临时切换原地换键面不重建",
                 ime.contains("k.applySymbolLanguage(symZh)")
                         && ime.contains("if (labelZh != null) label = symZh ? labelZh : labelEn;")
                         && ime.contains("subDown = symZh ? subDownZh : subDownEn;"));
-        ok("符号语言叠加临时翻转",
-                ime.contains("Punct.symbolChinese(chinese, langTempSymbolFlip)"));
-        ok("长按期间面板切换不重建键盘只同步激活态",
-                ime.contains("if (!langTempSymbolFlip) buildKeys();")
+        ok("符号语言直接跟当前语言",
+                between(ime, "private boolean symbolChinese()",
+                        "private void applySymbolLanguage()").contains("return chinese;"));
+        ok("中英键按住期间面板切换不重建键盘只同步激活态",
+                ime.contains("if (!langLogic.isPressed()) buildKeys();")
                         && ime.contains("else syncBottomKeyActive();"));
         String onLang = between(ime, "private void onLangKey(int gesture)",
-                "private void toggleLanguage()");
-        ok("松手恢复原地刷新不重建按住的键",
-                onLang.contains("syncBottomKeyActive();")
+                "private void applyLanguageState(");
+        ok("松手/取消原地刷新不重建按住的键",
+                onLang.contains("applyLanguageState(")
                         && !onLang.contains("buildKeys();"));
         ok("符号面板可见时同步刷新",
                 ime.contains("refreshSymbolPanelIfOpen();"));
