@@ -156,12 +156,30 @@ public class PinyinEngine {
     // 字级三元 LM:前两字 -> (第三字 -> 量化增益*10),重排用
     private volatile Map<String, Map<String, Byte>> trigram =
             java.util.Collections.emptyMap();
+    // 段内 LM 热路径用的免分配索引: (前两字 << 16 | 首字) -> 下一字:增益
+    private volatile Map<Integer, Map<Character, Byte>> triFast = new HashMap<>();
     // 个人短语首字母直达:首字母串 -> 短语(设置里常用短语)
     private final Map<String, List<String>> phraseInitials = new HashMap<>();
     // 学习衰减计数:每学满 200 次全体计数打七折,旧习惯让位
     private int learnSinceDecay = 0;
     // 三元重排权重(语料扫出来的,见 dist 报告;自测可调)
     public double lmWeight = 0.5;
+    // 简拼/长句 DP 调参(0.0.73 按 fixed 评测集扫出来的,见 docs/EVAL-0.0.73.md)
+    /** 整句 DP 走宽 beam/段内 LM 的最短字母数。 */
+    static final int LONG_DP_MIN = 6;
+    /** 长串整句 DP 回传给主候选池的条数。 */
+    static final int DP_K = 30;
+    /** 短串整句 DP 回传条数(旧口径)。 */
+    static final int DP_K_SHORT = 10;
+    /** 模糊变体整句召回用的 beam(精度与 24 持平,延迟减半)。 */
+    static final int FZ_DP_BEAM = 8;
+    /** 段内三元 LM 相对整串重排的放大倍数(帮助正确路径留在 beam 里)。 */
+    static final double DP_LM_SCALE = 1.5;
+    /** 每个位置保留的路径数(0.0.73 由 6 提到 24,长句/首字母整句召回涨)。 */
+    static final int DP_BEAM = 24;
+    /** 简拼词段基础罚分与每多一字追加(2 字 2.6,每多一字 +2.2)。 */
+    static final double ABBREV_PEN_BASE = 2.6;
+    static final double ABBREV_PEN_STEP = 2.2;
     // 候选排序模式(设置可调):智能/词频/学习/上下文
     public static final int SORT_SMART = 0;
     public static final int SORT_FREQ = 1;
@@ -630,6 +648,17 @@ public class PinyinEngine {
             }
         }
         trigram = table;
+        Map<Integer, Map<Character, Byte>> fast = new HashMap<>(table.size() * 4 / 3 + 16);
+        for (Map.Entry<String, Map<String, Byte>> en : table.entrySet()) {
+            String k = en.getKey();
+            Map<String, Byte> m = en.getValue();
+            Map<Character, Byte> fm = new HashMap<>(m.size() * 2 + 4);
+            for (Map.Entry<String, Byte> e2 : m.entrySet()) {
+                fm.put(e2.getKey().charAt(0), e2.getValue());
+            }
+            fast.put((k.charAt(0) << 16) | k.charAt(1), fm);
+        }
+        triFast = fast;
     }
 
     public int trigramSize() {
@@ -661,6 +690,28 @@ public class PinyinEngine {
         if (n == 0) return 0;
         double b = lmWeight * contextWeight() * sum / n;
         return Math.max(-1.1, Math.min(1.1, b));
+    }
+
+    /** 段内三元 LM 增量:prevTail(最多两字)+ text 逐字查表,口径同 lmBoost。 */
+    private double lmStep(String prevTail, String text) {
+        Map<Integer, Map<Character, Byte>> tri = triFast;
+        if (tri.isEmpty() || text == null || text.isEmpty()) return 0;
+        int tl = prevTail == null ? 0 : prevTail.length();
+        int len = text.length();
+        int total = tl + len;
+        double sum = 0;
+        int n = 0;
+        for (int i = Math.max(2, tl); i < total; i++) {
+            char c2 = i - 1 < tl ? prevTail.charAt(i - 1) : text.charAt(i - 1 - tl);
+            char c1 = i - 2 < tl ? prevTail.charAt(i - 2) : text.charAt(i - 2 - tl);
+            char c0 = i < tl ? prevTail.charAt(i) : text.charAt(i - tl);
+            Map<Character, Byte> m = tri.get((c1 << 16) | c2);
+            Byte q = m == null ? null : m.get(c0);
+            sum += q != null ? q / 10.0 : (m != null ? -0.35 : -0.15);
+            n++;
+        }
+        if (n == 0) return 0;
+        return lmWeight * contextWeight() * DP_LM_SCALE * sum / n * len;
     }
 
     /**
@@ -734,7 +785,10 @@ public class PinyinEngine {
                 b = Math.max(b, 2.4 + 0.12 * (len - 1));
             }
             Map<String, Byte> m = lcccBigram.get(p);
-            if (m != null) {
+            if (m != null && !(p.length() == 1
+                    && next.length() == 1 && "的得地德".contains(next))) {
+                // 单字->的得地德 的词级二元噪声大(口->德:40 把「门前的小盒子」
+                // 顶成门口德),这一族交给字级三元/词频判
                 Byte q = m.get(next);
                 if (q != null) b = Math.max(b, q / 10.0 * lcccWeight);
             }
@@ -1913,7 +1967,10 @@ public class PinyinEngine {
             exactProtectTop = exactTop0;
             // 多路召回:DP 整句多召回几条进池,靠三元重排选,
             // 不再只拿前 3 条——正确整句常排在 DP 第 4-10 位
-            for (Cand c : segmentList(py, smart ? 10 : 3, smart)) {
+            for (Cand c : segmentList(py, smart ? (py.length() >= LONG_DP_MIN
+                    ? DP_K : DP_K_SHORT) : 3, smart)) {
+                // 整句拼出的正好是被关掉的分类词(王者荣耀=王者+荣耀)也滤掉
+                if (!dictAllowed(c.text)) continue;
                 // 精确词保护:3.5 分以上的精确词(现代补充词 3.8
                 // 一档)不许被 DP 拼凑整句压过(短视频/网约车/
                 // 张一鸣曾输给断视频/王玉娥车/章一名);模糊候选
@@ -2025,9 +2082,16 @@ public class PinyinEngine {
             }
         }
         primary.sort(CAND_DESC);
+        // 给第 4 步「首段词分段选」留几个位(0.0.73:宽 DP 主池变多后
+        // 一路填满 limit 提前返回,键盘 consumed=7 这类首段候选被挤没)
+        int reserve = smart && py.length() >= 2 && limit >= 8 ? 4 : 0;
+        int mainCap = Math.max(1, limit - reserve);
         for (Cand c : primary) {
             out.putIfAbsent(c.text, c);
-            if (out.size() >= limit) return trim(out, limit);
+            if (out.size() >= mainCap) break;
+        }
+        if (reserve == 0 && out.size() >= limit) {
+            return finish(out, py, limit, smart, exact < 0);
         }
 
         // 4) 首段候选: 前缀词/字/简拼, 选了只吃掉前面一段, 剩下继续组词。
@@ -2068,7 +2132,7 @@ public class PinyinEngine {
                     if (dupText) continue;
                     out.putIfAbsent(c.text + "\u0001" + c.consumed, c);
                 }
-                if (out.size() >= limit) return trim(out, limit);
+                if (out.size() >= limit) return finish(out, py, limit, smart, exact < 0);
             }
         }
 
@@ -2083,10 +2147,22 @@ public class PinyinEngine {
                 if (out.size() >= limit) break;
             }
         }
-        // 6) 原字母兜底(只上排):切不干净也永不空白;
+        // 6) 原字母兜底(只上排):切不干净也永不空白(见 finish);
         // 下排无精确音就空着,界面用上排后续补位
-        if (smart && out.size() < limit) {
-            out.putIfAbsent(py, new Cand(py, py.length(), -10));
+        return finish(out, py, limit, smart, exact < 0);
+    }
+
+    /** 收尾:保证原字母兜底仍在 top limit 内(占满时顶掉末位),再截断。 */
+    private List<Cand> finish(Map<String, Cand> out, String py, int limit,
+                              boolean smart, boolean forceRaw) {
+        if (smart && py.length() >= 2 && !out.containsKey(py)
+                && (out.size() < limit || forceRaw)) {
+            if (out.size() >= limit) {
+                String lastKey = null;
+                for (String k : out.keySet()) lastKey = k;
+                if (lastKey != null) out.remove(lastKey);
+            }
+            out.put(py, new Cand(py, py.length(), -10));
         }
         return trim(out, limit);
     }
@@ -2112,6 +2188,7 @@ public class PinyinEngine {
         final String word;
         final int parts;
         final char lastInitial;
+        final String tail; // 整条路径最后两字(含句前上下文),供段内三元 LM 用
 
         Path(double score, int fromPos, int fromRank, String word, int parts) {
             this(score, fromPos, fromRank, word, parts, (char) 0);
@@ -2119,12 +2196,30 @@ public class PinyinEngine {
 
         Path(double score, int fromPos, int fromRank, String word, int parts,
              char lastInitial) {
+            this(score, fromPos, fromRank, word, parts, lastInitial,
+                    tailOf(word));
+        }
+
+        Path(double score, int fromPos, int fromRank, String word, int parts,
+             char lastInitial, String tail) {
             this.score = score;
             this.fromPos = fromPos;
             this.fromRank = fromRank;
             this.word = word;
             this.parts = parts;
             this.lastInitial = lastInitial;
+            this.tail = tail;
+        }
+
+        static String tailOf(String s) {
+            if (s == null) return "";
+            return s.length() <= 2 ? s : s.substring(s.length() - 2);
+        }
+
+        static String joinTail(String prevTail, String w) {
+            if (w.length() >= 2) return w.substring(w.length() - 2);
+            String t = (prevTail == null ? "" : prevTail) + w;
+            return t.length() <= 2 ? t : t.substring(t.length() - 2);
         }
     }
 
@@ -2232,10 +2327,24 @@ public class PinyinEngine {
     }
 
     List<Cand> segmentList(String py, int k, boolean smart) {
+        return segmentList(py, k, smart, true);
+    }
+
+    List<Cand> segmentList(String py, int k, boolean smart, boolean wide) {
+        return segmentList(py, k, smart, wide, DP_BEAM);
+    }
+
+    /** wide=false 强制走旧窄 beam;beam 可单独压窄(模糊变体召回用)。 */
+    List<Cand> segmentList(String py, int k, boolean smart, boolean wide,
+                           int beam) {
         int n = py.length();
         // 简拼风格:整串切不成合法音节(xhzy/dwyx/zuixhzy)。
         // 全拼串里单字母首字母段禁用,否则 xianzai 会被切成 西啊你在爱。
         boolean abbrevStyle = !segmentable(py);
+        // 短串(<6 字母)沿用旧窄 beam、段内不叠 LM、整句分 +2.2 旧口径:
+        // 短输入多是整词/半截简拼,宽 beam + 段内 LM 会拼出长猜测
+        // (不信那个)把 不行/但是 这类整词压下去(语料实测)
+        boolean wideDp = wide && n >= LONG_DP_MIN;
         List<List<Path>> dp = new ArrayList<>();
         for (int i = 0; i <= n; i++) dp.add(new ArrayList<>());
         dp.get(0).add(new Path(0, -1, -1, smart ? context : "", 0));
@@ -2263,7 +2372,7 @@ public class PinyinEngine {
                             && abbrev.containsKey(piece)) {
                         // 简拼词段:首字母连打的主力,但长简拼词(相互作用 xhzy)
                         // 不能靠少分段抢掉 喜欢+这样,字母越长罚越多
-                        double pen = 2.6 + 3.2 * Math.max(0, len - 2);
+                        double pen = ABBREV_PEN_BASE + ABBREV_PEN_STEP * Math.max(0, len - 2);
                         // 多看几个(0.0.22):热词进简拼索引后,觉得这类
                         // 口语词会被截断等挤出前 4,wjd 就拼不出我觉得
                         List<Cand> sorted = new ArrayList<>(abbrev.get(piece));
@@ -2423,6 +2532,8 @@ public class PinyinEngine {
                         // 多字口语词也给;简拼串全开会让也还可/就时候
                         // 抢也还看/就是(语料实测),简拼保持原条件
                         double s = prev.score + opt.score - penalty
+                                + (smart && wideDp && !trigram.isEmpty()
+                                        ? lmStep(prev.tail, opt.text) : 0)
                                 + (smart && COLLOQUIAL.contains(opt.text)
                                         && (len == 1 || !pieceInDict
                                                 || (!abbrevStyle
@@ -2442,21 +2553,26 @@ public class PinyinEngine {
                                                 : "吗呢吧嘛").contains(opt.text)
                                         ? 2.0 * contextWeight() : 0);
                         target.add(new Path(s, i, rank, opt.text,
-                                prev.parts + 1, optInitials[oi]));
+                                prev.parts + 1, optInitials[oi],
+                                Path.joinTail(prev.tail, opt.text)));
                     }
                 }
-                // 每位置只留前 6 条且同词去重,防路径爆炸。
+                // 每位置只留前 beam 条且同词去重,防路径爆炸。
                 // 按平均每段分剪枝,不按原始总分:总分随段数涨
                 // (每段净加成为正),多段拼凑路径会把少段的
                 // 正确路径(也还+可以)挤出保留集,最后按平均分
                 // 排名时它已经没了(yehaiky 学习污染下实测)。
+                // 去重键带 fromRank(0.0.73):旧键 word@fromPos 会把
+                // 尾词相同、前缀不同的路径合并成一条,只剩平均分
+                // 最高的那个前缀,「手机|快|没电」会被「时间|看|没电」
+                // 顶掉;beam 同时 6→24,长句/首字母整句召回才上得来。
                 target.sort(PATH_DESC);
                 List<Path> kept = new ArrayList<>();
                 java.util.Set<String> seenWord = new java.util.HashSet<>();
                 for (Path p : target) {
-                    if (!seenWord.add(p.word + "@" + p.fromPos)) continue;
+                    if (!seenWord.add(p.word + "@" + p.fromPos + "@" + p.fromRank)) continue;
                     kept.add(p);
-                    if (kept.size() >= 6) break;
+                    if (kept.size() >= (wideDp ? beam : 6)) break;
                 }
                 dp.set(i + len, kept);
             }
@@ -2481,8 +2597,11 @@ public class PinyinEngine {
             parts.add(0, cur.word);
             String text = String.join("", parts);
             if (!seenText.add(text)) continue;
-            // 归一化成与词分可比的量级:平均每段得分 + 段数惩罚已在转移里
-            double score = p.score / p.parts + 2.2;
+            // 归一化成与词分可比的量级:平均每段得分(段数惩罚已在转移里);
+            // 长串宽 DP 不再 +2.2 常数(0.0.73 实测去常数后长句/首字母
+            // 首选更准),短串沿用旧口径保持既有整词排序
+            double score = wideDp ? p.score / p.parts
+                    : p.score / p.parts + 2.2;
             out.add(new Cand(text, n, score));
         }
         out.sort(CAND_DESC);
@@ -2643,7 +2762,7 @@ public class PinyinEngine {
             // 句中一处模糊的整句能顶上来(wozidaole->我知道了)
             if (v.length() >= 5 && segDone < 8 && segmentable(v)) {
                 segDone++;
-                for (Cand c : segmentList(v, 1, true)) {
+                for (Cand c : segmentList(v, 1, true, true, FZ_DP_BEAM)) {
                     addFuzzy(found, new Cand(c.text, py.length(), c.score),
                             pen + 0.9);
                 }
