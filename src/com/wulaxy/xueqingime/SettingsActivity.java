@@ -131,8 +131,9 @@ public class SettingsActivity extends Activity {
     private EditText polishPrompt;
     private TextView polishStatus;
 
-    /** 纠错列表一行的输入框引用,保存/增删排序前先收集回草稿。 */
+    /** 纠错服务列表一行:类型/名称/地址/模型区域/Key/启停/排序/测试/删除。 */
     private static final class PolishHolder {
+        String type;
         EditText name;
         EditText base;
         EditText model;
@@ -547,8 +548,11 @@ public class SettingsActivity extends Activity {
                     refreshHeaderStatus();
                 });
         fold(polishSec, "服务配置", false);
-        note(polishSec, "多套按顺序依次试:一套超时、限流或报错就自动切下一套,"
-                + "挂掉的先冷却跳过,全挂保留本地原文。每套 Key 随完全体备份到坚果云。");
+        note(polishSec, "纠错与翻译共用这份列表,按顺序依次试:一套超时、限流或报错"
+                + "就自动切下一套,挂掉的先冷却跳过。云端纠错只挑大模型套"
+                + "且失败保留本地原文;翻译专用类型(DeepL/微软/火山/腾讯)"
+                + "只用于翻译,全挂或没配时用免费服务兜底。每套 Key 随完全体"
+                + "备份到坚果云,日志只记套名/状态/耗时,不记 Key 和原文。");
         polishDraft = VoicePolish.copyProviders(Prefs.polishProviders(this));
         polishList = new LinearLayout(this);
         polishList.setOrientation(LinearLayout.VERTICAL);
@@ -574,7 +578,8 @@ public class SettingsActivity extends Activity {
                     savePolish();
                 }));
         polishStatus = statusText(polishSec);
-        note(polishSec, "OpenAI 兼容格式,预设智谱 GLM。录音不上传,密码框和翻译模式不发。");
+        note(polishSec, "大模型走 OpenAI 兼容格式(预设智谱 GLM),同时用于纠错和翻译;"
+                + "专用翻译按对应云厂商参数填。录音不上传,密码框和翻译模式不发给纠错。");
 
         // ---------- 剪贴板与同步 ----------
         LinearLayout syncSec = section(root, "剪贴板与同步");
@@ -982,6 +987,7 @@ public class SettingsActivity extends Activity {
         for (PolishHolder h : polishHolders) {
             out.add(new VoicePolish.Provider(
                     h.name.getText().toString(),
+                    h.type == null ? VoicePolish.TYPE_LLM : h.type,
                     h.base.getText().toString(),
                     h.model.getText().toString(),
                     h.key.getText().toString(),
@@ -1010,9 +1016,21 @@ public class SettingsActivity extends Activity {
             title.setPadding(dp(14), dp(8), dp(14), dp(0));
             polishList.addView(title);
             PolishHolder h = new PolishHolder();
+            provider.type = VoicePolish.normalizeType(provider.type);
+            h.type = provider.type;
+            cycleRowDyn(polishList, "类型",
+                    () -> VoicePolish.typeHint(provider.type),
+                    () -> VoicePolish.typeLabel(provider.type),
+                    () -> {
+                        provider.type = VoicePolish.nextType(provider.type);
+                        h.type = provider.type;
+                        return VoicePolish.typeLabel(provider.type);
+                    });
             h.name = field(polishList, "名称", provider.name, false);
-            h.base = field(polishList, "服务地址", provider.base, false);
-            h.model = field(polishList, "模型", provider.model, false);
+            h.base = field(polishList, "服务地址 · 留空用官方默认",
+                    provider.base, false);
+            h.model = field(polishList, "模型 / 区域(按类型填,可选)",
+                    provider.model, false);
             h.key = field(polishList, "API Key · 随完全体备份到坚果云",
                     provider.key, true);
             switchRow(polishList, "启用这一套", null,
@@ -1040,11 +1058,17 @@ public class SettingsActivity extends Activity {
                         VoicePolish.Provider target = polishDraft.get(idx);
                         polishStatus.setText(target.name + " 测试中…");
                         new Thread(() -> {
+                            boolean llm = VoicePolish.TYPE_LLM.equals(
+                                    VoicePolish.normalizeType(target.type));
                             try {
-                                String r = VoicePolish.testConnection(
-                                        target, Prefs.polishPrompt(this));
+                                String r = llm
+                                        ? VoicePolish.testConnection(target,
+                                                Prefs.polishPrompt(this))
+                                        : Translate.testConnection(target);
                                 main.post(() -> polishStatus.setText(
-                                        target.name + " 连接成功,示例纠错:" + r));
+                                        target.name + " 连接成功,示例"
+                                                + (llm ? "纠错:" : "翻译:")
+                                                + r));
                             } catch (Exception e) {
                                 main.post(() -> polishStatus.setText(
                                         target.name + " 连接失败:"

@@ -1,4 +1,5 @@
 import com.wulaxy.xueqingime.ClipboardData;
+import com.wulaxy.xueqingime.VoicePolish;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.Arrays;
@@ -71,6 +72,26 @@ public class BackupSelfTest {
                 true);
         eq("导入恢复 polish_providers",
                 prefs.contains("resolveBackupProviders"), true);
+        // 0.0.74 共用服务列表带类型:导出含 type,旧备份无类型按大模型
+        String voicePolish = Files.readString(
+                Paths.get("src/com/wulaxy/xueqingime/VoicePolish.java"));
+        eq("导出带 type 字段", voicePolish.contains("m.put(\"type\""), true);
+        eq("导入按类型归一", voicePolish.contains(
+                "normalizeType(str(m.get(\"type\")))"), true);
+        List<VoicePolish.Provider> roundTrip =
+                VoicePolish.providersFromJson(VoicePolish.providersToJson(
+                        Arrays.asList(new VoicePolish.Provider("译",
+                                        VoicePolish.TYPE_TENCENT, "", "", "k", true),
+                                new VoicePolish.Provider("模", "", "", "", "k2",
+                                        true))));
+        eq("新列表类型往返", roundTrip.get(0).type, VoicePolish.TYPE_TENCENT);
+        eq("默认大模型类型", roundTrip.get(1).type, VoicePolish.TYPE_LLM);
+        List<VoicePolish.Provider> oldList =
+                VoicePolish.providersFromJson("[{\"name\":\"旧备份\","
+                        + "\"base\":\"https://api.bigmodel.cn\","
+                        + "\"model\":\"glm\",\"key\":\"old\",\"enabled\":true}]");
+        eq("旧备份列表无类型按大模型", oldList.get(0).type,
+                VoicePolish.TYPE_LLM);
         eq("导出 polish_key",
                 prefs.contains("settings.put(\"polish_key\", polishKey(c))"),
                 true);

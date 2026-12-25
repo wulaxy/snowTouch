@@ -123,7 +123,7 @@ public class VoiceModelKeepSelfTest {
                 "点选后立即生效");
         ok(settings.contains("VoiceEngine.onModelSwitched()"),
                 "切换模型释放接线");
-        ok(settings.contains("多套按顺序依次试")
+        ok(settings.contains("按顺序依次试")
                 && src(prefsPkg + "VoicePolish.java")
                         .contains("resolveBackupProviders"),
                 "0.0.70 纠错多套故障转移保留");

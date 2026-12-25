@@ -346,9 +346,13 @@ public class ImeService extends InputMethodService {
     // 键盘内翻译模式(0.0.9;0.0.28 复用顶栏两行):状态机在
     // TranslateMode,这里只管顶栏原文/译文/语言框与防抖/联网
     private final TranslateMode translateMode = new TranslateMode();
-    private String translateDoneKey = ""; // 上次成功翻译的原文+方向,防重复联网
-    private String translateDoneResult = "";
+    private final TranslateCache translateCache = new TranslateCache(); // 多句 LRU,重复译秒出
     private final Runnable translateDebounce = this::doTranslateNow;
+    // 0.0.74 长按中英键临时翻转符号语言(不改 chinese,松手恢复)
+    private boolean langTempSymbolFlip;
+    private final java.util.List<KeyView> symbolKeys = new ArrayList<>();
+    private KeyView emojiKey; // 底行表情/符号键,长按中英翻符号期间原地同步激活态不重建
+    private KeyView symbolKey;
     private boolean selectMode;
     private View translateTopBtn;     // 顶栏翻译按钮,激活时蓝字+下划线(S2)
     private View tradTopBtn;          // 顶栏繁简按钮(与底行表情调换),繁体时蓝+下划线
@@ -1790,17 +1794,60 @@ public class ImeService extends InputMethodService {
     private void buildKeys() {
         if (keysBox == null) return;
         keysBox.removeAllViews();
-        // 字母键永远不动;最上面一排上滑固定 1-0,翻页只换下面
-        // 两排加空格左右两键浮现在键面左上角的上滑符号层。
-        // 四行等权填满键盘区:默认高下每行正好键高,抬高时等比拉开。
-        String[][] ups = Punct.pageRows(symbolPage, chinese);
-        for (View row : new View[]{letterRow(ROWS[0], ups[0], 0),
-                letterRow(ROWS[1], ups[1], 0.5f),
-                thirdRow(ups[2]), bottomRow()}) {
+        symbolKeys.clear();
+        // 0.0.74 五行等权填满键盘区(总高不变,每行等比):
+        // 数字单独一排(点按 1-0,上滑/下滑各一排符号)、Q 行上滑一排符号、
+        // A 行上滑、Z 行上滑、底行逗号/句号上滑《》<>。
+        // 中英同槽全/半角对应,豆包 A/Z 原顺序不动,新符号接后面。
+        String[][] zhRows = Punct.pageRows(symbolPage, true);
+        String[][] enRows = Punct.pageRows(symbolPage, false);
+        boolean symZh = symbolChinese();
+        for (View row : new View[]{
+                digitRow(zhRows[0], enRows[0], zhRows[4], enRows[4]),
+                letterRow(ROWS[0], zhRows[1], enRows[1], 0),
+                letterRow(ROWS[1], zhRows[2], enRows[2], 0.5f),
+                thirdRow(zhRows[3], enRows[3]),
+                bottomRow()}) {
             keysBox.addView(row, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         }
         syncSpaceBubbleColor(); // 重建空格键也跟上当前气泡色
+    }
+
+    /** 当前符号语言:中英模式叠加上中英键长按临时翻转。 */
+    private boolean symbolChinese() {
+        return Punct.symbolChinese(chinese, langTempSymbolFlip);
+    }
+
+    /** 长按中英键临时翻转/松手恢复:原地换小符号,不重建按住的键。 */
+    private void applySymbolLanguage() {
+        boolean symZh = symbolChinese();
+        for (KeyView k : symbolKeys) k.applySymbolLanguage(symZh);
+        if (langKey != null) {
+            langKey.active = langTempSymbolFlip; // 长按期间键面高亮,松手恢复
+            langKey.invalidate();
+        }
+    }
+
+    /** 底行表情/符号键激活态原地同步(不重建键盘)。 */
+    private void syncBottomKeyActive() {
+        if (emojiKey != null) {
+            emojiKey.active = emojiPanel != null
+                    && emojiPanel.getVisibility() == View.VISIBLE;
+            emojiKey.invalidate();
+        }
+        if (symbolKey != null) {
+            symbolKey.active = symbolPanel != null
+                    && symbolPanel.getVisibility() == View.VISIBLE;
+            symbolKey.invalidate();
+        }
+    }
+
+    private void refreshSymbolPanelIfOpen() {
+        if (symbolPanel != null
+                && symbolPanel.getVisibility() == View.VISIBLE) {
+            refreshSymbolPanel(true);
+        }
     }
 
     /** 顶部横分隔线:与竖线/左四键十字同一套颜色粗细。 */
@@ -1860,17 +1907,51 @@ public class ImeService extends InputMethodService {
         return f;
     }
 
-    private LinearLayout letterRow(String letters, String[] ups, float sidePadWeight) {
+    /** 数字键单独一排:点按 1-0,上滑/下滑各出一个符号。 */
+    private LinearLayout digitRow(String[] upsZh, String[] upsEn,
+                                  String[] downsZh, String[] downsEn) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        boolean symZh = symbolChinese();
+        for (int i = 0; i < Punct.DIGITS.length; i++) {
+            final String digit = Punct.DIGITS[i];
+            String upZh = i < upsZh.length ? upsZh[i] : "";
+            String upEn = i < upsEn.length ? upsEn[i] : "";
+            String downZh = i < downsZh.length ? downsZh[i] : "";
+            String downEn = i < downsEn.length ? downsEn[i] : "";
+            KeyView k = new KeyView(digit, symZh ? upZh : upEn, false);
+            k.subZh = upZh;
+            k.subEn = upEn;
+            k.subDownZh = downZh;
+            k.subDownEn = downEn;
+            k.subDown = symZh ? downZh : downEn;
+            k.labelTextSize = 14f;
+            k.labelShiftUpDp = -3f; // 两排小符号占键面上方,数字略下移
+            symbolKeys.add(k);
+            k.setOnKey((id, gesture) -> onDigit(digit, k, gesture));
+            row.addView(k, keyParams(1f));
+        }
+        return row;
+    }
+
+    private LinearLayout letterRow(String letters, String[] upsZh,
+                                   String[] upsEn, float sidePadWeight) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         if (sidePadWeight > 0) {
             row.addView(new View(this), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, sidePadWeight));
         }
+        boolean symZh = symbolChinese();
         for (int i = 0; i < letters.length(); i++) {
             char c = letters.charAt(i);
-            String up = i < ups.length ? ups[i] : "";
-            KeyView k = new KeyView(String.valueOf(capsLock ? Character.toUpperCase(c) : c), up, false);
-            k.setOnKey((id, gesture) -> onLetter(c, up, gesture));
+            String upZh = i < upsZh.length ? upsZh[i] : "";
+            String upEn = i < upsEn.length ? upsEn[i] : "";
+            KeyView k = new KeyView(String.valueOf(capsLock ? Character.toUpperCase(c) : c),
+                    symZh ? upZh : upEn, false);
+            k.subZh = upZh;
+            k.subEn = upEn;
+            symbolKeys.add(k);
+            k.setOnKey((id, gesture) -> onLetter(c, k.sub, gesture));
             row.addView(k, keyParams(1f));
         }
         if (sidePadWeight > 0) {
@@ -1879,7 +1960,7 @@ public class ImeService extends InputMethodService {
         return row;
     }
 
-    private LinearLayout thirdRow(String[] ups) {
+    private LinearLayout thirdRow(String[] upsZh, String[] upsEn) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         // Shift 1.5 键宽: Z 起始在 A(0.5 缩进)右下方, 标准 QWERTY 错位
@@ -1889,15 +1970,23 @@ public class ImeService extends InputMethodService {
         shift.setOnKey((id, gesture) -> {
             capsLock = !capsLock;
             buildKeys();
-            setStatus(capsLock ? "大写锁定" : "");
+            // 0.0.74 有组词时大写锁定/取消都刷新拼音条,不被状态文字覆盖
+            if (composition.length() > 0) refreshCompositionStatus();
+            else setStatus(capsLock ? "大写锁定" : "");
         });
         row.addView(shift, keyParams(1.5f));
         String letters = ROWS[2];
+        boolean symZh = symbolChinese();
         for (int i = 0; i < letters.length(); i++) {
             char c = letters.charAt(i);
-            String up = i < ups.length ? ups[i] : "";
-            KeyView k = new KeyView(String.valueOf(capsLock ? Character.toUpperCase(c) : c), up, false);
-            k.setOnKey((id, gesture) -> onLetter(c, up, gesture));
+            String upZh = i < upsZh.length ? upsZh[i] : "";
+            String upEn = i < upsEn.length ? upsEn[i] : "";
+            KeyView k = new KeyView(String.valueOf(capsLock ? Character.toUpperCase(c) : c),
+                    symZh ? upZh : upEn, false);
+            k.subZh = upZh;
+            k.subEn = upEn;
+            symbolKeys.add(k);
+            k.setOnKey((id, gesture) -> onLetter(c, k.sub, gesture));
             row.addView(k, keyParams(1f));
         }
         KeyView back = new KeyView("⌫", "", true);
@@ -1912,19 +2001,17 @@ public class ImeService extends InputMethodService {
     private LinearLayout bottomRow() {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        // 底行左下就是符号、表情两个入口,不藏长按:
-        // 符号 / 表情 / , / 空格 / . / 中英 / 换行。
-        KeyView symbolKey = new KeyView("符号", "", true);
-        symbolKey.labelTextSize = 15f;
-        symbolKey.active = symbolPanel != null
-                && symbolPanel.getVisibility() == View.VISIBLE;
-        symbolKey.setOnKey((id, gesture) -> {
-            vibrate();
-            togglePanel(symbolPanel);
-        });
-        symbolKey.setContentDescription("符号");
-        row.addView(symbolKey, keyParams(1.22f));
-        KeyView emojiKey = new KeyView("表情", "", true);
+        // 0.0.74 中英键与符号键交换位置:中英 / 表情 / , / 空格 / . / 符号 / 换行。
+        // 中英键长按临时翻转所有符号语言(另一只手可点符号),松手恢复;
+        // 点按仍正常切中英,不与长按冲突。
+        langKey = new KeyView("中", "英", true);
+        langKey.langChinese = chinese;
+        langKey.longPressLang = true;
+        langKey.setOnKey((id, gesture) -> onLangKey(gesture));
+        row.addView(langKey, keyParams(1.22f));
+
+        KeyView emojiBtn = new KeyView("表情", "", true);
+        emojiKey = emojiBtn;
         emojiKey.labelTextSize = 15f;
         emojiKey.active = emojiPanel != null
                 && emojiPanel.getVisibility() == View.VISIBLE;
@@ -1936,13 +2023,20 @@ public class ImeService extends InputMethodService {
         row.addView(emojiKey, keyParams(1.22f));
 
         // 空格左右两键:点按逗号/句号,上滑书名号《》(中文)
-        // 或尖括号 <>(英文),键面小字露出来,不依赖符号翻页层。
-        String commaUp = chinese ? "《" : "<";
-        String periodUp = chinese ? "》" : ">";
-        KeyView comma = new KeyView(Punct.comma(chinese), commaUp, true);
-        comma.setOnKey((id, gesture) ->
-                commitSymbol(gesture == 1 ? commaUp
-                        : Punct.comma(chinese)));
+        // 或尖括号 <>(英文),键面小字露出来,不依赖符号翻页层;
+        // 长按中英键临时翻转时跟随符号语言。
+        boolean symZh = symbolChinese();
+        KeyView comma = new KeyView(symZh ? "，" : ",", symZh ? "《" : "<", true);
+        comma.labelZh = "，";
+        comma.labelEn = ",";
+        comma.subZh = "《";
+        comma.subEn = "<";
+        symbolKeys.add(comma);
+        comma.setOnKey((id, gesture) -> {
+            boolean sz = symbolChinese();
+            commitSymbol(gesture == 1 ? (sz ? "《" : "<")
+                    : (sz ? "，" : ","));
+        });
         row.addView(comma, keyParams(0.98f));
 
         spaceKey = new KeyView("", "", false); // 豆包截图空格中央波形,长按说话不变
@@ -1954,16 +2048,30 @@ public class ImeService extends InputMethodService {
         spaceKey.setOnKey((id, gesture) -> onSpaceKey(gesture));
         row.addView(spaceKey, keyParams(2.82f));
 
-        KeyView period = new KeyView(Punct.period(chinese), periodUp, true);
-        period.setOnKey((id, gesture) ->
-                commitSymbol(gesture == 1 ? periodUp
-                        : Punct.period(chinese)));
+        KeyView period = new KeyView(symZh ? "。" : ".", symZh ? "》" : ">", true);
+        period.labelZh = "。";
+        period.labelEn = ".";
+        period.subZh = "》";
+        period.subEn = ">";
+        symbolKeys.add(period);
+        period.setOnKey((id, gesture) -> {
+            boolean sz = symbolChinese();
+            commitSymbol(gesture == 1 ? (sz ? "》" : ">")
+                    : (sz ? "。" : "."));
+        });
         row.addView(period, keyParams(0.98f));
 
-        langKey = new KeyView("中", "英", true);
-        langKey.langChinese = chinese;
-        langKey.setOnKey((id, gesture) -> toggleLanguage());
-        row.addView(langKey, keyParams(1.22f));
+        KeyView symbolBtn = new KeyView("符号", "", true);
+        symbolKey = symbolBtn;
+        symbolKey.labelTextSize = 15f;
+        symbolKey.active = symbolPanel != null
+                && symbolPanel.getVisibility() == View.VISIBLE;
+        symbolKey.setOnKey((id, gesture) -> {
+            vibrate();
+            togglePanel(symbolPanel);
+        });
+        symbolKey.setContentDescription("符号");
+        row.addView(symbolKey, keyParams(1.22f));
 
         KeyView enter = new KeyView("换行", "", true);
         enter.labelTextSize = 15f; // 豆包截图灰底黑字,不用蓝底
@@ -2879,7 +2987,11 @@ public class ImeService extends InputMethodService {
         refreshPanelChrome(panel == clipboardPanel && panel != null);
         // 四宫格三态:表情/符号=返回,组词=展开,语音=优化,其余普通
         refreshExpandBtn();
-        if (keysBox != null) buildKeys(); // 底行符号激活态随面板刷新
+        // 长按中英键翻转符号期间不能重建键盘(会销毁按住的键且松手收不到恢复)
+        if (keysBox != null) {
+            if (!langTempSymbolFlip) buildKeys();
+            else syncBottomKeyActive(); // 长按翻符号期间只原地刷激活态,不销毁按住的键
+        }
         // 正常顶栏常驻:表情面板打开时候选/工具图标照常显示可用,
         // 面板只占键盘区高度(默认统一,抬高态跟着抬),总高不跳
         if (topBarView != null) topBarView.setVisibility(View.VISIBLE);
@@ -3806,7 +3918,7 @@ public class ImeService extends InputMethodService {
                 Punct.PANEL_CATEGORY_NAMES.length);
         java.util.Map<String, SortOrder.Stat> stats =
                 Prefs.symbolStats(this);
-        String[][] base = symbolBase(chinese);
+        String[][] base = symbolBase(symbolChinese());
         List<String> titles = new ArrayList<>();
         List<List<String>> sections = new ArrayList<>();
         for (int cat = 0; cat < Punct.PANEL_CATEGORY_NAMES.length; cat++) {
@@ -4234,33 +4346,33 @@ public class ImeService extends InputMethodService {
         }
     }
 
-    private String translateKey() {
-        return translateMode.fromCode() + ">" + translateMode.toCode() + ":"
-                + translateMode.source().trim();
-    }
-
     private void doTranslateNow() {
         if (!translateMode.isActive() || !translateMode.hasSource()) return;
         String q = translateMode.source().trim();
-        String key = translateKey();
+        String from = translateMode.fromCode();
+        String to = translateMode.toCode();
+        String key = TranslateCache.key(from, to, q);
         int reqVersion = translateMode.beginRequest();
-        if (key.equals(translateDoneKey) && !translateDoneResult.isEmpty()) {
-            translateMode.acceptResult(reqVersion, translateDoneResult);
+        String cached = translateCache.get(key);
+        if (cached != null && !cached.isEmpty()) {
+            // 同一句重复译直接秒出,不联网也不打日志
+            translateMode.acceptResult(reqVersion, cached);
             refreshTranslateUi();
             return;
         }
         refreshTranslateUi();
-        String from = translateMode.fromCode();
-        String to = translateMode.toCode();
+        final java.util.List<VoicePolish.Provider> providers =
+                Prefs.polishProviders(this);
         new Thread(() -> {
             try {
-                String r = Translate.translate(q, from, to);
+                String r = Translate.translateWithFailover(providers, q,
+                        from, to, (name, status, ms) -> CrashLog.event(
+                                this, "translate",
+                                name + " " + status + " ms=" + ms));
+                translateCache.put(key, r);
                 main.post(() -> {
                     // 原文已变/已退出:旧译文丢弃,不覆盖新输入
-                    if (translateMode.acceptResult(reqVersion, r)) {
-                        translateDoneKey = key;
-                        translateDoneResult = r;
-                    }
+                    translateMode.acceptResult(reqVersion, r);
                     refreshTranslateUi();
                 });
             } catch (Exception e) {
@@ -4626,6 +4738,30 @@ public class ImeService extends InputMethodService {
         }
     }
 
+    /** 数字键:点按数字,上滑/下滑各出当前符号语言的一排符号。 */
+    private void onDigit(String digit, KeyView k, int gesture) {
+        vibrate();
+        invalidatePolish();
+        if (gesture == 1) {
+            String up = k.sub;
+            if (!up.isEmpty()) {
+                flushComposition(true);
+                commitText(up);
+            }
+            return;
+        }
+        if (gesture == 2) {
+            String down = k.subDown;
+            if (!down.isEmpty()) {
+                flushComposition(true);
+                commitText(down);
+            }
+            return;
+        }
+        flushComposition(true);
+        commitText(digit);
+    }
+
     private void onLetter(char c, String up, int gesture) {
         vibrate();
         invalidatePolish();
@@ -4830,10 +4966,42 @@ public class ImeService extends InputMethodService {
         }
     }
 
+    /**
+     * 中英键手势:点按切中英;长按进入临时符号语言(当前中→符号英,
+     * 当前英→符号中,另一只手可点符号/符号页),松手或取消恢复,
+     * 不改 chinese 本身。
+     */
+    private void onLangKey(int gesture) {
+        if (gesture == 3) {
+            if (!langTempSymbolFlip) {
+                langTempSymbolFlip = true;
+                vibrate();
+                applySymbolLanguage();
+                refreshSymbolPanelIfOpen();
+            }
+            return;
+        }
+        if (gesture == 4 || gesture == 5) {
+            if (langTempSymbolFlip) {
+                langTempSymbolFlip = false;
+                applySymbolLanguage();
+                refreshSymbolPanelIfOpen();
+                // 原地恢复并同步底行激活态,不重建键盘:另一只手可能仍按着符号键
+                syncBottomKeyActive();
+            }
+            return;
+        }
+        if (gesture == 0) {
+            langTempSymbolFlip = false;
+            toggleLanguage();
+        }
+    }
+
     private void toggleLanguage() {
         invalidatePolish();
         flushComposition(false);
         chinese = !chinese;
+        langTempSymbolFlip = false;
         buildKeys(); // 符号页不变,浮现标点随中英重映射
         setStatus("");
         updateCandidates();
@@ -5364,7 +5532,7 @@ public class ImeService extends InputMethodService {
             updateCandidates();
             return;
         }
-        if (!VoicePolish.hasUsableProvider(Prefs.polishProviders(this))) {
+        if (!VoicePolish.hasUsablePolishProvider(Prefs.polishProviders(this))) {
             voiceNotice = "还没填 API Key";
             voiceNoticeSettings = true;
             polishPreview = null;
@@ -5569,9 +5737,17 @@ public class ImeService extends InputMethodService {
         }
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
-        int code = delta < 0
+        // 0.0.74 按光标前后实际可移动字数钳制步数:滑到最右/最左
+        // 只停在末尾/开头,不再多按方向键把光标弄丢或触发键盘收起。
+        CharSequence before = ic.getTextBeforeCursor(100000, 0);
+        CharSequence after = ic.getTextAfterCursor(100000, 0);
+        int steps = CompositionEdit.clampCursorSteps(
+                before == null ? 0 : before.length(),
+                after == null ? 0 : after.length(), delta);
+        if (steps == 0) return;
+        int code = steps < 0
                 ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT;
-        for (int i = 0; i < Math.abs(delta); i++) {
+        for (int i = 0; i < Math.abs(steps); i++) {
             ic.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
             ic.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
         }
@@ -7445,6 +7621,14 @@ public class ImeService extends InputMethodService {
         int icon = ICON_NONE;
         boolean langChinese; // 中英键当前中文(蓝字)
         boolean longPressVoice; // 空格键:长按约300ms开始录音(gesture 3),松手识别(4),上滑取消(5/6/7)
+        boolean longPressLang;  // 中英键:长按临时翻转符号语言(3),松手/取消恢复(4/5),点按仍切中英(0)
+        String subZh;   // 上滑符号中英两套(原地换语言不重建键)
+        String subEn;
+        String subDown = ""; // 数字键下滑符号
+        String subDownZh;
+        String subDownEn;
+        String labelZh; // 主键面中英两套(逗号/句号)
+        String labelEn;
         float labelShiftUpDp; // 键面文字上移量
         float labelTextSize; // >0 时键面字号(上一页/下一页略缩后用 12)
         private boolean longFired;
@@ -7508,6 +7692,16 @@ public class ImeService extends InputMethodService {
                 clearAroundCursor(dir < 0);
                 invalidate();
             }
+        }
+
+        /** 原地切符号语言:中英长按期间所有符号键换另一套,松手换回。 */
+        void applySymbolLanguage(boolean symZh) {
+            if (labelZh != null) label = symZh ? labelZh : labelEn;
+            if (subZh != null) sub = symZh ? subZh : subEn;
+            if (subDownZh != null) {
+                subDown = symZh ? subDownZh : subDownEn;
+            }
+            invalidate();
         }
 
         void setOnKey(OnKey onKey) {
@@ -7615,10 +7809,17 @@ public class ImeService extends InputMethodService {
                 return;
             }
             if (!sub.isEmpty()) {
-                paint.setColor(gesture == 1 ? BLUE : INK); // 小符号与字母同色
                 paint.setTextSize(dp(8.5f));
                 paint.setTextAlign(Paint.Align.LEFT);
-                canvas.drawText(sub, dp(6), dp(13), paint);
+                paint.setColor(gesture == 1 ? BLUE : INK); // 小符号与字母同色
+                canvas.drawText(sub, dp(6),
+                        subDown == null || subDown.isEmpty() ? dp(13) : dp(11),
+                        paint);
+                if (subDown != null && !subDown.isEmpty()) {
+                    // 数字键:两排小符号都放键面上方(上滑/下滑),不挤出数字
+                    paint.setColor(gesture == 2 ? BLUE : INK);
+                    canvas.drawText(subDown, dp(6), dp(20), paint);
+                }
                 paint.setTextAlign(Paint.Align.CENTER);
             }
             String mainText = label;
@@ -7719,7 +7920,9 @@ public class ImeService extends InputMethodService {
                         onKey.onKey(label, 0);
                         handler.postDelayed(repeater, 400);
                     }
-                    if (longPressVoice) handler.postDelayed(longTimer, setLongPressMs);
+                    if (longPressVoice || longPressLang) {
+                        handler.postDelayed(longTimer, setLongPressMs);
+                    }
                     if (clearSwipe) handler.postDelayed(clearCheck, setLongPressMs);
                     return true;
                 case MotionEvent.ACTION_MOVE:
@@ -7727,11 +7930,15 @@ public class ImeService extends InputMethodService {
                     lastX = event.getX();
                     if (clearSwipe && !clearFired) checkClearSwipe();
                     if (longFired) {
-                        // 录音中上滑超过 40dp 判定取消,滑回恢复
-                        boolean armed = lastY < voiceBaseY - dp(40);
-                        if (armed != cancelArmed) {
-                            cancelArmed = armed;
-                            if (onKey != null) onKey.onKey(label, armed ? 6 : 7);
+                        if (longPressVoice) {
+                            // 录音中上滑超过 40dp 判定取消,滑回恢复
+                            boolean armed = lastY < voiceBaseY - dp(40);
+                            if (armed != cancelArmed) {
+                                cancelArmed = armed;
+                                if (onKey != null) {
+                                    onKey.onKey(label, armed ? 6 : 7);
+                                }
+                            }
                         }
                     } else if (!repeat) {
                         float dy = event.getY() - downY;

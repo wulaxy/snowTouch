@@ -236,9 +236,9 @@ public class ClipboardCopySelfTest {
                 && prefs.contains("ClipboardData.fromJson(clipJson)"),
                 "完全体备份仍走本机全含 JSON 且旧备份兼容");
         String gradle = src("build.gradle");
-        ok(gradle.contains("versionCode 73")
-                && gradle.contains("versionName '0.0.73'"),
-                "版本升到 0.0.73");
+        ok(gradle.contains("versionCode 74")
+                && gradle.contains("versionName '0.0.74'"),
+                "版本升到 0.0.74");
 
         System.out.println("ClipboardCopySelfTest OK " + checks + " 项");
     }

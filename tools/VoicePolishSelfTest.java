@@ -220,6 +220,48 @@ public class VoicePolishSelfTest {
         check("往返停用保留", !back.get(2).enabled);
         eq("乱码列表回空", VoicePolish.providersFromJson("不是JSON").size(), 0);
 
+        // 0.0.74 类型:旧配置/旧 JSON 无类型按大模型;专用翻译只用于翻译
+        eq("默认类型大模型", pa.type, VoicePolish.TYPE_LLM);
+        eq("未知类型归大模型", VoicePolish.normalizeType("unknown"),
+                VoicePolish.TYPE_LLM);
+        eq("类型标签", VoicePolish.typeLabel(VoicePolish.TYPE_DEEPL), "DeepL");
+        eq("类型循环", VoicePolish.nextType(VoicePolish.TYPE_TENCENT),
+                VoicePolish.TYPE_LLM);
+        java.util.List<VoicePolish.Provider> oldJson = VoicePolish.providersFromJson(
+                "[{\"name\":\"旧\",\"base\":\"https://x\",\"model\":\"m\","
+                        + "\"key\":\"k\",\"enabled\":true}]");
+        eq("旧JSON无类型按大模型", oldJson.get(0).type, VoicePolish.TYPE_LLM);
+        VoicePolish.Provider deepl = new VoicePolish.Provider(
+                "翻译专用", VoicePolish.TYPE_DEEPL, "", "", "sk-deepl", true);
+        check("专用翻译纠错不可用", !deepl.usableForPolish());
+        check("专用翻译翻译可用", deepl.usableForTranslate());
+        check("专用翻译不算纠错可用",
+                !VoicePolish.hasUsablePolishProvider(
+                        java.util.Arrays.asList(deepl)));
+        check("专用翻译算翻译可用",
+                VoicePolish.hasUsableTranslateProvider(
+                        java.util.Arrays.asList(deepl)));
+        check("只有专用翻译不触发纠错",
+                !VoicePolish.shouldCorrect(true,
+                        java.util.Arrays.asList(deepl),
+                        false, false, "你好"));
+        check("大模型纠错可用",
+                VoicePolish.hasUsablePolishProvider(
+                        java.util.Arrays.asList(pa)));
+        check("类型写进 JSON", VoicePolish.providersToJson(
+                java.util.Arrays.asList(pa, deepl)).contains("\"type\":\"deepl\""));
+        java.util.List<VoicePolish.Provider> typedBack =
+                VoicePolish.providersFromJson(VoicePolish.providersToJson(
+                        java.util.Arrays.asList(pa, deepl)));
+        eq("往返类型保留", typedBack.get(1).type, VoicePolish.TYPE_DEEPL);
+        java.util.List<VoicePolish.Provider> backupTyped =
+                VoicePolish.resolveBackupProviders(
+                        VoicePolish.migrateLegacy("", "", "sk-local"),
+                        VoicePolish.providersToObject(
+                                java.util.Arrays.asList(deepl)),
+                        "", "", "");
+        eq("备份恢复保留类型", backupTyped.get(0).type, VoicePolish.TYPE_DEEPL);
+
         // 排序移动
         java.util.List<VoicePolish.Provider> moved =
                 VoicePolish.moveProvider(providers, 1, -1);
@@ -255,6 +297,7 @@ public class VoicePolishSelfTest {
         // ---- 本地 mock:correct() 的 HTTP 行为 ----
         String[] seen = new String[3]; // Authorization, User-Agent, body
         int[] mode = {200};
+        int[] hits = {0};
         com.sun.net.httpserver.HttpServer server =
                 com.sun.net.httpserver.HttpServer.create(
                         new java.net.InetSocketAddress("127.0.0.1", 0), 0);
@@ -264,11 +307,25 @@ public class VoicePolishSelfTest {
             return th;
         }));
         server.createContext("/", ex -> {
+            hits[0]++;
             seen[0] = ex.getRequestHeaders().getFirst("Authorization");
             seen[1] = ex.getRequestHeaders().getFirst("User-Agent");
             seen[2] = new String(ex.getRequestBody().readAllBytes(),
                     java.nio.charset.StandardCharsets.UTF_8);
+            String path = ex.getRequestURI().getPath();
             String resp;
+            if (path.startsWith("/bad/")) {
+                resp = "{\"error\":{\"message\":\"坏服务\"}}";
+                byte[] badBytes = resp.getBytes(
+                        java.nio.charset.StandardCharsets.UTF_8);
+                try {
+                    ex.sendResponseHeaders(500, badBytes.length);
+                    ex.getResponseBody().write(badBytes);
+                } finally {
+                    ex.close();
+                }
+                return;
+            }
             if (mode[0] == 401) {
                 resp = "{\"error\":{\"message\":\"bad key\"}}";
             } else if (mode[0] == 500) {
@@ -287,7 +344,8 @@ public class VoicePolishSelfTest {
             }
         });
         server.start();
-        String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/v4/";
+        String rootUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        String base = rootUrl + "/v4/";
         try {
             String fixed = VoicePolish.correct(base, "", "sk-test", "",
                     "嗯那个我今天想去买点东西");
@@ -314,6 +372,50 @@ public class VoicePolishSelfTest {
             }
             check("500 带服务端 error.message: " + msg,
                     msg.contains("服务忙"));
+
+            // 0.0.74 correctWithFailover:跳过专用翻译,大模型故障转移,日志不含 Key/原文
+            mode[0] = 200;
+            int before = hits[0];
+            msg = "";
+            try {
+                VoicePolish.correctWithFailover(
+                        java.util.Arrays.asList(
+                                new VoicePolish.Provider("专用74",
+                                        VoicePolish.TYPE_DEEPL, rootUrl + "/good/",
+                                        "", "sk-dedicated74", true)),
+                        "", "原文TS", null);
+            } catch (Exception e) {
+                msg = e.getMessage();
+            }
+            check("只有专用翻译不发给纠错: " + msg,
+                    msg.contains("还没填 API Key") && hits[0] == before);
+            java.util.List<String> pcLogs = new java.util.ArrayList<>();
+            VoicePolish.Result pcRes = VoicePolish.correctWithFailover(
+                    java.util.Arrays.asList(
+                            new VoicePolish.Provider("坏74",
+                                    VoicePolish.TYPE_LLM, rootUrl + "/bad/",
+                                    "m-bad", "sk-bad74-secret", true),
+                            new VoicePolish.Provider("专用74b",
+                                    VoicePolish.TYPE_MICROSOFT, rootUrl + "/good/",
+                                    "", "sk-ms74-secret", true),
+                            new VoicePolish.Provider("好74",
+                                    VoicePolish.TYPE_LLM, rootUrl + "/good/",
+                                    "m-good", "sk-good74-secret", true)),
+                    "", "原始纠错内容Unique74",
+                    (name, status, ms) -> pcLogs.add(
+                            name + ":" + status + ":" + ms));
+            eq("故障转移切好74", pcRes.providerName, "好74");
+            eq("故障转移结果", pcRes.text, "我想去买点东西。");
+            String logsText = pcLogs.toString();
+            check("故障转移日志含坏失败好成功",
+                    logsText.contains("坏74:fail")
+                            && logsText.contains("好74:success"));
+            check("专用翻译没进纠错日志",
+                    !logsText.contains("专用74"));
+            check("日志不含 Key 与原文",
+                    !logsText.contains("sk-bad74-secret")
+                            && !logsText.contains("sk-good74-secret")
+                            && !logsText.contains("原始纠错内容Unique74"));
         } finally {
             server.stop(0);
         }

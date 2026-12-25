@@ -173,10 +173,61 @@ public final class VoicePolish {
 
 
     // ---------- 0.0.70 多套列表故障转移 ----------
+    // 0.0.74 翻译与纠错共用同一列表:每套标类型,大模型两类都能用,
+    // 专用翻译只用于翻译;旧配置/旧备份没有类型字段按大模型兼容。
 
-    /** 一套云端纠错服务配置。Key 只存本机/完全体备份,不内置。 */
+    public static final String TYPE_LLM = "llm";
+    public static final String TYPE_DEEPL = "deepl";
+    public static final String TYPE_MICROSOFT = "microsoft";
+    public static final String TYPE_VOLCENGINE = "volcengine";
+    public static final String TYPE_TENCENT = "tencent";
+    public static final String[] TYPES = {
+            TYPE_LLM, TYPE_DEEPL, TYPE_MICROSOFT, TYPE_VOLCENGINE, TYPE_TENCENT};
+    public static final String[] TYPE_LABELS = {
+            "大模型", "DeepL", "微软", "火山", "腾讯"};
+
+    public static String normalizeType(String type) {
+        String t = trim(type);
+        for (String known : TYPES) if (known.equals(t)) return t;
+        return TYPE_LLM;
+    }
+
+    public static String typeLabel(String type) {
+        String t = normalizeType(type);
+        for (int i = 0; i < TYPES.length; i++) {
+            if (TYPES[i].equals(t)) return TYPE_LABELS[i];
+        }
+        return TYPE_LABELS[0];
+    }
+
+    public static String typeHint(String type) {
+        String t = normalizeType(type);
+        switch (t) {
+            case TYPE_DEEPL:
+                return "专用翻译 · 地址留空用官方,Key 填 DeepL 密钥";
+            case TYPE_MICROSOFT:
+                return "专用翻译 · Key 填订阅密钥,模型栏可填区域(可选)";
+            case TYPE_VOLCENGINE:
+                return "专用翻译 · Key 填 AK:SK,模型栏填区域(默认 cn-north-1)";
+            case TYPE_TENCENT:
+                return "专用翻译 · Key 填 SecretId:SecretKey,模型栏填区域(默认 ap-guangzhou)";
+            default:
+                return "大模型(OpenAI 兼容) · 同时用于云端纠错和翻译";
+        }
+    }
+
+    public static String nextType(String type) {
+        String cur = normalizeType(type);
+        for (int i = 0; i < TYPES.length; i++) {
+            if (TYPES[i].equals(cur)) return TYPES[(i + 1) % TYPES.length];
+        }
+        return TYPE_LLM;
+    }
+
+    /** 一套云端服务配置(纠错/翻译共用)。Key 只存本机/完全体备份,不内置。 */
     public static final class Provider {
         public String name;
+        public String type;
         public String base;
         public String model;
         public String key;
@@ -184,7 +235,13 @@ public final class VoicePolish {
 
         public Provider(String name, String base, String model,
                         String key, boolean enabled) {
+            this(name, TYPE_LLM, base, model, key, enabled);
+        }
+
+        public Provider(String name, String type, String base, String model,
+                        String key, boolean enabled) {
             this.name = trim(name);
+            this.type = normalizeType(type);
             this.base = trim(base);
             this.model = trim(model);
             this.key = trim(key);
@@ -192,16 +249,26 @@ public final class VoicePolish {
         }
 
         public Provider copy() {
-            return new Provider(name, base, model, key, enabled);
+            return new Provider(name, type, base, model, key, enabled);
         }
 
         public boolean usable() {
             return enabled && !key.isEmpty();
         }
 
-        /** 冷却身份:名称+地址+模型,不含 Key。 */
+        /** 云端纠错只认 OpenAI 兼容大模型套。 */
+        public boolean usableForPolish() {
+            return usable() && TYPE_LLM.equals(type);
+        }
+
+        /** 翻译可用大模型或专用翻译套(只需启用且填了 Key)。 */
+        public boolean usableForTranslate() {
+            return usable();
+        }
+
+        /** 冷却身份:类型+名称+地址+模型,不含 Key。 */
         String cooldownId() {
-            return name + "\n" + base + "\n" + model;
+            return type + "\n" + name + "\n" + base + "\n" + model;
         }
     }
 
@@ -210,16 +277,34 @@ public final class VoicePolish {
     }
 
     public static boolean hasUsableProvider(List<Provider> providers) {
+        return hasUsableProvider(providers, null);
+    }
+
+    public static boolean hasUsableProvider(List<Provider> providers,
+                                            String type) {
         if (providers == null) return false;
-        for (Provider p : providers) if (p != null && p.usable()) return true;
+        for (Provider p : providers) {
+            if (p != null && p.usable()
+                    && (type == null || type.equals(p.type))) return true;
+        }
         return false;
+    }
+
+    public static boolean hasUsablePolishProvider(
+            List<Provider> providers) {
+        return hasUsableProvider(providers, TYPE_LLM);
+    }
+
+    public static boolean hasUsableTranslateProvider(
+            List<Provider> providers) {
+        return hasUsableProvider(providers, null);
     }
 
     public static boolean shouldCorrect(boolean enabled,
                                         List<Provider> providers,
                                         boolean translateMode,
                                         boolean password, String text) {
-        return enabled && hasUsableProvider(providers)
+        return enabled && hasUsablePolishProvider(providers)
                 && !translateMode && !password
                 && text != null && !text.trim().isEmpty();
     }
@@ -245,6 +330,7 @@ public final class VoicePolish {
             Provider p = providers.get(i);
             if (p == null) continue;
             Map<String, Object> m = new LinkedHashMap<>();
+            m.put("type", normalizeType(p.type));
             m.put("name", p.name.isEmpty() ? "服务" + (i + 1) : p.name);
             m.put("base", p.base);
             m.put("model", p.model);
@@ -271,6 +357,7 @@ public final class VoicePolish {
             String name = str(m.get("name"));
             out.add(new Provider(
                     name.isEmpty() ? "服务" + (i + 1) : name,
+                    normalizeType(str(m.get("type"))),
                     str(m.get("base")), str(m.get("model")),
                     str(m.get("key")),
                     !(m.get("enabled") instanceof Boolean)
@@ -451,12 +538,18 @@ public final class VoicePolish {
 
     private static final Failover SHARED_FAILOVER = new Failover();
 
-    /** 按列表故障转移纠错。阻塞调用,放后台线程;全挂抛错上层保留原文。 */
+    /** 按列表故障转移纠错(只挑大模型套,专用翻译套跳过)。阻塞调用,放后台线程;全挂抛错上层保留原文。 */
     public static Result correctWithFailover(List<Provider> providers,
                                              String prompt, String text,
                                              AttemptLog log)
             throws Exception {
-        return SHARED_FAILOVER.correct(providers,
+        List<Provider> llmOnly = new ArrayList<>();
+        if (providers != null) {
+            for (Provider p : providers) {
+                if (p != null && p.usableForPolish()) llmOnly.add(p);
+            }
+        }
+        return SHARED_FAILOVER.correct(llmOnly,
                 p -> correct(p.base, p.model, p.key, prompt, text),
                 log, System.currentTimeMillis());
     }

@@ -22,7 +22,7 @@ public class PunctSelfTest {
         eq("中文句号", Punct.period(true), "。");
         eq("英文句号", Punct.period(false), ".");
 
-        // 上滑标点映射(豆包序 A 行 -/:;()~'" / Z 行 @_#&?!… / 底行 <>)
+        // 上滑标点映射(豆包序 A 行 -/:;()~'" / Z 行 @_#&?!… / 底行 <>) 与全半角同槽
         eq("上滑!中文", Punct.map("!", true), "！");
         eq("上滑!英文", Punct.map("!", false), "!");
         eq("上滑(中文", Punct.map("(", true), "（");
@@ -44,62 +44,66 @@ public class PunctSelfTest {
             eq("通用en" + s, Punct.map(s, false), s);
         }
 
-        // 符号翻页层:最上面一排固定 1-0,符号在下面两排加
-        // 空格左右两键里翻,每页 18 槽,共 9 页
-        eq("页数", String.valueOf(Punct.pageCount()), "9");
-        String[] names = {"常用", "标点", "标点·数学", "数学·货币",
-                "货币单位", "货币·箭头", "箭头·希腊", "希腊", "希腊"};
+        // 0.0.74 数字键单独一排,每页 48 槽(数字上滑 10 + Q 10 + A 9 + Z 7 + 数字下滑 10 + 底行《》2 槽)
+        eq("页数", String.valueOf(Punct.pageCount()), "4");
+        String[] names = {"常用·标点·数学", "数学·货币", "箭头·希腊", "希腊"};
         for (int i = 0; i < names.length; i++) {
             eq("第" + (i + 1) + "页名", Punct.pageName(i), names[i]);
         }
         eq("下一页", String.valueOf(Punct.nextPage(0)), "1");
-        eq("下一页回绕", String.valueOf(Punct.nextPage(8)), "0");
+        eq("下一页回绕", String.valueOf(Punct.nextPage(3)), "0");
         eq("上一页", String.valueOf(Punct.prevPage(1)), "0");
-        eq("上一页回绕", String.valueOf(Punct.prevPage(0)), "8");
+        eq("上一页回绕", String.valueOf(Punct.prevPage(0)), "3");
         int walk = 0;
         for (int i = 0; i < Punct.pageCount(); i++) walk = Punct.nextPage(walk);
         eq("连翻下一页一圈回原地", String.valueOf(walk), "0");
         for (int i = 0; i < Punct.pageCount(); i++) walk = Punct.prevPage(walk);
         eq("连翻上一页一圈回原地", String.valueOf(walk), "0");
 
-        // 每页第一行永远固定数字 1-0,翻页不动
-        for (int page = 0; page < Punct.pageCount(); page++) {
-            for (boolean zh : new boolean[]{true, false}) {
-                String[] top = Punct.pageRows(page, zh)[0];
-                if (!Arrays.equals(top, Punct.DIGITS)) {
-                    throw new AssertionError("第" + page + "页顶排不是固定数字");
-                }
-            }
-        }
-        eq("任意页Q上滑", Punct.symbolAt(4, 0, 0, true), "1");
-        eq("任意页P上滑", Punct.symbolAt(8, 0, 9, false), "0");
-
-        // 全局无重复:同一模式内符号池每个符号只占一个槽位(固定数字除外)。
-        // 中英同槽位是同一符号的两种样子(！/!);、中文在 A 行、
-        // 英文在标点页,同字形不同槽跨模式不算重复。
-        // 底行 ，。/,. 本身不进池。最后一页尾部允许空槽。
+        // 每页五行:数字上滑 10、Q 上滑 10、A 上滑 9、Z 上滑 7、数字下滑 10
+        // 同一槽位中英全/半角对应(zh == map(en, true)),全部页全局无重复
         Map<String, String> slotOf = new HashMap<>();
         int poolSize = 0;
         for (int page = 0; page < Punct.pageCount(); page++) {
+            String[] zhSlots = Punct.pageSlots(page, true);
+            String[] enSlots = Punct.pageSlots(page, false);
+            eq("第" + (page + 1) + "页槽数", String.valueOf(zhSlots.length), "48");
+            eq("常量槽数", String.valueOf(Punct.SLOTS_PER_PAGE), "48");
+            for (int i = 0; i < zhSlots.length; i++) {
+                eq("全半角同槽 " + page + "/" + i,
+                        zhSlots[i], Punct.map(enSlots[i], true));
+            }
             for (boolean zh : new boolean[]{true, false}) {
                 String[][] rows = Punct.pageRows(page, zh);
-                if (rows.length != 3 || rows[0].length != 10
-                        || rows[1].length != 9 || rows[2].length != 7) {
-                    throw new AssertionError("第" + page + "页行列应是 10/9/7");
+                if (rows.length != 5 || rows[0].length != 10
+                        || rows[1].length != 10 || rows[2].length != 9
+                        || rows[3].length != 7 || rows[4].length != 10) {
+                    throw new AssertionError("第" + page + "页行列应是 10/10/9/7/10");
                 }
                 String[] slots = Punct.pageSlots(page, zh);
-                if (slots.length != 18) {
-                    throw new AssertionError("第" + page + "页应 18 槽");
-                }
-                // pageRows 第二、三行 + bottomUps 必须拼回 pageSlots
+                String[] joined = new String[48];
+                System.arraycopy(rows[2], 0, joined, 0, 9);
+                System.arraycopy(rows[3], 0, joined, 9, 7);
                 String[] bottom = Punct.bottomUps(page, zh);
-                String[] joined = new String[18];
-                System.arraycopy(rows[1], 0, joined, 0, 9);
-                System.arraycopy(rows[2], 0, joined, 9, 7);
                 joined[16] = bottom[0];
                 joined[17] = bottom[1];
+                System.arraycopy(rows[1], 0, joined, 18, 10);
+                System.arraycopy(rows[0], 0, joined, 28, 10);
+                System.arraycopy(rows[4], 0, joined, 38, 10);
                 if (!Arrays.equals(joined, slots)) {
                     throw new AssertionError("第" + page + "页槽位拼不回去");
+                }
+                String[] digitUp = Punct.digitUps(page, zh);
+                String[] digitDown = Punct.digitDowns(page, zh);
+                String[] qUp = Punct.qUps(page, zh);
+                String[] aUp = Punct.aUps(page, zh);
+                String[] zUp = Punct.zUps(page, zh);
+                if (!Arrays.equals(digitUp, rows[0])
+                        || !Arrays.equals(digitDown, rows[4])
+                        || !Arrays.equals(qUp, rows[1])
+                        || !Arrays.equals(aUp, rows[2])
+                        || !Arrays.equals(zUp, rows[3])) {
+                    throw new AssertionError("第" + page + "页分行取值不一致");
                 }
                 for (int i = 0; i < slots.length; i++) {
                     String sym = slots[i];
@@ -128,34 +132,40 @@ public class PunctSelfTest {
         System.out.println("全局符号槽位(中英分开计) " + slotOf.size() + " 个,无重复");
 
         // 第 1 页常用:豆包序整排钉死(A 行 -/:;()~'"、Z 行 @_#&?!…),
-        // 中文同槽全角对应,空格左右两键上滑《》/<>
+        // 中文同槽全角对应,空格左右两键上滑《》/<>;Q 行接标点,
+        // 数字键上滑/下滑各一排接后续符号,顺序不乱
         String[] doubaoEnA = {"-", "/", ":", ";", "(", ")", "~", "'", "\""};
         String[] doubaoZhA = {"—", "、", "：", "；", "（", "）", "～", "‘", "“"};
         String[] doubaoEnZ = {"@", "_", "#", "&", "?", "!", "…"};
         String[] doubaoZhZ = {"@", "——", "#", "&", "？", "！", "…"};
         for (int i = 0; i < 9; i++) {
-            eq("豆包A行英文" + i, Punct.symbolAt(0, 1, i, false), doubaoEnA[i]);
-            eq("豆包A行中文" + i, Punct.symbolAt(0, 1, i, true), doubaoZhA[i]);
+            eq("豆包A行英文" + i, Punct.symbolAt(0, 2, i, false), doubaoEnA[i]);
+            eq("豆包A行中文" + i, Punct.symbolAt(0, 2, i, true), doubaoZhA[i]);
         }
         for (int i = 0; i < 7; i++) {
-            eq("豆包Z行英文" + i, Punct.symbolAt(0, 2, i, false), doubaoEnZ[i]);
-            eq("豆包Z行中文" + i, Punct.symbolAt(0, 2, i, true), doubaoZhZ[i]);
+            eq("豆包Z行英文" + i, Punct.symbolAt(0, 3, i, false), doubaoEnZ[i]);
+            eq("豆包Z行中文" + i, Punct.symbolAt(0, 3, i, true), doubaoZhZ[i]);
         }
         eq("1页逗号键上滑中文", Punct.bottomUps(0, true)[0], "《");
         eq("1页句号键上滑中文", Punct.bottomUps(0, true)[1], "》");
         eq("1页逗号键上滑英文", Punct.bottomUps(0, false)[0], "<");
         eq("1页句号键上滑英文", Punct.bottomUps(0, false)[1], ">");
-        // 第 2 页标点:豆包第一页没有的其余标点在下面两排,不再占顶排
-        String[] zh2 = Punct.pageSlots(1, true);
-        String[] en2 = Punct.pageSlots(1, false);
-        for (String sym : new String[]{"”", "’", "·", "\\", "￥", "%", "^",
-                "*", "=", "+", "【", "】", "「", "」", "『", "』", "〈", "〉"}) {
-            if (!contains(zh2, sym)) throw new AssertionError("2页中文缺 " + sym);
-        }
-        for (String sym : new String[]{"{", "}", "、", "\\", "$", "%", "^",
-                "*", "=", "+", "[", "]", "「", "」", "`", "|", "〈", "〉"}) {
-            if (!contains(en2, sym)) throw new AssertionError("2页英文缺 " + sym);
-        }
+        // 第 0 页 Q 行 10 个符号与数字上/下滑
+        String[] qEn = Punct.pageRows(0, false)[1];
+        String[] qZh = Punct.pageRows(0, true)[1];
+        eq("Q行英文首", qEn[0], "{");
+        eq("Q行中文首", qZh[0], "｛");
+        eq("Q行英文[", qEn[2], "[");
+        eq("Q行中文【", qZh[2], "【");
+        String[] dEn = Punct.digitUps(0, false);
+        String[] dZh = Punct.digitUps(0, true);
+        eq("数字上滑英文首", dEn[0], "|");
+        eq("数字上滑中文首", dZh[0], "｜");
+        eq("数字上滑英文尾", dEn[9], "〗");
+        String[] ddEn = Punct.digitDowns(0, false);
+        eq("数字下滑英文首", ddEn[0], "〔");
+        eq("数字下滑英文尾", ddEn[9], "≈");
+
         // 数学/货币/箭头/希腊符号一个不少(中英一致的类目)
         String[] allZh = new String[148];
         int n = 0;
@@ -164,20 +174,29 @@ public class PunctSelfTest {
                 if (!sym.isEmpty()) allZh[n++] = sym;
             }
         }
-        for (String sym : new String[]{"×", "÷", "≠", "≈", "≤", "≥", "∞", "√",
-                "€", "£", "¢", "₩", "₽", "₹", "₺", "฿", "°", "℃", "℉",
+        for (String sym : new String[]{"｛", "｝", "【", "】", "＼", "￥", "｜", "·",
+                "「", "」", "『", "』", "《", "》", "〖", "〗",
+                "×", "÷", "≠", "≈", "≤", "≥",
+                "∞", "√", "€", "£", "¢", "₩", "₽", "₹", "₺", "฿", "°", "℃", "℉",
                 "‰", "№", "℡", "§", "㎡", "㎏", "←", "→", "↑", "↓", "↔",
                 "↕", "★", "☆", "♥", "♠", "♣", "♦", "♪", "♫", "✓", "✗",
                 "©", "®", "™", "α", "β", "γ", "δ", "ε", "ζ", "η", "θ",
                 "ι", "κ", "π", "ω", "Δ", "Ω"}) {
             if (!contains(allZh, sym)) throw new AssertionError("符号池缺 " + sym);
         }
-        // 最后一页只有希腊尾巴 4 个,后面空槽
-        eq("末页首槽", Punct.pageSlots(8, true)[0], "ψ");
-        eq("末页空槽", Punct.pageSlots(8, true)[17], "");
+        // 最后一页只有希腊尾巴 4 个(ψ ω Δ Ω),后面空槽
+        eq("末页首槽", Punct.pageSlots(3, true)[0], "ψ");
+        eq("末页第4槽", Punct.pageSlots(3, true)[3], "Ω");
+        eq("末页空槽", Punct.pageSlots(3, true)[4], "");
+        eq("末页末槽空", Punct.pageSlots(3, true)[47], "");
         // 越界安全
         eq("越界行", Punct.symbolAt(0, 5, 0, true), "");
         eq("越界列", Punct.symbolAt(0, 0, 99, true), "");
+        // 长按中英键临时翻转符号语言
+        eq("符号语言常态中", String.valueOf(Punct.symbolChinese(true, false)), "true");
+        eq("符号语言临时翻英", String.valueOf(Punct.symbolChinese(true, true)), "false");
+        eq("符号语言常态英", String.valueOf(Punct.symbolChinese(false, false)), "false");
+        eq("符号语言临时翻中", String.valueOf(Punct.symbolChinese(false, true)), "true");
 
         // 独立符号页分类:六类齐全,常用含数字与《》,总数无重复
         eq("符号页类目数", String.valueOf(Punct.CATEGORY_NAMES.length), "6");

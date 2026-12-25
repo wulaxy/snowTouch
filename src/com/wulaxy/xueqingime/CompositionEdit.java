@@ -91,6 +91,16 @@ public final class CompositionEdit {
                 effective(cursor, length) + delta));
     }
 
+    /** 空闲横滑移动输入框光标:按光标前后可移动字数钳制步数。 */
+    public static int clampCursorSteps(int beforeLen, int afterLen,
+            int delta) {
+        if (delta == 0) return 0;
+        int avail = Math.max(0, delta > 0 ? afterLen : beforeLen);
+        int want = Math.abs(delta);
+        int steps = Math.min(want, avail);
+        return delta < 0 ? -steps : steps;
+    }
+
     /** 退格长按上下滑清除的防误触门槛(dp),比普通手势大。 */
     public static final float CLEAR_SWIPE_DP = 36f;
 

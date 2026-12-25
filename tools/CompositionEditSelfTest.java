@@ -68,6 +68,16 @@ public class CompositionEditSelfTest {
         eq("长串全露", CompositionEdit.windowStart(30, -1, 30), 0);
         eq("超长串跟随", CompositionEdit.windowStart(60, -1, 30), 30);
 
+        // 空闲横滑光标:按前后可移动字数钳制,最左/最右不越界
+        eq("右滑够位", CompositionEdit.clampCursorSteps(3, 5, 2), 2);
+        eq("右滑到末尾", CompositionEdit.clampCursorSteps(3, 2, 5), 2);
+        eq("已最右不动", CompositionEdit.clampCursorSteps(3, 0, 4), 0);
+        eq("左滑够位", CompositionEdit.clampCursorSteps(5, 3, -2), -2);
+        eq("左滑到开头", CompositionEdit.clampCursorSteps(1, 3, -5), -1);
+        eq("已最左不动", CompositionEdit.clampCursorSteps(0, 3, -4), 0);
+        eq("零步不动", CompositionEdit.clampCursorSteps(3, 3, 0), 0);
+        eq("负数长度兜底", CompositionEdit.clampCursorSteps(-1, -1, 3), 0);
+
         // 空格键横滑门槛 36dp:按住漂移 25dp 不接管(不取消长按
         // 语音),滑满 40dp 才接管;普通键 20dp 照旧
         eq("空格漂移不接管", CompositionEdit.swipeDominant(25f, 2f, 36f), false);

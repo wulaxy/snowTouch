@@ -6,14 +6,16 @@ package com.wulaxy.xueqingime;
 * 字母键上滑保留第一页常用符号浮现层;完整符号另有独立符号页
 * (底行「符号」打开,分类网格可滚动,拉高调整键多露几行)。
 * 符号顺序只用豆包一套(2026-12-20 小宝截图定版,不混别家):
-* Q 行上滑固定 1-0;A 行上滑 - / : ; ( ) ~ ' ";
-* Z 行上滑 @ _ # & ? ! …;中文模式同槽位出全角对应
-* (— 、 ： ； （ ） ～ ‘ “ / @ —— # & ？ ！ …)。
-* 翻页不动 Q 行,符号只在下面两排(A 行 9 + Z 行 7)加空格
-* 左右逗号/句号两键的上滑里翻,每页 18 槽。符号池按
-* 常用(豆包序)→标点→数学→货币单位→箭头特殊→希腊连续排,
-* 共 9 页(最后一页不满,空槽上滑无动作);
-* 《》/<> 排在常用末尾,正好落第 1 页逗号/句号键上滑。
+* 数字键单独一排(点按 1-0,上滑/下滑各带一排符号);Q 行字母
+* 上滑一排符号(10);A 行上滑 - / : ; ( ) ~ ' "(9);Z 行上滑
+* @ _ # & ? ! …(7);底行逗号/句号上滑 《》/<>(2)。中文模式同槽位
+* 出全角对应(— 、 ： ； （ ） ～ ‘ “ / @ —— # & ？ ！ …),
+* 英文模式同槽位半角,中英一一同槽对应。
+* 键面小符号从 A/Z 原顺序接着排(Q 行、数字上滑、数字下滑各 10),
+* 每页 48 槽。符号池按常用(豆包序)→标点→数学→货币单位→箭头
+* 特殊→希腊连续排,共 148 个,48 槽一页排 4 页(最后一页不满,
+* 空槽上滑无动作);《》/<> 排在常用末尾,正好落第 1 页逗号/
+* 句号键上滑。
 * 独立符号页是下滑滚动的,不照豆包分页硬拆成一堆小类:
 * 只分标点/数学/货币单位/箭头特殊/希腊/其他文字六大段连续
 * 下滑,点分类只是定位到该段。同一符号在整个符号页只出现
@@ -39,15 +41,21 @@ public static final String[] PANEL_CATEGORY_NAMES = {
 "标点", "数学", "货币单位", "箭头特殊", "希腊", "其他文字"};
 
 public static final String[] PAGE_NAMES = {
-"常用", "标点", "标点·数学", "数学·货币", "货币单位",
-"货币·箭头", "箭头·希腊", "希腊", "希腊"};
+"常用·标点·数学", "数学·货币", "箭头·希腊", "希腊"};
 
-/** 最上面一排固定数字,翻页不动。 */
+/** 数字键一排固定数字(点按出字,单独成行)。 */
 public static final String[] DIGITS = {
 "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"};
 
-/** 每页符号槽数:A 行 9 + Z 行 7 + 空格左右两键 2。 */
-public static final int SLOTS_PER_PAGE = 18;
+/** 每页符号槽数:A 9 + Z 7 + 底行 2 + Q 10 + 数字上滑 10 + 数字下滑 10。 */
+public static final int SLOTS_PER_PAGE = 48;
+/** 各排槽位起点与长度(与 pageSlots 下标一致)。 */
+public static final int A_START = 0, A_LEN = 9;
+public static final int Z_START = 9, Z_LEN = 7;
+public static final int BOTTOM_START = 16, BOTTOM_LEN = 2;
+public static final int Q_START = 18, Q_LEN = 10;
+public static final int DIGIT_UP_START = 28, DIGIT_LEN = 10;
+public static final int DIGIT_DOWN_START = 38, DIGIT_LEN2 = 10;
 
 public static int pageCount() {
 return PAGE_NAMES.length;
@@ -68,25 +76,57 @@ return Math.floorMod(page - 1, PAGE_NAMES.length);
 }
 
 /**
-* 某页三行浮现符号,与字母行 qwertyuiop / asdfghjkl / zxcvbnm 对位:
-* 第一行永远是固定数字 1-0,第二、三行是本页符号槽的前 16 个。
+* 某页五行浮现符号,按键盘从上到下:
+* [0] 数字键上滑(10)、[1] Q 行上滑(10)、[2] A 行上滑(9)、
+* [3] Z 行上滑(7)、[4] 数字键下滑(10)。
 */
 public static String[][] pageRows(int page, boolean chinese) {
 String[] slots = pageSlots(page, chinese);
-String[] row2 = new String[9];
-String[] row3 = new String[7];
-System.arraycopy(slots, 0, row2, 0, 9);
-System.arraycopy(slots, 9, row3, 0, 7);
-return new String[][]{DIGITS.clone(), row2, row3};
+return new String[][]{
+range(slots, DIGIT_UP_START, DIGIT_LEN),
+range(slots, Q_START, Q_LEN),
+range(slots, A_START, A_LEN),
+range(slots, Z_START, Z_LEN),
+range(slots, DIGIT_DOWN_START, DIGIT_LEN2)};
 }
 
-/** 本页空格左右两键(逗号/句号)的上滑符号,槽位 17、18。 */
+private static String[] range(String[] src, int start, int len) {
+String[] out = new String[len];
+System.arraycopy(src, start, out, 0, len);
+return out;
+}
+
+/** 数字键上滑一排 10 个。 */
+public static String[] digitUps(int page, boolean chinese) {
+return range(pageSlots(page, chinese), DIGIT_UP_START, DIGIT_LEN);
+}
+
+/** 数字键下滑一排 10 个。 */
+public static String[] digitDowns(int page, boolean chinese) {
+return range(pageSlots(page, chinese), DIGIT_DOWN_START, DIGIT_LEN2);
+}
+
+/** Q 行字母键上滑 10 个。 */
+public static String[] qUps(int page, boolean chinese) {
+return range(pageSlots(page, chinese), Q_START, Q_LEN);
+}
+
+/** A 行字母键上滑 9 个。 */
+public static String[] aUps(int page, boolean chinese) {
+return range(pageSlots(page, chinese), A_START, A_LEN);
+}
+
+/** Z 行字母键上滑 7 个。 */
+public static String[] zUps(int page, boolean chinese) {
+return range(pageSlots(page, chinese), Z_START, Z_LEN);
+}
+
+/** 本页空格左右两键(逗号/句号)的上滑符号,槽位 16、17。 */
 public static String[] bottomUps(int page, boolean chinese) {
-String[] slots = pageSlots(page, chinese);
-return new String[]{slots[16], slots[17]};
+return range(pageSlots(page, chinese), BOTTOM_START, BOTTOM_LEN);
 }
 
-/** 本页 18 个符号槽,最后一页不满的槽位是空串。 */
+/** 本页 48 个符号槽,最后一页不满的槽位是空串。 */
 public static String[] pageSlots(int page, boolean chinese) {
 String[] pool = pool(chinese);
 int start = Math.floorMod(page, PAGE_NAMES.length) * SLOTS_PER_PAGE;
@@ -97,9 +137,14 @@ slots[i] = start + i < pool.length ? pool[start + i] : "";
 return slots;
 }
 
+/** 实际符号语言:中英模式与长按中英键临时翻转叠加。 */
+public static boolean symbolChinese(boolean chinese, boolean tempFlip) {
+return tempFlip ? !chinese : chinese;
+}
+
 /**
 * 符号池:六个类目按原顺序展开(常用跳过数字行),
-* 《》/<> 插在常用 16 个之后。共 148 个,18 槽一页排 9 页。
+* 《》/<> 插在常用 16 个之后。共 148 个,48 槽一页排 4 页。
 */
 private static String[] pool(boolean chinese) {
 java.util.List<String> out = new java.util.ArrayList<>();
@@ -290,14 +335,14 @@ return out.toArray(new String[0]);
 */
 private static String[][] categoryRows(int cat, boolean chinese) {
 switch (Math.floorMod(cat, 6)) {
-case 1: // 标点:豆包第一页没有的其余标点/括号引号,不重复
+case 1: // 标点:豆包第一页没有的其余标点/括号引号,不重复;中英同槽全/半角对应
 return chinese? new String[][]{
-{"”", "’", "·", "\\", "￥", "%", "^", "*", "=", "+"},
-{"【", "】", "「", "」", "『", "』", "〈", "〉", "〖"},
+{"｛", "｝", "【", "】", "＼", "￥", "%", "*", "=", "+"},
+{"｜", "·", "「", "」", "『", "』", "〈", "〉", "〖"},
 {"〗", "〔", "〕", "△", "▲", "□", "■"},
 }: new String[][]{
-{"{", "}", "、", "\\", "$", "%", "^", "*", "=", "+"},
-{"[", "]", "「", "」", "`", "|", "〈", "〉", "〖"},
+{"{", "}", "[", "]", "\\", "$", "%", "*", "=", "+"},
+{"|", "`", "「", "」", "『", "』", "〈", "〉", "〖"},
 {"〗", "〔", "〕", "△", "▲", "□", "■"},
 };
 case 2: // 数学
@@ -337,7 +382,7 @@ return chinese? new String[][]{
 }
 }
 
-/** 某页某行某列浮现的符号;越界返回空串。 */
+/** 某页某行某列浮现的符号(行序同 pageRows);越界返回空串。 */
 public static String symbolAt(int page, int row, int col, boolean chinese) {
 String[][] rows = pageRows(page, chinese);
 if (row < 0 || row >= rows.length || col < 0 || col >= rows[row].length) {
