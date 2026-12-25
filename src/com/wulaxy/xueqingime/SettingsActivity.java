@@ -612,32 +612,44 @@ public class SettingsActivity extends Activity {
         davPass = field(syncSec, "应用密码 · 不是登录密码,随完全体备份",
                 Prefs.webdavPassword(this), true);
         buttonRow(syncSec,
-                button("保存", true, v -> {
+                button("保存账号", true, v -> {
                     saveDav();
                     refreshHeaderStatus();
+                    refreshSyncStatus();
                 }),
-                button("测试连接", false, v -> {
+                button("测试坚果云连接", false, v -> {
                     saveDav();
                     davStatus.setText("测试中…");
                     new Thread(() -> {
                         String r = Prefs.webdav(this).testConnection();
-                        main.post(() -> davStatus.setText(r));
+                        main.post(() -> davStatus.setText("连接测试:" + r
+                                + "\n" + clipSyncText()));
                     }).start();
-                }),
-                button("立即同步", false, v -> {
+                }));
+        buttonRow(syncSec,
+                button("同步剪贴板与坚果云", false, v -> {
                     saveDav();
-                    davStatus.setText("同步中…");
-                    new SyncManager(this).pull(msg -> main.post(() -> {
-                        davStatus.setText(msg);
-                        refreshClipList();
-                    }));
+                    confirm("同步剪贴板与坚果云(拉取+推送)?",
+                            "先从坚果云拉取云端条目/墓碑合并,再把本机云端变更"
+                                    + "推到坚果云(xueqing-ime/clipboard.json与images/)。"
+                                    + "日常同步只处理手动上传过的云端条目;"
+                                    + "本地条目和本地图片不上传,也不改完全体备份文件。",
+                            () -> {
+                                davStatus.setText("正在同步剪贴板…");
+                                new SyncManager(this).pull(msg -> main.post(() -> {
+                                    davStatus.setText(msg + "\n" + clipSyncText());
+                                    refreshClipList();
+                                }));
+                            });
                 }));
         davStatus = statusText(syncSec);
-        note(syncSec, "复制只记本地,长按条目选「上传云端」后本地保留、云端多一份,"
-                + "两边都有;「移出云端」只删云端副本,「删除本地」只删本地副本。"
-                + "删除/移出云端同步到其他设备后,已有本地副本保留。"
-                + "图片超过 5MB 不能上传。应用密码在坚果云网页版 → "
-                + "账户信息 → 安全选项 → 第三方应用管理里生成。");
+        note(syncSec, "这里只管剪贴板与坚果云的日常同步(拉取+推送):复制只记本地,"
+                + "长按卡片进入多选,只选 1 条点「单条操作」再选「上传到坚果云(仅此条)」"
+                + "才上传(含图片,单图上限 5MB),本地保留、云端多一份;"
+                + "「移出云端(只删云端)」只删云端副本,「删除本地副本(云端保留)」只删本地副本。"
+                + "本地条目和纯本地图片不会自动上传。"
+                + "完全体备份是另一件事,在「数据」页单独导出/上传备份文件。"
+                + "应用密码在坚果云网页版 → 账户信息 → 安全选项 → 第三方应用管理里生成。");
         fold(syncSec, "剪贴板历史", false);
         clipList = new LinearLayout(this);
         clipList.setOrientation(LinearLayout.VERTICAL);
@@ -665,13 +677,13 @@ public class SettingsActivity extends Activity {
                             refreshClipList();
                         }));
         fold(data, "备份文件", true);
-        actionRow(data, "导出完全体备份", v ->
-                confirm("导出完全体备份?",
-                        "备份文件含全部设置、学习、短语、剪贴板本地+云端"
-                                + "条目、纠错 API Key 和坚果云应用密码。"
-                                + "谁拿到这个文件谁能看能用,不要发给别人、"
-                                + "不要传网盘公开链接。图片文件本体不在"
-                                + "导出文件里(坚果云备份才含)。",
+        actionRow(data, "导出备份文件到本机", v ->
+                confirm("导出备份文件到本机?",
+                        "会生成一个备份文件,保存位置由你在下一步选择(只存在本机,"
+                                + "不上传云端)。文件含全部设置、学习、短语、剪贴板"
+                                + "本地+云端条目元数据、纠错 API Key 和坚果云应用密码,明文。"
+                                + "谁拿到这个文件谁能看能用,不要发给别人、不要传网盘公开链接。"
+                                + "图片文件本体不在导出文件里(只含条目信息)。",
                         () -> {
                             saveDav();
                             savePolish();
@@ -683,7 +695,7 @@ public class SettingsActivity extends Activity {
                             startActivityForResult(i, REQ_EXPORT);
                         }));
         divider(data);
-        actionRow(data, "导入备份", v -> {
+        actionRow(data, "从备份文件恢复", v -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.setType("*/*");
@@ -714,69 +726,80 @@ public class SettingsActivity extends Activity {
                     CrashLog.clear(this);
                     refreshCrash();
                 }));
-        fold(data, "坚果云完全体", true);
-        actionRow(data, "完全体备份到坚果云", v -> {
+        fold(data, "坚果云完全体备份", true);
+        actionRow(data, "上传完全体备份到坚果云", v -> {
             saveDav();
             savePolish();
             if (!Prefs.webdavConfigured(this)) {
                 toast("先在同步页填坚果云账号和应用密码");
                 return;
             }
-            confirm("完全体备份到坚果云?",
-                    "这次备份含全部设置、学习、短语、剪贴板本地+云端"
-                            + "条目和图片、纠错 API Key、坚果云应用密码,"
-                            + "都明文存在你自己的坚果云 xueqing-ime/ 里。"
-                            + "坚果云账号或应用密码泄露,对方就能看到这些。"
-                            + "日常同步不受影响,仍只同步手动选的云端条目。",
+            confirm("上传完全体备份到坚果云?",
+                    "会把 backup.json 上传到你的坚果云 xueqing-ime/,并把已在云端"
+                            + "(手动上传过)的图片文件传到 xueqing-ime/images/。"
+                            + "backup.json 含全部设置、学习、短语、剪贴板本地+云端"
+                            + "条目元数据、纠错 API Key、坚果云应用密码,明文。"
+                            + "纯本地图片文件(没手动上传过的)不自动上传,只留本机。"
+                            + "账号或应用密码泄露,对方就能看到这些。",
                     () -> {
-                        toast("备份中…");
+                        toast("正在上传完全体备份…");
                         new Thread(() -> {
                             try {
                                 WebDavClient dav = Prefs.webdav(this);
-                                // 图片文件本体先传(本地图也传,上限 20MB),
-                                // backup.json 最后传,不指向缺失文件
-                                int imgs = 0;
+                                // 只传已在云端(手动上传过)的图片;纯本地图片
+                                // 不自动上传,留在本机。backup.json 最后传。
+                                int cloudImgs = 0;
+                                int localSkipped = 0;
                                 for (ClipboardData.ImageEntry e
                                         : Prefs.clipImages(this)) {
+                                    if (!e.cloud) {
+                                        localSkipped++;
+                                        continue;
+                                    }
                                     byte[] imgData = ClipImages
                                             .readBytesForBackup(this, e);
                                     if (imgData != null) {
                                         dav.uploadImage(e.fileName(), imgData,
                                                 e.mime);
-                                        imgs++;
+                                        cloudImgs++;
                                     }
                                 }
                                 dav.uploadFile(WebDavClient.BACKUP_FILE,
                                         Prefs.exportBackup(this), null);
-                                int doneImgs = imgs;
-                                main.post(() -> toast("已完全体备份到坚果云"
-                                        + "(图片 " + doneImgs + " 张)"));
+                                final int doneImgs = cloudImgs;
+                                final int skipped = localSkipped;
+                                main.post(() -> toast("已上传完全体备份到坚果云:"
+                                        + "云端图片 " + doneImgs + " 张"
+                                        + (skipped > 0
+                                                ? ",纯本地图片 " + skipped
+                                                        + " 张未上传(留本机)"
+                                                : "")));
                             } catch (Exception e) {
-                                main.post(() -> toast("备份失败:"
+                                main.post(() -> toast("备份上传失败:"
                                         + e.getMessage()));
                             }
                         }).start();
                     });
         });
         divider(data);
-        actionRow(data, "从坚果云恢复", v -> {
+        actionRow(data, "从坚果云备份恢复", v -> {
             saveDav();
             if (!Prefs.webdavConfigured(this)) {
                 toast("先在同步页填坚果云账号和应用密码");
                 return;
             }
-            confirm("从坚果云完全体恢复?",
-                    "设置、纠错配置(含 API Key)、坚果云账号密码会被"
-                            + "备份覆盖;学习、统计、剪贴板本地+云端条目"
-                            + "按条合并(本机独有的保留,同文取新的状态),"
-                            + "缺失的剪贴板图片自动下载。",
+            confirm("从坚果云备份恢复?",
+                    "会下载你坚果云里的 backup.json:设置、纠错配置(含 API Key)、"
+                            + "坚果云账号密码会被备份覆盖;学习、统计、剪贴板本地+云端"
+                            + "条目按条合并(本机独有的保留,同文取新的状态);"
+                            + "备份里缺失的云端图片自动下载。不影响日常剪贴板同步规则。",
                     () -> new Thread(() -> {
                         try {
                             WebDavClient dav = Prefs.webdav(this);
                             WebDavClient.RemoteFile f = dav
                                     .downloadFile(WebDavClient.BACKUP_FILE);
                             if (f == null) {
-                                main.post(() -> toast("坚果云里还没有备份"));
+                                main.post(() -> toast("坚果云里还没有备份文件"));
                                 return;
                             }
                             String msg = Prefs.importBackup(this, f.body);
@@ -800,13 +823,14 @@ public class SettingsActivity extends Activity {
                                 recreate(); // 设置已变,整页按新值重画
                             });
                         } catch (Exception e) {
-                            main.post(() -> toast("恢复失败:" + e.getMessage()));
+                            main.post(() -> toast("备份恢复失败:" + e.getMessage()));
                         }
                     }).start());
         });
         note(data, "完全体备份含全部设置、学习、短语、表情统计、"
-                + "剪贴板本地+云端条目、纠错 API Key 和坚果云应用密码,"
+                + "剪贴板本地+云端条目元数据、纠错 API Key 和坚果云应用密码,"
                 + "明文存你自己的坚果云;账号泄露对方全能看到。"
+                + "图片文件只上传已在云端(手动上传过)的,纯本地图片不自动上传。"
                 + "日常同步仍只同步手动选的云端条目。");
 
         // ---------- 关于 ----------
@@ -870,6 +894,25 @@ public class SettingsActivity extends Activity {
         refreshClipList();
         refreshCrash();
         refreshHeaderStatus();
+        refreshSyncStatus();
+    }
+
+    /** 设置页同步状态:上次成功同步时间 + 待上传数量。 */
+    private String clipSyncText() {
+        int pending = ClipboardData.pendingCount(Prefs.clipboard(this),
+                Prefs.clipImages(this), Prefs.tombstones(this));
+        return ClipSyncStatus.summary(Prefs.webdavConfigured(this),
+                Prefs.clipLastSync(this), pending);
+    }
+
+    private void refreshSyncStatus() {
+        if (davStatus != null) {
+            CharSequence cur = davStatus.getText();
+            if (cur == null || !(cur.toString().startsWith("测试中")
+                    || cur.toString().startsWith("正在同步"))) {
+                davStatus.setText(clipSyncText());
+            }
+        }
     }
 
     @Override
@@ -883,16 +926,16 @@ public class SettingsActivity extends Activity {
                     if (out == null) throw new IllegalStateException("打不开文件");
                     out.write(Prefs.exportBackup(this)
                             .getBytes(StandardCharsets.UTF_8));
-                    main.post(() -> toast("备份已导出"));
+                    main.post(() -> toast("备份文件已导出到所选位置"));
                 } catch (Exception e) {
                     main.post(() -> toast("导出失败:" + e.getMessage()));
                 }
             }).start();
         } else if (requestCode == REQ_IMPORT) {
-            confirm("导入完全体备份?",
-                    "设置、纠错配置(含 API Key)、坚果云账号密码会被"
-                            + "备份覆盖;学习、统计、剪贴板本地+云端条目"
-                            + "按条合并,本机独有的保留。",
+            confirm("从备份文件恢复?",
+                    "会用所选备份文件恢复:设置、纠错配置(含 API Key)、"
+                            + "坚果云账号密码会被备份覆盖;学习、统计、剪贴板"
+                            + "本地+云端条目按条合并,本机独有的保留。",
                     () -> importBackupFile(uri));
         }
     }
@@ -912,7 +955,7 @@ public class SettingsActivity extends Activity {
                         recreate(); // 设置已变,整页按新值重画
                     });
                 } catch (Exception e) {
-                    main.post(() -> toast("导入失败:" + e.getMessage()));
+                    main.post(() -> toast("从备份文件恢复失败:" + e.getMessage()));
                 }
             }).start();
     }

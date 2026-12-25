@@ -395,6 +395,14 @@ public final class Prefs {
     public static boolean autoSync(Context c) { return bool(c, "auto_sync", true); }
     public static void setAutoSync(Context c, boolean v) { putBool(c, "auto_sync", v); }
 
+    /** 上次剪贴板云同步成功时刻(只存本机显示,不进备份/同步协议)。 */
+    public static long clipLastSync(Context c) {
+        return sp(c).getLong("clip_last_sync", 0L);
+    }
+    public static void setClipLastSync(Context c, long ms) {
+        sp(c).edit().putLong("clip_last_sync", ms).apply();
+    }
+
     public static int clipMaxIdx(Context c) {
         return idx(c, "clip_max_idx", 1, ImeSettings.CLIP_MAXES.length);
     }
@@ -504,7 +512,8 @@ public final class Prefs {
     // 日常同步不受影响:仍只有手动选的云端条目进 clipboard.json。
     // 安全:backup.json/导出文件含本地剪贴板原文与两个密钥,
     // 谁拿到谁能看、能用;上传/导出/恢复前设置页都有确认提示。
-    // 图片文件本体不进 JSON:坚果云备份时另传 images/(本地图也传),
+    // 图片文件本体不进 JSON:坚果云备份只另传 cloud=true(手动上传过)的
+    // 图片到 images/;纯本地图片文件不自动上传,只留本机。
     // 恢复时缺文件自动下载;导出文件只有图片元数据。
 
     private static final String[] BACKUP_BOOL_KEYS = {
@@ -560,7 +569,8 @@ public final class Prefs {
         root.put("symbolStats", sp.getString("symbol_stats", ""));
         // 剪贴板完全体:本地+云端全部文字/图片元数据/墓碑(syncOnly=false),
         // cloud 标记原样保留,恢复后本地还是本地、云端还是云端;
-        // 图片文件本体坚果云备份时另传 images/,导出文件不含本体
+        // 图片文件本体坚果云备份时只另传 cloud=true 的图片,纯本地
+        // 图片不自动上传,导出文件不含本体
         List<ClipboardData.Entry> clips = clipboard(c);
         List<ClipboardData.ImageEntry> images = clipImages(c);
         root.put("clipboardJson", ClipboardData.toJson(

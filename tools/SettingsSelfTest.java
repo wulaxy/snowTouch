@@ -132,9 +132,10 @@ public class SettingsSelfTest {
                             && !src.contains("Toast.LENGTH_LONG"));
             check("保留必要错误提示",
                     src.contains("Toast.makeText")
-                            && src.contains("备份失败:")
+                            && src.contains("备份上传失败:")
                             && src.contains("导出失败:")
-                            && src.contains("导入失败:"));
+                            && src.contains("备份恢复失败:")
+                            && src.contains("从备份文件恢复失败:"));
             check("输入页有模糊错键开关",
                     src.contains("\"模糊错键\"")
                             && src.contains("Prefs.keyNeighborOn(this)"));

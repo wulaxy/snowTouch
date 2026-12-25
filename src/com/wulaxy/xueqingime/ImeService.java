@@ -307,6 +307,18 @@ public class ImeService extends InputMethodService {
     private LinearLayout clipFuncGrid;         // 剪贴板四宫格方块瓷砖 3x1
     private float clipSavedBodyDp = -1;        // 搜索抬高前 body 高,退出恢复
     private FrameLayout clipActionOverlay; // 长按卡片:固定/删除浮层
+    private boolean clipSelectMode;        // 剪贴板多选
+    private final java.util.LinkedHashMap<String, ClipItem> clipSelected =
+            new java.util.LinkedHashMap<>();
+    private final List<ClipItem> clipVisible = new ArrayList<>();
+    private ScrollView clipScroll;
+    private int clipPendingScrollY = -1;
+    private LinearLayout clipSelectTop;     // 多选顶栏第一行:已选数量/全选/退出
+    private LinearLayout clipSelectActions; // 多选顶栏第二行:单条操作/删除
+    private TextView clipSelectCount;
+    private TextView clipSelectAllBtn;
+    private TextView clipSelectDeleteBtn;
+    private TextView clipSelectOperateBtn;
     private LinearLayout funcPanel;
     private LinearLayout editPanel;
     private FrameLayout emojiPanel;
@@ -1064,7 +1076,8 @@ public class ImeService extends InputMethodService {
             @Override
             public void onCommit(int index) {
                 clipCloudTab = index == 1;
-                refreshClipboardList();
+                if (clipSelectMode) exitClipSelect();
+                else refreshClipboardList();
             }
         });
         LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(
@@ -1074,6 +1087,36 @@ public class ImeService extends InputMethodService {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT);
         topBar.addView(clipTopTabs, tabsLp);
+        // 多选顶栏覆盖第一条:已选数量 + 全选/退出(普通页签隐藏)
+        clipSelectTop = new LinearLayout(this);
+        clipSelectTop.setOrientation(LinearLayout.HORIZONTAL);
+        clipSelectTop.setGravity(Gravity.CENTER_VERTICAL);
+        clipSelectTop.setPadding(dp(12), 0, dp(4), 0);
+        clipSelectTop.setBackgroundColor(TOPBAR);
+        clipSelectTop.setClickable(true);
+        clipSelectTop.setVisibility(View.GONE);
+        clipSelectCount = new TextView(this);
+        clipSelectCount.setTextSize(13.5f);
+        clipSelectCount.setTextColor(INK);
+        clipSelectCount.setTypeface(Typeface.create("sans-serif-medium",
+                Typeface.NORMAL));
+        clipSelectCount.setSingleLine(true);
+        clipSelectCount.setIncludeFontPadding(false);
+        clipSelectCount.setGravity(Gravity.CENTER_VERTICAL);
+        clipSelectTop.addView(clipSelectCount, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        clipSelectAllBtn = clipSelectTextButton("全选", BLUE_DEEP,
+                v -> toggleSelectAllClips());
+        clipSelectTop.addView(clipSelectAllBtn);
+        TextView clipSelectExit = clipSelectTextButton("退出多选", MUTED,
+                v -> {
+                    vibrate();
+                    exitClipSelect();
+                });
+        clipSelectTop.addView(clipSelectExit);
+        topBar.addView(clipSelectTop, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
         refreshClipSearchField();
         middleBox.addView(topBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
@@ -1114,7 +1157,8 @@ public class ImeService extends InputMethodService {
             public void onCommit(int index) {
                 clipSortMode = sortModes[Math.max(0,
                         Math.min(sortModes.length - 1, index))];
-                refreshClipboardList();
+                if (clipSelectMode) exitClipSelect();
+                else refreshClipboardList();
             }
         });
         clipTopActions.addView(clipSortPicker,
@@ -1136,6 +1180,26 @@ public class ImeService extends InputMethodService {
         syncBtn.setLayoutParams(cbp);
         syncBtn.setPadding(dp(14), 0, dp(14), 0);
         clipTopActions.addView(syncBtn);
+        // 多选顶栏覆盖第二条:单条操作(仅选 1 条可用) + 批量删除
+        clipSelectActions = new LinearLayout(this);
+        clipSelectActions.setOrientation(LinearLayout.HORIZONTAL);
+        clipSelectActions.setGravity(Gravity.CENTER_VERTICAL);
+        clipSelectActions.setPadding(dp(8), 0, dp(4), 0);
+        clipSelectActions.setBackgroundColor(TOPBAR);
+        clipSelectActions.setClickable(true);
+        clipSelectActions.setVisibility(View.GONE);
+        clipSelectOperateBtn = clipSelectTextButton("单条操作", BLUE_DEEP,
+                v -> openSelectedActions());
+        clipSelectActions.addView(clipSelectOperateBtn);
+        View selectSpacer = new View(this);
+        clipSelectActions.addView(selectSpacer, new LinearLayout.LayoutParams(
+                0, 1, 1f));
+        clipSelectDeleteBtn = clipSelectTextButton("删除", DANGER,
+                v -> confirmDeleteSelectedClips());
+        clipSelectActions.addView(clipSelectDeleteBtn);
+        secondRow.addView(clipSelectActions, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
         FrameLayout.LayoutParams actionsLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT);
@@ -2138,7 +2202,8 @@ public class ImeService extends InputMethodService {
         FrameLayout panel = new FrameLayout(this);
         panel.setBackgroundColor(BG);
         panel.setClickable(true); // 空白消费触摸,不穿透键盘
-        ScrollView scroll = new ScrollView(this);
+        clipScroll = new ScrollView(this);
+        ScrollView scroll = clipScroll;
         clipboardList = new LinearLayout(this);
         clipboardList.setOrientation(LinearLayout.VERTICAL);
         clipboardList.setPadding(dp(8), dp(2), dp(8), dp(12));
@@ -2343,8 +2408,53 @@ public class ImeService extends InputMethodService {
     private final java.util.Map<String, Bitmap> clipThumbCache =
             new java.util.HashMap<>();
 
+    private boolean isClipPanelOpen() {
+        return clipboardPanel != null
+                && clipboardPanel.getVisibility() == View.VISIBLE;
+    }
+
+    private TextView clipSelectTextButton(String label, int color,
+                                          View.OnClickListener click) {
+        TextView t = new TextView(this);
+        t.setText(label);
+        t.setTextColor(color);
+        t.setTextSize(13f);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setSingleLine(true);
+        t.setIncludeFontPadding(false);
+        t.setGravity(Gravity.CENTER);
+        t.setMinHeight(dp(36));
+        t.setPadding(dp(10), 0, dp(10), 0);
+        t.setBackground(pressBg(0x00000000, TINT, 999));
+        t.setOnClickListener(click);
+        return t;
+    }
+
+    private void clearClipSelectState() {
+        clipSelectMode = false;
+        clipSelected.clear();
+        clipVisible.clear();
+        if (clipActionOverlay != null) {
+            clipActionOverlay.setVisibility(View.GONE);
+        }
+    }
+
+    private void exitClipSelect() {
+        exitClipSelect(true);
+    }
+
+    private void exitClipSelect(boolean refresh) {
+        boolean was = clipSelectMode || !clipSelected.isEmpty();
+        clearClipSelectState();
+        if (!refresh) return;
+        if (was && isClipPanelOpen()) refreshClipboardChrome(true);
+        refreshClipboardList();
+    }
+
     private void refreshClipboardList() {
         if (clipboardList == null) return;
+        int keepScroll = clipPendingScrollY;
+        clipPendingScrollY = -1;
         clipboardList.removeAllViews();
         List<ClipItem> local = new ArrayList<>();
         List<ClipItem> cloud = new ArrayList<>();
@@ -2383,19 +2493,34 @@ public class ImeService extends InputMethodService {
             }
             entries = only;
         }
+        clipVisible.clear();
+        clipVisible.addAll(entries);
+        if (clipSelectMode) {
+            java.util.Map<String, ClipItem> latest =
+                    new java.util.HashMap<>();
+            for (ClipItem e : clipVisible) latest.put(e.key(), e);
+            clipSelected.keySet().removeIf(k -> !latest.containsKey(k));
+            for (String k : new ArrayList<>(clipSelected.keySet())) {
+                clipSelected.put(k, latest.get(k));
+            }
+        }
         if (entries.isEmpty()) {
             TextView empty = new TextView(this);
             empty.setText(!q.isEmpty() ? "没找到含「" + clipQuery + "」的条目。"
                     : clipSortMode == 3 ? "还没有固定的条目。长按卡片可以固定。"
                     : clipCloudTab
                     ? (Prefs.webdavConfigured(this)
-                            ? "云端还没有条目。本地长按卡片选「上传云端」。"
-                            : "还没填坚果云账号。本地长按卡片可先选「上传云端」,填了账号再同步。")
+                            ? "云端还没有条目。本地长按卡片进入多选,只选 1 条点「单条操作」上传。"
+                            : "还没填坚果云账号。本地长按卡片进入多选,只选 1 条点「单条操作」上传,填账号后同步。")
                     : "本机还没有复制记录。复制文字或图片,这里会出现。");
             empty.setTextColor(MUTED);
             empty.setTextSize(13);
             empty.setPadding(dp(12), dp(14), dp(12), dp(14));
             clipboardList.addView(empty);
+            refreshClipSelectChrome();
+            if (keepScroll >= 0 && clipScroll != null) {
+                clipScroll.post(() -> clipScroll.scrollTo(0, keepScroll));
+            }
             return;
         }
         java.text.SimpleDateFormat fmt = clipTimeFmt;
@@ -2433,6 +2558,71 @@ public class ImeService extends InputMethodService {
         } else {
             addClipGrid(sorted, pinned, fmt);
         }
+        refreshClipSelectChrome();
+        if (keepScroll >= 0 && clipScroll != null) {
+            clipScroll.post(() -> clipScroll.scrollTo(0, keepScroll));
+        }
+    }
+
+    /** 多选顶栏文案与禁用态:已选数量、全选/取消全选、空选禁删。 */
+    private void refreshClipSelectChrome() {
+        if (clipSelectCount == null) return;
+        int n = clipSelected.size();
+        clipSelectCount.setText("已选 " + n + " 条");
+        boolean all = !clipVisible.isEmpty()
+                && clipSelected.size() >= clipVisible.size();
+        clipSelectAllBtn.setText(all ? "取消全选" : "全选");
+        clipSelectAllBtn.setEnabled(!clipVisible.isEmpty());
+        clipSelectAllBtn.setAlpha(clipVisible.isEmpty() ? 0.35f : 1f);
+        boolean canDelete = ClipSelection.canDelete(n);
+        clipSelectDeleteBtn.setText(canDelete ? "删除 (" + n + ")" : "删除");
+        clipSelectDeleteBtn.setEnabled(canDelete);
+        clipSelectDeleteBtn.setAlpha(canDelete ? 1f : 0.35f);
+        boolean one = n == 1;
+        clipSelectOperateBtn.setText(one ? "单条操作(上传/固定…)" : "单条操作");
+        clipSelectOperateBtn.setEnabled(one);
+        clipSelectOperateBtn.setAlpha(one ? 1f : 0.35f);
+    }
+
+    private void enterClipSelect(ClipItem item) {
+        clipSelectMode = true;
+        clipSelected.clear();
+        if (item != null) clipSelected.put(item.key(), item);
+        if (clipScroll != null) clipPendingScrollY = clipScroll.getScrollY();
+        Toast.makeText(this, "已进入多选:点卡片勾选;只选 1 条可点「单条操作」上传/固定/移出",
+                Toast.LENGTH_SHORT).show();
+        refreshClipboardChrome(true);
+        refreshClipboardList();
+    }
+
+    private void toggleClipSelected(ClipItem item) {
+        if (item == null) return;
+        if (clipSelected.containsKey(item.key())) {
+            clipSelected.remove(item.key());
+        } else {
+            clipSelected.put(item.key(), item);
+        }
+        if (clipScroll != null) clipPendingScrollY = clipScroll.getScrollY();
+        refreshClipboardList();
+    }
+
+    private void toggleSelectAllClips() {
+        if (clipVisible.isEmpty()) return;
+        if (clipSelected.size() >= clipVisible.size()) {
+            clipSelected.clear();
+        } else {
+            clipSelected.clear();
+            for (ClipItem e : clipVisible) clipSelected.put(e.key(), e);
+        }
+        if (clipScroll != null) clipPendingScrollY = clipScroll.getScrollY();
+        refreshClipboardList();
+    }
+
+    private void openSelectedActions() {
+        if (clipSelected.size() != 1) return;
+        ClipItem item = clipSelected.values().iterator().next();
+        boolean pinned = Prefs.pinnedClips(this).contains(item.key());
+        showClipActions(item, pinned);
     }
 
     /** 优先度:固定大加成 + 粘贴次数 + 一周内新鲜度。 */
@@ -2465,6 +2655,7 @@ public class ImeService extends InputMethodService {
     private void enterClipSearch() {
         vibrate();
         if (clipSearchMode) return;
+        if (clipSelectMode) exitClipSelect(false);
         clipSearchMode = true;
         composition.setLength(0);
         // 搜索时整体抬高:卡片上半+键盘下半都不挤,退出恢复
@@ -2589,10 +2780,11 @@ public class ImeService extends InputMethodService {
 
     private View clipCard(ClipItem item, boolean pinned,
                           java.text.SimpleDateFormat fmt) {
+        boolean selected = clipSelectMode && clipSelected.containsKey(item.key());
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(pressBg(KEY_FACE, KEY_PRESSED, 12));
-        card.setElevation(dp(1));
+        card.setBackground(pressBg(selected ? TINT : KEY_FACE, KEY_PRESSED, 12));
+        card.setElevation(dp(selected ? 2 : 1));
         card.setPadding(dp(11), dp(8), dp(11), dp(6));
         if (item.image != null) {
             card.setPadding(dp(8), dp(8), dp(8), dp(6));
@@ -2656,9 +2848,17 @@ public class ImeService extends InputMethodService {
         meta.setIncludeFontPadding(false);
         metaRow.addView(meta, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (selected) {
+            TextView sel = new TextView(this);
+            sel.setText("已选");
+            sel.setTextColor(BLUE_DEEP);
+            sel.setTextSize(10);
+            sel.setIncludeFontPadding(false);
+            metaRow.addView(sel);
+        }
         if (pinned) {
             TextView pin = new TextView(this);
-            pin.setText("已固定");
+            pin.setText(selected ? " · 已固定" : "已固定");
             pin.setTextColor(BLUE_DEEP);
             pin.setTextSize(10);
             pin.setIncludeFontPadding(false);
@@ -2671,6 +2871,10 @@ public class ImeService extends InputMethodService {
         card.addView(metaRow, mrp);
         card.setOnClickListener(v -> {
             vibrate();
+            if (clipSelectMode) {
+                toggleClipSelected(item);
+                return;
+            }
             if (item.image != null) {
                 commitClipImage(item);
             } else {
@@ -2683,7 +2887,11 @@ public class ImeService extends InputMethodService {
         });
         card.setOnLongClickListener(v -> {
             vibrate();
-            showClipActions(item, pinned);
+            if (clipSelectMode) {
+                toggleClipSelected(item);
+            } else {
+                enterClipSelect(item);
+            }
             return true;
         });
         return card;
@@ -2737,7 +2945,7 @@ public class ImeService extends InputMethodService {
         updateCandidates();
     }
 
-    /** 长按卡片浮层:固定/上传云端或移出云端/删除/取消。 */
+    /** 单条动作浮层(多选只选 1 条时「单条操作」进入):固定/上传或移出云端/删除/取消。 */
     private void showClipActions(ClipItem item, boolean pinned) {
         if (clipActionOverlay == null) return;
         clipActionOverlay.removeAllViews();
@@ -2761,29 +2969,35 @@ public class ImeService extends InputMethodService {
         box.addView(clipActionRow(pinned ? "取消固定" : "固定", INK, v -> {
             Prefs.setClipPinned(this, item.key(), !pinned);
             clipActionOverlay.setVisibility(View.GONE);
-            refreshClipboardList();
+            exitClipSelect(true);
             setStatus(pinned ? "已取消固定" : "已固定");
         }));
         if (!item.cloud()) {
-            box.addView(clipActionRow("上传云端", BLUE_DEEP, v -> {
+            box.addView(clipActionRow("上传到坚果云(仅此条)", BLUE_DEEP, v -> {
                 clipActionOverlay.setVisibility(View.GONE);
                 uploadClipToCloud(item);
             }));
         } else {
-            box.addView(clipActionRow("移出云端", INK, v -> {
+            box.addView(clipActionRow("移出云端(只删云端)", INK, v -> {
                 clipActionOverlay.setVisibility(View.GONE);
                 moveClipOutOfCloud(item);
             }));
         }
         // 同时有本地+云端副本时,「删除」只删本地这份,云端不动
         boolean both = item.local() && item.cloud();
-        box.addView(clipActionRow(both ? "删除本地(云端保留)" : "删除",
-                DANGER, v -> {
+        String delLabel = both ? "删除本地副本(云端保留)"
+                : item.cloud() ? "删除云端副本(写墓碑)"
+                : "删除本地条目(不写墓碑)";
+        box.addView(clipActionRow(delLabel, DANGER, v -> {
+            vibrate();
             deleteClip(item);
             clipActionOverlay.setVisibility(View.GONE);
-            refreshClipboardList();
-            setStatus(both ? "已删本地副本,云端保留"
-                    : item.cloud() ? "已删云端副本" : "已删除");
+            String msg = both ? "已删除本地副本 1 条,云端保留"
+                    : item.cloud() ? "已删除云端副本 1 条,已写墓碑"
+                    : "已删除本地条目 1 条";
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+            setStatus(msg);
+            exitClipSelect(true);
         }));
         box.addView(clipActionRow("取消", MUTED,
                 v -> clipActionOverlay.setVisibility(View.GONE)));
@@ -2819,13 +3033,17 @@ public class ImeService extends InputMethodService {
             Prefs.saveClipImages(this, all);
         }
         // 留在当前页签:本地这条还在,云端也多一份,不是搬走
-        refreshClipboardList();
+        // 单条动作完成即退出多选,回正常页签/操作栏
+        exitClipSelect(true);
+        String msg;
         if (Prefs.webdavConfigured(this)) {
-            setStatus("已上传云端,本地保留 · 同步中");
+            msg = "已标记上传到坚果云 1 条(本地保留),正在同步";
             sync.syncCloudSoon();
         } else {
-            setStatus("已标记上传,本地保留 · 填账号后同步");
+            msg = "已标记上传 1 条(本地保留),填坚果云账号后同步";
         }
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+        setStatus(msg);
     }
 
     private void moveClipOutOfCloud(ClipItem item) {
@@ -2849,8 +3067,12 @@ public class ImeService extends InputMethodService {
             Prefs.saveClipImages(this, all);
         }
         clipCloudTab = false;
-        refreshClipboardList();
-        setStatus("已移出云端,只留本地");
+        exitClipSelect(true);
+        String msg = Prefs.webdavConfigured(this)
+                ? "已移出云端 1 条,只留本地,正在同步删除"
+                : "已移出云端 1 条,只留本地,填账号后同步删除";
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+        setStatus(msg);
         sync.syncCloudSoon();
     }
 
@@ -2900,6 +3122,145 @@ public class ImeService extends InputMethodService {
         if (item.cloud()) sync.syncCloudSoon();
     }
 
+    /** 多选批量删除:只确认一次,写清总数与含云端数,逐条套同一规则。 */
+    private void confirmDeleteSelectedClips() {
+        if (!ClipSelection.canDelete(clipSelected.size())) return;
+        vibrate();
+        List<ClipSelection.Target> targets = new ArrayList<>();
+        for (ClipItem it : clipSelected.values()) {
+            targets.add(new ClipSelection.Target(it.key(), it.text != null,
+                    it.local(), it.cloud()));
+        }
+        ClipSelection.Plan plan = ClipSelection.plan(targets);
+        if (clipActionOverlay == null) return;
+        clipActionOverlay.removeAllViews();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(roundedBg(KEY_FACE, 0, 16));
+        box.setElevation(dp(6));
+        box.setPadding(dp(16), dp(12), dp(16), dp(8));
+        TextView title = new TextView(this);
+        title.setText(ClipSelection.confirmTitle(plan));
+        title.setTextColor(INK);
+        title.setTextSize(15);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        title.setIncludeFontPadding(false);
+        title.setPadding(0, 0, 0, dp(8));
+        box.addView(title);
+        TextView msg = new TextView(this);
+        msg.setText(ClipSelection.confirmMessage(plan));
+        msg.setTextColor(SUB);
+        msg.setTextSize(12.5f);
+        msg.setLineSpacing(dp(2), 1f);
+        msg.setIncludeFontPadding(false);
+        msg.setPadding(0, 0, 0, dp(10));
+        box.addView(msg);
+        box.addView(clipActionRow("确认删除 " + plan.total() + " 条(含云端 "
+                + plan.cloudCount() + " 条)", DANGER, v -> {
+            clipActionOverlay.setVisibility(View.GONE);
+            applyBatchDelete(plan);
+        }));
+        box.addView(clipActionRow("取消", MUTED,
+                v -> clipActionOverlay.setVisibility(View.GONE)));
+        box.setOnClickListener(v -> { });
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                dp(292), ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.CENTER;
+        clipActionOverlay.addView(box, lp);
+        clipActionOverlay.setVisibility(View.VISIBLE);
+    }
+
+    /** 执行批量删除:逐条按 local/cloud 标记走与单条相同的删除语义。 */
+    private void applyBatchDelete(ClipSelection.Plan plan) {
+        java.util.Map<String, ClipItem> byKey = new java.util.HashMap<>();
+        for (ClipItem it : clipSelected.values()) byKey.put(it.key(), it);
+        long now = System.currentTimeMillis();
+        List<ClipboardData.Entry> allText =
+                new ArrayList<>(Prefs.clipboard(this));
+        List<ClipboardData.ImageEntry> allImg =
+                new ArrayList<>(Prefs.clipImages(this));
+        List<ClipboardData.Tombstone> tombs =
+                new ArrayList<>(Prefs.tombstones(this));
+
+        // 1) 本地+云端:只删本地副本,云端保留、不写墓碑、不推同步
+        for (ClipSelection.Target t : plan.removeLocalOnly) {
+            ClipItem it = byKey.get(t.key);
+            if (it == null) continue;
+            if (it.text != null) {
+                for (int i = 0; i < allText.size(); i++) {
+                    ClipboardData.Entry x = allText.get(i);
+                    if (x.text.equals(it.text.text)) {
+                        allText.set(i, x.removeLocal());
+                        break;
+                    }
+                }
+            } else {
+                for (int i = 0; i < allImg.size(); i++) {
+                    ClipboardData.ImageEntry x = allImg.get(i);
+                    if (x.id.equals(it.image.id)) {
+                        allImg.set(i, x.removeLocal());
+                        break;
+                    }
+                }
+            }
+            Prefs.setClipPinned(this, it.key(), false);
+        }
+        // 2) 纯云端:写墓碑并删云端副本(图片同时删本机文件)
+        for (ClipSelection.Target t : plan.deleteCloud) {
+            ClipItem it = byKey.get(t.key);
+            if (it == null) continue;
+            String tombKey = it.text != null ? it.text.text
+                    : "img:" + it.image.fileName();
+            tombs.add(new ClipboardData.Tombstone(tombKey, now, false));
+            if (it.text != null) {
+                for (int i = allText.size() - 1; i >= 0; i--) {
+                    if (allText.get(i).text.equals(it.text.text)) {
+                        allText.remove(i);
+                    }
+                }
+            } else {
+                for (int i = allImg.size() - 1; i >= 0; i--) {
+                    if (allImg.get(i).id.equals(it.image.id)) {
+                        allImg.remove(i);
+                    }
+                }
+                ClipImages.deleteFile(this, it.image);
+                clipThumbCache.remove(it.image.id);
+            }
+            Prefs.setClipPinned(this, it.key(), false);
+        }
+        // 3) 纯本地:直接删,不写墓碑
+        for (ClipSelection.Target t : plan.deleteLocal) {
+            ClipItem it = byKey.get(t.key);
+            if (it == null) continue;
+            if (it.text != null) {
+                for (int i = allText.size() - 1; i >= 0; i--) {
+                    if (allText.get(i).text.equals(it.text.text)) {
+                        allText.remove(i);
+                    }
+                }
+            } else {
+                for (int i = allImg.size() - 1; i >= 0; i--) {
+                    if (allImg.get(i).id.equals(it.image.id)) {
+                        allImg.remove(i);
+                    }
+                }
+                ClipImages.deleteFile(this, it.image);
+                clipThumbCache.remove(it.image.id);
+            }
+            Prefs.setClipPinned(this, it.key(), false);
+        }
+        Prefs.saveClipAll(this, allText, allImg, tombs);
+        ClipImages.cleanup(this, allImg);
+        if (!plan.deleteCloud.isEmpty()) sync.syncCloudSoon();
+        String msg = ClipSelection.resultMessage(plan);
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+        setStatus(msg);
+        exitClipSelect(false);
+        refreshClipboardChrome(true);
+        refreshClipboardList();
+    }
+
     private TextView clipActionRow(String label, int color,
                                    View.OnClickListener click) {
         TextView t = new TextView(this);
@@ -2923,6 +3284,7 @@ public class ImeService extends InputMethodService {
             if (!isPasswordField()) sync.captureCurrent();
             // 每次打开默认落本地页签+最新排序(时间降序),
             // 不记上次页签/排序
+            clearClipSelectState();
             clipCloudTab = false;
             clipSortMode = 1;
             if (clipSortPicker != null) clipSortPicker.setSelected(1, true);
@@ -2956,16 +3318,29 @@ public class ImeService extends InputMethodService {
             applyClipPanelHeight();
             refreshClipSearchField();
         }
+        if (!clipOpen && (clipSelectMode || !clipSelected.isEmpty())) {
+            clearClipSelectState();
+        }
         boolean emojiOpen = emojiPanel != null
                 && emojiPanel.getVisibility() == View.VISIBLE;
         boolean symbolOpen = symbolPanel != null
                 && symbolPanel.getVisibility() == View.VISIBLE;
         boolean composing = ((clipOpen && clipSearchMode) || emojiSearchMode)
                 && composition.length() > 0;
-        clipTopTabs.setVisibility(clipOpen && !composing
+        boolean clipSelectChrome = clipOpen && !composing && clipSelectMode;
+        clipTopTabs.setVisibility(clipOpen && !composing && !clipSelectMode
                 ? View.VISIBLE : View.GONE);
-        clipTopActions.setVisibility(clipOpen && !composing
+        clipTopActions.setVisibility(clipOpen && !composing && !clipSelectMode
                 ? View.VISIBLE : View.GONE);
+        if (clipSelectTop != null) {
+            clipSelectTop.setVisibility(clipSelectChrome
+                    ? View.VISIBLE : View.GONE);
+        }
+        if (clipSelectActions != null) {
+            clipSelectActions.setVisibility(clipSelectChrome
+                    ? View.VISIBLE : View.GONE);
+        }
+        if (clipSelectChrome) refreshClipSelectChrome();
         // 逐个判空:建界面中途失败时上行已赋值、下行仍 null,
         // 不能只判上行就碰下行(refreshPanelChrome NPE 连环)
         if (emojiTopTabs != null) {
@@ -3209,8 +3584,13 @@ public class ImeService extends InputMethodService {
                     }
                     funcSyncStatus.setText("同步中…");
                     sync.pull(msg -> {
-                        funcSyncStatus.setText(msg);
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
                         refreshFuncSync();
+                        if (clipboardPanel != null
+                                && clipboardPanel.getVisibility()
+                                        == View.VISIBLE) {
+                            refreshClipboardList();
+                        }
                     });
                 }));
         funcAutoSyncBtn = new TextView(this);
@@ -3342,14 +3722,12 @@ public class ImeService extends InputMethodService {
     }
 
     private void refreshFuncSync() {
+        boolean configured = Prefs.webdavConfigured(this);
         if (funcSyncStatus != null) {
-            boolean configured = Prefs.webdavConfigured(this);
-            CharSequence cur = funcSyncStatus.getText();
-            if (cur == null || cur.length() == 0
-                    || "同步中…".contentEquals(cur) == false
-                    && !configured) {
-                funcSyncStatus.setText(configured ? "立即同步" : "未填账号");
-            }
+            int pending = ClipboardData.pendingCount(Prefs.clipboard(this),
+                    Prefs.clipImages(this), Prefs.tombstones(this));
+            funcSyncStatus.setText(ClipSyncStatus.summary(configured,
+                    Prefs.clipLastSync(this), pending));
             styleSelectedText(funcSyncStatus, configured,
                     BLUE_DEEP, MUTED);
         }

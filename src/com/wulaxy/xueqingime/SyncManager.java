@@ -238,7 +238,10 @@ public class SyncManager {
         Prefs.saveUserWords(ctx, ClipboardData.mergeUserWords(
                 Prefs.userWords(ctx),
                 ClipboardData.userWordsFromJson(remote)));
-        // 云端图片:本地缺文件就下载(超 5MB 的不下),本地有就上传
+        // 云端图片:本地缺文件就下载(超 5MB 的不下),本地有就上传;
+        // 只处理 cloud=true(主人手动点上传过的)条目,纯本地图片不自动上传
+        int downloadedImgs = 0;
+        int uploadedImgs = 0;
         java.util.Set<String> remoteImageIds = new java.util.HashSet<>();
         for (ClipboardData.ImageEntry e : remoteImages) {
             remoteImageIds.add(e.id);
@@ -249,11 +252,15 @@ public class SyncManager {
             if (!f.exists()) {
                 byte[] data = dav.downloadImage(e.fileName(),
                         ClipboardData.IMAGE_CLOUD_MAX_BYTES);
-                if (data != null) ClipImages.saveBytes(ctx, e, data);
+                if (data != null) {
+                    ClipImages.saveBytes(ctx, e, data);
+                    downloadedImgs++;
+                }
             } else if (!remoteImageIds.contains(e.id)) {
                 byte[] data = ClipImages.readBytes(ctx, e);
                 if (data != null) {
                     dav.uploadImage(e.fileName(), data, e.mime);
+                    uploadedImgs++;
                 }
             }
         }
@@ -273,14 +280,21 @@ public class SyncManager {
         mergedImages = ClipboardData.markImagesSynced(mergedImages);
         tombs = ClipboardData.markTombsSynced(tombs);
         Prefs.saveClipAll(ctx, merged, mergedImages, tombs);
-        int cloudCount = 0;
-        for (ClipboardData.Entry e : merged) if (e.cloud) cloudCount++;
+        long syncedAt = System.currentTimeMillis();
+        Prefs.setClipLastSync(ctx, syncedAt);
+        int cloudTexts = 0;
+        for (ClipboardData.Entry e : merged) if (e.cloud) cloudTexts++;
+        int cloudImgs = 0;
         for (ClipboardData.ImageEntry e : mergedImages) {
-            if (e.cloud) cloudCount++;
+            if (e.cloud) cloudImgs++;
         }
         final List<ClipboardData.Entry> done = merged;
+        final int fDownloaded = downloadedImgs;
+        final int fUploaded = uploadedImgs;
         main.post(() -> applyLatestCloudToSystemClipboard(done));
-        return "同步完成,云端共 " + cloudCount + " 条";
+        return "同步成功:云端文字 " + cloudTexts + " 条、图片 " + cloudImgs
+                + " 张;本次下载图片 " + fDownloaded + " 张、上传图片 "
+                + fUploaded + " 张,待上传 0 条";
     }
 
     /** 远端最新云端文字写回系统剪贴板方便直接粘贴;本地条目不参与。 */

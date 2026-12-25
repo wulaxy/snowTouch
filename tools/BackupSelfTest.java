@@ -122,16 +122,21 @@ public class BackupSelfTest {
                 "ed.putInt(\"voice_model_keep\", ImeSettings.VOICE_KEEP_DEFAULT)"),
                 true);
 
-        // 设置页:备份/导出/恢复都有明文安全确认,图片本体走 images/
+        // 设置页:备份/导出/恢复都有明文安全确认,图片本体只传已在云端(cloud=true)
         String settings = Files.readString(
                 Paths.get("src/com/wulaxy/xueqingime/SettingsActivity.java"));
-        eq("备份确认提示", settings.contains("完全体备份到坚果云?"), true);
-        eq("导出确认提示", settings.contains("导出完全体备份?"), true);
-        eq("恢复确认提示", settings.contains("从坚果云完全体恢复?"), true);
-        eq("备份传本地图片本体",
+        eq("备份确认提示", settings.contains("上传完全体备份到坚果云?"), true);
+        eq("导出确认提示", settings.contains("导出备份文件到本机?"), true);
+        eq("恢复确认提示", settings.contains("从坚果云备份恢复?"), true);
+        eq("备份传云端图片本体",
                 settings.contains("readBytesForBackup"), true);
         eq("恢复补图片本体",
                 settings.contains("saveBytesForBackup"), true);
+        eq("备份跳过纯本地图片",
+                settings.contains("if (!e.cloud) {"), true);
+        eq("备份结果写清云端与本地跳过张数",
+                settings.contains("纯本地图片 \" + skipped")
+                && settings.contains("张未上传(留本机)"), true);
         // 词典条目浏览已删,分类开关排序保留
         eq("条目浏览已删", settings.contains("DictBrowse"), false);
         eq("分类行保留", settings.contains("buildDictRows()"), true);

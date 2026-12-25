@@ -224,7 +224,7 @@ public class ClipboardCopySelfTest {
                 && ime.contains("if (e.cloud) cloud.add(item);"),
                 "两个页签按 local/cloud 独立过滤");
         ok(ime.contains("x.removeLocal()"), "删本地只删本地副本");
-        ok(ime.contains("删除本地(云端保留)"), "UI 文案说清云端保留");
+        ok(ime.contains("删除本地副本(云端保留)"), "UI 文案说清云端保留");
         ok(!ime.contains("clipCloudTab = true; // 上传完"),
                 "上传后不再强制切走本地页签");
         String sync = src("src/com/wulaxy/xueqingime/SyncManager.java");
@@ -236,9 +236,9 @@ public class ClipboardCopySelfTest {
                 && prefs.contains("ClipboardData.fromJson(clipJson)"),
                 "完全体备份仍走本机全含 JSON 且旧备份兼容");
         String gradle = src("build.gradle");
-        ok(gradle.contains("versionCode 75")
-                && gradle.contains("versionName '0.0.75'"),
-                "版本升到 0.0.75");
+        ok(gradle.contains("versionCode 76")
+                && gradle.contains("versionName '0.0.76'"),
+                "版本升到 0.0.76");
 
         System.out.println("ClipboardCopySelfTest OK " + checks + " 项");
     }
