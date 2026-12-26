@@ -416,8 +416,18 @@ public class ImeService extends InputMethodService {
     private volatile double recordMaxPeak;       // 本次录音最大峰值,判麦克风没声音
     private volatile boolean recordError;        // AudioRecord 启动失败/读取出错
     private int voiceErrorToken;                 // 错误气泡自动收起的代次,防误收新录音气泡
-    private VoiceEarlyRecognizer voiceEarly;     // 录音中后台分段提前识别会话
+    private volatile VoiceEarlyRecognizer voiceEarly; // 预览关闭时沿用 0.0.77 后台分段提前识别
     private static final long EARLY_AWAIT_MS = 60000L; // 宁可等后台分段跑完,也不把半截当结果
+    private volatile VoicePreviewSession voicePreview;    // 预览开启时录音中后台窗口预览会话
+    private boolean setVoicePreviewOn = true;    // 内部开关 voice_preview_on(默认开)
+    private final VoiceSessionGate voiceSessionGate = new VoiceSessionGate();
+    private long voiceSessionId;                 // 每次录音独立 sessionId
+    private InputConnection voiceSessionIc;      // 开始录音时输入连接,上屏前校验
+    private String voiceSessionPkg = "";         // 开始录音时包名,上屏前校验
+    private boolean voicePreviewFeature;         // 本次录音是否启用预览功能(决定最终主路径)
+    private String voicePreviewText;             // 录音中顶栏预览文字,只显示不上屏
+    private int voicePreviewStableLen;           // 预览稳定前缀长度(正常色),其余浅色
+    private String voicePreviewSnapshot = "";    // 松手时已累计预览,仅供整段失败兜底
     private String recordVoiceContext = "";      // 本次录音的动态热词话题上下文
     private String recordVoiceCache = "";        // 本次录音的最近 100 字输出缓存
     private volatile long voiceReleaseMs;        // 松手时刻,算松手→出字总耗时
@@ -706,6 +716,7 @@ public class ImeService extends InputMethodService {
         setAutoCap = Prefs.autoCap(this);
         setDoubleSpace = Prefs.doubleSpacePeriod(this);
         setLearnOn = Prefs.learnOn(this);
+        setVoicePreviewOn = Prefs.voicePreviewOn(this);
         if (engine != null) {
             engine.setLearned(setLearnOn ? Prefs.userWords(this)
                     : java.util.Collections.emptyMap());
@@ -5504,12 +5515,16 @@ public class ImeService extends InputMethodService {
                 // 语音四行紧凑拼齐:上排原文两行,下排优化结果两行;
                 // 优化入口是右下四宫格位置的无字图标
                 addVoiceRows();
+            } else if (recording) {
+                // 录音中:顶栏只显示预览(稳定前缀正常色/尾部浅色),
+                // 只显示绝不上屏;短句未到 8 秒时保持空白
+                addPreviewRow();
             } else if (TopBarLogic.translateShowsSource(
                     translateMode.isActive(), false)) {
                 // 双行可输入:点哪行打哪行,另一行译文,不加高不加栏
                 addTranslateRow(0, candidateRow);
                 addTranslateRow(1, candidateRow2);
-            } else if (!recording) {
+            } else {
                 addIdleRow();
             }
             return;
@@ -5617,6 +5632,41 @@ public class ImeService extends InputMethodService {
      * (最近优先+常用补齐共 20 个)。两排都是横滑容器,放不下
      * 的滑动看,不截断。密码框空闲同样不显示。组词时不走这里。
      */
+    /** 录音中顶栏语音预览行:稳定前缀正常色,不稳定尾部浅色;只显示不响应点按。 */
+    private void addPreviewRow() {
+        if (candidateRow == null || voicePreviewText == null
+                || voicePreviewText.isEmpty()) return;
+        int screenDp = (int) (getResources().getDisplayMetrics().widthPixels
+                / getResources().getDisplayMetrics().density);
+        int avail = TopBarLogic.rowContentAvailDp(screenDp, 0);
+        VoicePreviewText.Display shown = VoicePreviewText.display(
+                voicePreviewText, voicePreviewStableLen, 72);
+        SpannableString ss = new SpannableString(shown.text);
+        int stable = shown.stableLen;
+        if (stable > 0) {
+            ss.setSpan(new ForegroundColorSpan(INK), 0, stable,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        if (stable < shown.text.length()) {
+            ss.setSpan(new ForegroundColorSpan(MUTED), stable,
+                    shown.text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        TextView tv = new TextView(this);
+        tv.setText(ss);
+        tv.setTextSize(14.5f);
+        tv.setMaxLines(2);
+        tv.setLineSpacing(dp(1), 1f);
+        tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        tv.setIncludeFontPadding(false);
+        tv.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+        tv.setPadding(dp(10), 0, dp(6), 0);
+        tv.setContentDescription("语音预览,未上屏");
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                dp(Math.max(60, avail)), dp(42));
+        lp.setMargins(dp(2), 0, dp(2), 0);
+        candidateRow.addView(tv, lp);
+    }
+
     private void addIdleRow() {
         if (candidateRow2 == null || isPasswordField()) return;
         // 光标处联想排最前(蓝字),后面接常用短语横滑
@@ -6254,6 +6304,13 @@ public class ImeService extends InputMethodService {
             VoiceEarlyRecognizer old = voiceEarly;
             voiceEarly = null;
             if (old != null) old.cancel();
+            VoicePreviewSession oldPreview = voicePreview;
+            voicePreview = null;
+            if (oldPreview != null) oldPreview.cancel();
+            voiceSessionGate.cancel(voiceSessionId);
+            voicePreviewText = null;
+            voicePreviewStableLen = 0;
+            voicePreviewSnapshot = "";
             clearRecordUi();
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
@@ -6298,6 +6355,15 @@ public class ImeService extends InputMethodService {
         final AudioRecord rec = recorder;
         recording = true;
         voiceErrorToken++;
+        voiceSessionId = voiceSessionGate.begin();
+        voiceSessionIc = getCurrentInputConnection();
+        EditorInfo startEi = getCurrentInputEditorInfo();
+        voiceSessionPkg = startEi != null && startEi.packageName != null
+                ? startEi.packageName.toString() : "";
+        voicePreviewFeature = setVoicePreviewOn;
+        voicePreviewText = null;
+        voicePreviewStableLen = 0;
+        voicePreviewSnapshot = "";
         recordLen = 0;
         recordLevelDb = -60;
         recordMaxPeak = 0;
@@ -6306,8 +6372,8 @@ public class ImeService extends InputMethodService {
         voiceReleaseMs = 0;
         recordCancelArmed = false;
         // 动态热词的话题来源在开录时就定下:优先最近约 100 字输出缓存,
-        // 再并光标前文本+上一句语音/上屏词;密码框不读不记。后台提前识别
-        // 与松手后的末段识别用同一份上下文。
+        // 再并光标前文本+上一句语音/上屏词;密码框不读不记。后台预览
+        // 与松手后的最终识别用同一份上下文。
         boolean password = isPasswordField();
         String beforeCursor = password ? null : textBeforeCursor(120);
         String cached = password ? "" : voiceContextCache.text();
@@ -6316,23 +6382,77 @@ public class ImeService extends InputMethodService {
                 cached, beforeCursor, voiceText, lastCommitted);
         final String earlyContext = recordVoiceContext;
         final String earlyCache = cached;
-        final VoiceEarlyRecognizer early = new VoiceEarlyRecognizer(
-                (segSamples, idx) -> {
+        final long trackSessionId = voiceSessionId;
+        final boolean previewAllowed = voicePreviewFeature && !password
+                && !emojiSearchMode && !translateMode.isActive();
+        VoiceEarlyRecognizer early = null;
+        if (previewAllowed) {
+            VoicePreviewSession.Source src = new VoicePreviewSession.Source() {
+                @Override
+                public float[] copyWindow(int startSample, int endSample) {
+                    synchronized (recordBuf) {
+                        int s = Math.max(0, startSample);
+                        int e = Math.min(recordLen, endSample);
+                        if (e <= s) return new float[0];
+                        float[] out = new float[e - s];
+                        for (int i = 0; i < out.length; i++) {
+                            out[i] = recordBuf[s + i] / 32768f;
+                        }
+                        return out;
+                    }
+                }
+
+                @Override
+                public String decode(float[] segSamples, long seq) {
                     long t0 = System.currentTimeMillis();
-                    // 分段已由切段器按静音切好并留了余量,不再过第二遍
-                    // VAD 裁剪:Silero 会把段内小声词裁掉再拼,识别就
-                    // 截断/错字,拼完还被当可信结果。整段音频的 VAD
-                    // 拒识守卫在松手后照旧跑。
+                    // 与最终识别共用 voice.transcribe 的 synchronized 推理锁,
+                    // 单任务串行,不并行抢 CPU
                     String s = voice.transcribe(segSamples, segSamples,
                             earlyContext, earlyCache);
-                    CrashLog.event(this, "voice-asr", "分段识别 index=" + idx
-                            + " samples=" + segSamples.length
-                            + " decodeMs=" + (System.currentTimeMillis() - t0)
-                            + " textLen=" + s.length());
+                    CrashLog.event(ImeService.this, "voice-preview",
+                            "窗口 seq=" + seq + " samples="
+                                    + segSamples.length + " decodeMs="
+                                    + (System.currentTimeMillis() - t0)
+                                    + " textLen=" + s.length());
                     return s;
-                });
+                }
+            };
+            VoicePreviewSession preview = new VoicePreviewSession(
+                    trackSessionId, src, (fullText, stableLen) -> main.post(() -> {
+                        if (!recording
+                                || !voiceSessionGate.isCurrent(trackSessionId)
+                                || voicePreview == null
+                                || voicePreview.sessionId() != trackSessionId) {
+                            return;
+                        }
+                        voicePreviewText = fullText;
+                        voicePreviewStableLen = stableLen;
+                        if (candidateRow != null) updateCandidates();
+                    }));
+            preview.start();
+            voicePreview = preview;
+        } else if (!voicePreviewFeature) {
+            // 内部开关关掉预览:完全回到 0.0.77 的后台分段提前识别路径
+            early = new VoiceEarlyRecognizer(
+                    (segSamples, idx) -> {
+                        long t0 = System.currentTimeMillis();
+                        // 分段已由切段器按静音切好并留了余量,不再过第二遍
+                        // VAD 裁剪:Silero 会把段内小声词裁掉再拼,识别就
+                        // 截断/错字,拼完还被当可信结果。整段音频的 VAD
+                        // 拒识守卫在松手后照旧跑。
+                        String s = voice.transcribe(segSamples, segSamples,
+                                earlyContext, earlyCache);
+                        CrashLog.event(ImeService.this, "voice-asr",
+                                "分段识别 index=" + idx
+                                        + " samples=" + segSamples.length
+                                        + " decodeMs="
+                                        + (System.currentTimeMillis() - t0)
+                                        + " textLen=" + s.length());
+                        return s;
+                    });
+        }
         voiceEarly = early;
-        early.start();
+        if (early != null) early.start();
         vibrate();
         updateCandidates(); // 录音态第二行清空,不留最近表情
         refreshRecordUi();
@@ -6368,8 +6488,14 @@ public class ImeService extends InputMethodService {
                                 recordLen += copy;
                             }
                         }
-                        // 流式切段:静音停顿切出的完整段交给后台先识别,不上屏
-                        early.accept(buf, 0, n);
+                        // 预览窗口按统一 PCM 时间轴推进(与最终识别共用推理锁)
+                        VoicePreviewSession previewRef = voicePreview;
+                        if (previewRef != null) {
+                            previewRef.onPcmAppended(recordLen);
+                        }
+                        // 预览关闭时沿用旧流式切段:完整段交给后台先识别,不上屏
+                        VoiceEarlyRecognizer earlyRef = voiceEarly;
+                        if (earlyRef != null) earlyRef.accept(buf, 0, n);
                     } else if (n < 0) {
                         recordError = true;
                         CrashLog.event(this, "voice-record",
@@ -6592,8 +6718,16 @@ public class ImeService extends InputMethodService {
         if (transcribe && !tailCapture
                 && System.currentTimeMillis() - recordStartMs >= 500) {
             tailCapture = true;
+            // 松手即刻停预览并清顶栏预览,释放推理锁给最终整段识别
+            VoicePreviewSession stopPreview = voicePreview;
+            voicePreview = null;
+            voicePreviewSnapshot = stopPreview != null
+                    ? stopPreview.cancelAndSnapshot() : "";
+            voicePreviewText = null;
+            voicePreviewStableLen = 0;
             main.removeCallbacks(recordTicker);
             showRecognizingBubble();
+            updateCandidates();
             main.postDelayed(() -> {
                 tailCapture = false;
                 doStopRecording(true);
@@ -6612,9 +6746,21 @@ public class ImeService extends InputMethodService {
         recordThread = null;
         VoiceEarlyRecognizer early = voiceEarly;
         voiceEarly = null;
+        VoicePreviewSession preview = voicePreview;
+        voicePreview = null;
+        final String previewFallback = preview != null
+                ? preview.cancelAndSnapshot() : voicePreviewSnapshot;
+        voicePreviewSnapshot = "";
+        final boolean previewFlow = voicePreviewFeature;
+        final long sessionId = voiceSessionId;
+        final InputConnection startIc = voiceSessionIc;
+        final String startPkg = voiceSessionPkg;
+        voicePreviewText = null;
+        voicePreviewStableLen = 0;
         if (!transcribe) {
-            // 上滑取消:丢弃全部后台提前识别结果与队列,不上屏
+            // 上滑取消:丢弃全部后台提前识别/预览结果与队列,会话作废不上屏
             if (early != null) early.cancel();
+            voiceSessionGate.cancel(sessionId);
             clearRecordUi();
             updateCandidates();
             setStatus("");
@@ -6626,6 +6772,7 @@ public class ImeService extends InputMethodService {
                 + " recordError=" + recordError);
         if (heldMs < 500) {
             if (early != null) early.cancel();
+            voiceSessionGate.cancel(sessionId);
             clearRecordUi();
             updateCandidates();
             voice.scheduleIdleRelease();
@@ -6666,7 +6813,9 @@ public class ImeService extends InputMethodService {
                 if (samples.length < 8000) { // 不足 0.5 秒不识别
                     if (earlySession != null) earlySession.cancel();
                     earlyCancelled = true;
+                    voiceSessionGate.cancel(sessionId);
                     main.post(() -> {
+                        if (!voiceSessionGate.isCancelled(sessionId)) return;
                         clearRecordUi();
                         showVoiceErrorBubble(
                                 recordError ? "麦克风被占用或没声音"
@@ -6711,6 +6860,7 @@ public class ImeService extends InputMethodService {
                     boolean micSilent =
                             vad.reject == VoiceVad.Reject.MIC_SILENT;
                     main.post(() -> {
+                        if (!voiceSessionGate.isCurrent(sessionId)) return;
                         clearRecordUi();
                         showVoiceErrorBubble(
                                 micSilent ? "麦克风被占用或没声音"
@@ -6722,7 +6872,43 @@ public class ImeService extends InputMethodService {
                     return;
                 }
                 String raw;
-                if (shortWhole) {
+                if (previewFlow) {
+                    // 预览开启:最终以完整音频整段识别为准(短句/长句同路),
+                    // 预览文字绝不参与最终结果;整段失败(异常/空串)才兜底。
+                    long sw0 = System.currentTimeMillis();
+                    String whole = "";
+                    boolean wholeOk = false;
+                    try {
+                        whole = voice.transcribe(samples, samples,
+                                voiceContext, voiceCache);
+                        wholeOk = whole != null && !whole.trim().isEmpty();
+                    } catch (Throwable wholeErr) {
+                        CrashLog.write(this, "voice-asr", wholeErr);
+                    }
+                    if (whole == null) whole = "";
+                    CrashLog.event(this, "voice-asr", "整段识别 samples="
+                            + samples.length + " ok=" + wholeOk
+                            + " decodeMs=" + (System.currentTimeMillis() - sw0)
+                            + " textLen=" + whole.length());
+                    raw = whole;
+                    if (!wholeOk) {
+                        // 兜底:先用手头预览对齐结果,没有再现场按静音分片拼接
+                        if (previewFallback != null
+                                && !previewFallback.trim().isEmpty()) {
+                            raw = previewFallback.trim();
+                            CrashLog.event(this, "voice-asr",
+                                    "预览兜底 textLen=" + raw.length());
+                        } else {
+                            long fb0 = System.currentTimeMillis();
+                            raw = transcribeSegmentedFallback(samples,
+                                    voiceContext, voiceCache);
+                            CrashLog.event(this, "voice-asr",
+                                    "分片兜底 decodeMs="
+                                            + (System.currentTimeMillis() - fb0)
+                                            + " textLen=" + raw.length());
+                        }
+                    }
+                } else if (shortWhole) {
                     // 短句整句:未裁剪原音频一次送识别,头尾轻声字
                     // 和整句上下文都在;VAD 只做拒识守卫,不裁音频
                     long sw0 = System.currentTimeMillis();
@@ -6783,6 +6969,7 @@ public class ImeService extends InputMethodService {
                         "识别完成 textLen=" + raw.length());
                 if (VoiceVad.isHallucination(raw, vad)) {
                     main.post(() -> {
+                        if (!voiceSessionGate.isCurrent(sessionId)) return;
                         clearRecordUi();
                         showVoiceErrorBubble("没听清", "再说一次");
                         voice.scheduleIdleRelease();
@@ -6799,6 +6986,26 @@ public class ImeService extends InputMethodService {
                 if (punctOk) raw = VoicePunct.add(this, raw);
                 String text = maybeTraditional(raw);
                 main.post(() -> {
+                    // 上屏前校验:还是同一会话且输入环境(包名+InputConnection)没变,
+                    // 旧 session 结果绝不写进新输入框
+                    if (!voiceSessionGate.isCurrent(sessionId)) {
+                        CrashLog.event(this, "voice-asr", "丢弃:会话已失效");
+                        if (!recording) {
+                            clearRecordUi();
+                            updateCandidates();
+                        }
+                        voice.scheduleIdleRelease();
+                        return;
+                    }
+                    if (!VoiceSessionGate.sameEnvironment(startPkg,
+                            currentEditorPackage(),
+                            getCurrentInputConnection() == startIc)) {
+                        CrashLog.event(this, "voice-asr", "丢弃:输入环境已变");
+                        clearRecordUi();
+                        updateCandidates();
+                        voice.scheduleIdleRelease();
+                        return;
+                    }
                     clearRecordUi();
                     if (text.isEmpty()) {
                         showVoiceErrorBubble("没听清", "再说一次");
@@ -6852,12 +7059,55 @@ public class ImeService extends InputMethodService {
                 }
                 final String hint = detail;
                 main.post(() -> {
+                    if (!voiceSessionGate.isCurrent(sessionId)) return;
                     clearRecordUi();
                     showVoiceErrorBubble("识别失败", hint);
                     voice.scheduleIdleRelease();
                 });
             }
         }, "voice-asr").start();
+    }
+
+    /** 当前输入框所属包名(上屏前输入环境校验用,空串表示未知)。 */
+    private String currentEditorPackage() {
+        EditorInfo ei = getCurrentInputEditorInfo();
+        return ei != null && ei.packageName != null
+                ? ei.packageName.toString() : "";
+    }
+
+    /**
+     * 整段识别失败时的最后兜底:松手后对整个未裁剪音频过静音切段,
+     * 各段串行识别再按 VoiceStitch 拼接。只在预览开启且整段失败时走。
+     */
+    private String transcribeSegmentedFallback(float[] samples,
+            String context, String cache) {
+        if (samples == null || samples.length < 800) return "";
+        short[] pcm = new short[samples.length];
+        for (int i = 0; i < samples.length; i++) {
+            int v = Math.round(samples[i] * 32768f);
+            pcm[i] = (short) Math.max(-32768, Math.min(32767, v));
+        }
+        VoiceSegmenter seg = new VoiceSegmenter();
+        List<float[]> segs = new ArrayList<>();
+        for (int off = 0; off < pcm.length; off += 800) {
+            int len = Math.min(800, pcm.length - off);
+            segs.addAll(seg.accept(pcm, off, len));
+        }
+        float[] tail = seg.finish();
+        if (tail != null && tail.length > 0) segs.add(tail);
+        List<String> parts = new ArrayList<>();
+        for (float[] s : segs) {
+            if (s == null || s.length == 0) continue;
+            String one;
+            try {
+                one = voice.transcribe(s, s, context, cache);
+            } catch (Throwable e) {
+                CrashLog.write(this, "voice-seg-fallback", e);
+                one = "";
+            }
+            if (one != null && !one.trim().isEmpty()) parts.add(one);
+        }
+        return VoiceStitch.join(parts);
     }
 
     // ---------- 语音纠错学习:用户改掉语音上屏的词后本地记同音映射 ----------

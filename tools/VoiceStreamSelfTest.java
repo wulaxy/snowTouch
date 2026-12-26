@@ -195,7 +195,7 @@ public class VoiceStreamSelfTest {
                 java.nio.file.Paths.get(
                         "src/com/wulaxy/xueqingime/ImeService.java")),
                 "UTF-8");
-        check("录音中喂流式切段", ime.contains("early.accept(buf, 0, n)"));
+        check("录音中喂流式切段", ime.contains("earlyRef.accept(buf, 0, n)"));
         check("松手收末段", ime.contains("earlySession.finish()")
                 && ime.contains("VoiceStitch.join(parts)"));
         check("取消清后台", ime.contains("early.cancel()"));

@@ -164,9 +164,9 @@ public class SyncManualSelfTest {
                 "LOGIC.md 已按现行全部手动+哈希+退避记录");
 
         String gradle = src("build.gradle");
-        ok(gradle.contains("versionCode 77")
-                        && gradle.contains("versionName '0.0.77'"),
-                "版本 0.0.77");
+        ok(gradle.contains("versionCode 78")
+                        && gradle.contains("versionName '0.0.78'"),
+                "版本 0.0.78");
 
         System.out.println("SyncManualSelfTest OK " + checks + " 项");
     }

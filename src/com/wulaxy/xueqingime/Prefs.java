@@ -556,7 +556,7 @@ public final class Prefs {
             "traditional", "vibrate_on", "key_sound", "auto_cap",
             "double_space_period", "learn_on", "fuzzy_on",
             "key_neighbor_on", "auto_sync", "polish_on",
-            "app_content_lift", "floating_keyboard"};
+            "app_content_lift", "floating_keyboard", "voice_preview_on"};
     private static final String[] BACKUP_INT_KEYS = {
             "vibrate_idx", "height_idx", "cand_size_idx", "cand_count_idx",
             "swipe_idx", "long_press_idx", "clip_max_idx", "clip_keep_idx",
@@ -952,6 +952,18 @@ public final class Prefs {
     }
 
     /** 语音档位:0 基础 Paraformer / 1 增强 Fun-ASR-Nano,像豆包两档自选。 */
+    /**
+     * 语音录音中预览开关(内部配置,默认开)。关掉即回退 0.0.77:
+     * 不显示预览,长句走后台静音分段提前识别+末段拼接/整段兜底。
+     */
+    public static boolean voicePreviewOn(Context c) {
+        return bool(c, "voice_preview_on", true);
+    }
+
+    public static void setVoicePreviewOn(Context c, boolean v) {
+        putBool(c, "voice_preview_on", v);
+    }
+
     public static int voiceTier(Context c) {
         return VoiceTier.clamp(sp(c).getInt("voice_tier", VoiceTier.BASIC));
     }

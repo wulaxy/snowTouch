@@ -403,7 +403,7 @@ public class VoiceSegmentEarlyEndSelfTest {
         String ime = new String(Files.readAllBytes(
                 Paths.get("src/com/wulaxy/xueqingime/ImeService.java")),
                 StandardCharsets.UTF_8);
-        check("录音中喂入流式切段", ime.contains("early.accept(buf, 0, n)"));
+        check("录音中喂入流式切段", ime.contains("earlyRef.accept(buf, 0, n)"));
         check("松手先收尾再等后台", ime.contains("tail = earlySession.finish()")
                 && ime.contains("earlySession.awaitCompleted(EARLY_AWAIT_MS)"));
         check("等待上限 60 秒而非 4 秒截断",
