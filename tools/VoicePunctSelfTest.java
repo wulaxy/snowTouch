@@ -17,6 +17,10 @@ public class VoicePunctSelfTest {
         check("已带逗号不加", !VoicePunct.shouldPunctuate("我今天，说话了"));
         check("已带英文标点不加", !VoicePunct.shouldPunctuate("hello, world"));
         check("太短不加", !VoicePunct.shouldPunctuate("好"));
+        check("短专名2字不加", !VoicePunct.shouldPunctuate("雪青"));
+        check("短名词3字不加", !VoicePunct.shouldPunctuate("剪贴板"));
+        check("短词4字不加", !VoicePunct.shouldPunctuate("输入法啊"));
+        check("5字短句可加", VoicePunct.shouldPunctuate("今天天气好"));
         check("空不加", !VoicePunct.shouldPunctuate(""));
         check("null不加", !VoicePunct.shouldPunctuate(null));
         check("纯数字不加", !VoicePunct.shouldPunctuate("13800138000"));

@@ -179,9 +179,9 @@ public class ClipMultiSelectSelfTest {
                 "设置页同步状态显示上次同步时间和待上传数");
 
         String gradle = src("build.gradle");
-        ok(gradle.contains("versionCode 78")
-                        && gradle.contains("versionName '0.0.78'"),
-                "版本升到 0.0.78");
+        ok(gradle.contains("versionCode 79")
+                        && gradle.contains("versionName '0.0.79'"),
+                "版本升到 0.0.79");
 
         System.out.println("ClipMultiSelectSelfTest OK " + checks + " 项");
     }

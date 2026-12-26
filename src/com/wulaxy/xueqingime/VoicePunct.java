@@ -16,11 +16,14 @@ public final class VoicePunct {
     private static OfflinePunctuation punct;
     private static long failedLen = -1; // 加载失败时的模型文件大小,换文件才重试
 
+    /** 不够 5 字的短词/短专名不加标点,免得给「雪青」「剪贴板」硬加句号。 */
+    static final int MIN_PUNCT_CHARS = 5;
+
     /** 已带标点/太短/不像句子就不加,免得双标点或给搜索词加句号。 */
     public static boolean shouldPunctuate(String text) {
         if (text == null) return false;
         String t = text.trim();
-        if (t.length() < 2) return false;
+        if (t.length() < MIN_PUNCT_CHARS) return false;
         int letters = 0;
         int nonSpace = 0;
         for (int i = 0; i < t.length(); i++) {

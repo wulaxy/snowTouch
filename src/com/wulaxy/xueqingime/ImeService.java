@@ -6713,7 +6713,8 @@ public class ImeService extends InputMethodService {
         if (transcribe && voiceReleaseMs == 0) {
             voiceReleaseMs = System.currentTimeMillis();
         }
-        // 松手多录 300ms 收字尾:人说话和松手几乎同时,立刻停会切尾字。
+        // 松手多录 450ms 收字尾:人说话和松手几乎同时,立刻停会切尾字;
+        // 300ms 对短词尾音偏紧,放宽到 450ms 仍只多等一点。
         // 界面先切「识别中」,录音线程继续收尾巴,到点再真停。
         if (transcribe && !tailCapture
                 && System.currentTimeMillis() - recordStartMs >= 500) {
@@ -6731,7 +6732,7 @@ public class ImeService extends InputMethodService {
             main.postDelayed(() -> {
                 tailCapture = false;
                 doStopRecording(true);
-            }, 300);
+            }, 450);
             return;
         }
         doStopRecording(transcribe);
@@ -6870,6 +6871,11 @@ public class ImeService extends InputMethodService {
                         voice.scheduleIdleRelease();
                     });
                     return;
+                }
+                // 短句(<2 秒)送识别前补头尾静音并凑到至少 2 秒;VAD 只做
+                // 拒识守卫不裁短句音频,补静音不改原电平。
+                if (VoiceShortAudio.isShortPhrase(samples.length)) {
+                    samples = VoiceShortAudio.padForShort(samples);
                 }
                 String raw;
                 if (previewFlow) {

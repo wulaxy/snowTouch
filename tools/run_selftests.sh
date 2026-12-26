@@ -69,6 +69,7 @@ for f in tools/*Test.java; do
     PinyinEvalTest)    args="assets/pinyin.txt tools/eval/pinyin_eval.tsv" ;;
     V12SelfTest)       args="assets/opencc.txt" ;;
     VoiceCorrectSelfTest) args="assets/pinyin.txt" ;;
+    VoiceShortSelfTest)  args="assets/pinyin.txt" ;;
     DictCatsSelfTest)   args="assets/pinyin.txt assets/dict-cats.txt" ;;
     KeyNeighborSelfTest) args="assets/pinyin.txt" ;;
     *)                 args="" ;;

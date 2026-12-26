@@ -418,8 +418,8 @@ public class VoiceSegmentEarlyEndSelfTest {
         check("短句整句不分段拼接",
                 ime.contains("VoiceSegmentCheck.isShortUtterance(samples.length)")
                         && ime.contains("短句整句 samples="));
-        check("松手多录 300ms 收字尾", ime.contains("tailCapture")
-                && ime.contains("}, 300);"));
+        check("松手多录 450ms 收字尾", ime.contains("tailCapture")
+                && ime.contains("}, 450);"));
         check("日志不含识别文本内容",
                 !ime.contains("\"识别完成 \" + raw")
                         && !ime.contains("text=\" + text"));
