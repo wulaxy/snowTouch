@@ -12,7 +12,7 @@
 
 - **手势**:点击小写、上滑符号、下滑大写,数字键单独一排。标点跟着中英走,长按中英键临时反转符号语言,松手恢复。
 - **拼音**:全拼、简拼、首字母连打整句、混打,另可选小鹤/自然码/微软双拼(两键一音节,纯本地解析)。两排候选分工:上排智能整句,下排精准音或次优填充。选过的词会学,本地搭配表加上下文,改选/退格改掉/联想未采纳会轻量降权,不联网。
-- **语音**:长按空格说话、松手出字、上滑取消。本地识别,录音不上传。长句录音中顶栏显示预览,松手以整段识别为准一次上屏。
+- **语音**:长按空格说话、松手出字、上滑取消。本地识别,录音不上传。默认离线两档(基础 Paraformer 快档 / 增强 Fun-ASR-Nano),长句录音中顶栏显示预览,松手以整段识别为准一次上屏;另可选「流式 Paraformer」档,边说边在顶栏显示实时文本,松手用同一流定稿一次上屏(模型设置页单独下载,约 226MB)。密码框/表情搜索/翻译不流式,沿用离线档。
 - **剪贴板**:本地和云端分开,复制只记本地,云端同步全部手动,只有手动同步或单条手动上传才访问坚果云。带 Android 13 敏感标记(`EXTRA_IS_SENSITIVE`)的剪贴板内容不记历史;密码框不捕获、不展示历史列表并明确提示,仍保留粘贴系统剪贴板的能力(不记历史)。
 - **表情/符号/编辑/翻译/主题**:分类连续滚动、横滑选择,表情/符号可见格带无障碍朗读文案;翻译键盘内双行不换屏,免费翻译兜底首次使用前明确提示「文本将发往第三方」,确认后记住,可在设置关闭;主题蓝白默认,可自定义。
 
@@ -30,7 +30,7 @@
 |---|---|
 | 界面编排 | `ImeService`(键盘、顶栏、面板、手势)、`SettingsActivity`(只写设置)、`SwipePickView`(通用横滑选择) |
 | 拼音 | `PinyinEngine`(召回、切分、整句重排)、`TopBarLogic`、`CandidateLayout`、`DictCats`、`PinyinFeedback`(负反馈状态机)、`Shuangpin`(双拼解析) |
-| 语音 | `VoiceEngine`(识别器生命周期)、`VoiceTier`、`VoiceVad`、预览三件套 `VoicePreviewPlan/Text/Session`、`VoiceSessionGate`、`VoiceShortAudio`、`VoiceDegrade` |
+| 语音 | `VoiceEngine`(离线/流式识别器生命周期)、`VoiceTier`、`VoiceStreamPolicy`(流式门控/有效档位)、`VoiceStreamFeed`(PCM 帧切块)、`VoiceStreamSession`(流式会话)、`VoiceStreamCommitGate`(单次上屏)、`VoiceVad`、预览三件套 `VoicePreviewPlan/Text/Session`、`VoiceSessionGate`、`VoiceShortAudio`、`VoiceDegrade` |
 | 剪贴板与同步 | `ClipboardData`、`ClipSelection`、`ClipSyncStatus`、`SyncPolicy`、`SyncManager`、`WebDavClient` |
 | 通用 | `Prefs`(设置、模型文件、完全体备份)、`Theme`(唯一颜色来源)、`PanelLogic`、`CategoryPicker`、`SortOrder`、`LangKeyLogic`、`TranslateCache` |
 
@@ -46,9 +46,11 @@
 
 ### 语音:预览和上屏分离
 
-录音的连续 PCM 缓冲是唯一事实来源,带采样时间轴。短句整段识别,不分段拼接;长句录音中后台按窗口预识别只做预览显示,稳定前缀和不稳定尾部双色区分,预览绝不上屏。松手以完整音频整段识别为准,纠错加标点后只上屏一次;整段失败才用分片结果兜底。预览和最终识别共用推理锁串行,不抢 CPU;每次录音独立会话,取消或新录音作废旧结果,上屏前校验输入环境没变。
+默认离线两档保留 0.0.79 行为:录音的连续 PCM 缓冲是唯一事实来源,带采样时间轴。短句整段识别,不分段拼接;长句录音中后台按窗口预识别只做预览显示,稳定前缀和不稳定尾部双色区分,预览绝不上屏。松手以完整音频整段识别为准,纠错加标点后只上屏一次;整段失败才用分片结果兜底。预览和最终识别共用推理锁串行,不抢 CPU;每次录音独立会话,取消或新录音作废旧结果,上屏前校验输入环境没变。
 
-两档模型按槽位分开下载:快档 Paraformer 加本地标点,增强档 Fun-ASR-Nano 自带标点,共用 Silero VAD。VAD 只做拒识和切段守卫,不裁短句头尾;短音频送识别前补静音。识别器默认闲置 30 分钟释放,设置里可改一直保留或闲置 5 分钟,系统内存告急或进后台时主动释放;录音中不释放。热词逐句动态选,来自最近输出和光标前文,上限封顶;快档不支持模型热词,靠识别后同音纠错。云端纠错默认关,只在手动点时发文字,不发录音,密码框和翻译模式不发。
+流式档是真流式解码,不是分片拼接离线模型:sherpa-onnx 原生库(v2.0.4)导出 OnlineRecognizer/OnlineStream,长按录音时 PCM 按 50ms(800 采样)帧持续喂给同一 online stream,后台单线程 `isReady` 即 decode,当前文本实时显示在顶栏(稳定前缀正常墨色、尾部浅色,只显示不上屏);松手照旧多录 450ms 收字尾,送入剩余采样后 `inputFinished` + `is_final` 用同一流定稿,再走幻听守卫、同音纠错(领域/学过词/短语热词)、本地标点和繁简转换,校验会话/输入环境/单次上屏门后只上屏一次。上滑取消、新录音、收键盘或切框立即作废会话并丢弃在途结果;静音/无语音/拒识/识别失败都明说,不静默。密码框、表情搜索、翻译模式不流式,沿用离线可用档与现有门控;流式模型没下好但离线档就绪时回退离线并明说,都没下好阻断并打开设置页。流式模型不带标点、不支持模型热词,标点复用本地标点组件。
+
+三档模型按槽位分开下载:基础 Paraformer 加本地标点,增强 Fun-ASR-Nano 自带标点,流式 Paraformer(官方转换仓 `csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en`,Apache-2.0,encoder/decoder/tokens 三件共 237,202,501 字节)加本地标点,共用 Silero VAD。每件 HTTPS-only、断点续传、大小与 SHA-256 校验,设置页单独下载/删除/切换确认;流式档默认不启用,原有两档离线为默认。VAD 只做拒识和切段守卫,不裁短句头尾;短音频送识别前补静音。识别器默认闲置 30 分钟释放,设置里可改一直保留或闲置 5 分钟,系统内存告急或进后台时主动释放(流式会话进行中延后到会话释放);录音中不释放。热词逐句动态选,来自最近输出和光标前文,上限封顶;快档与流式档不支持模型热词,靠识别后同音纠错。云端纠错默认关,只在手动点时发文字,不发录音,密码框和翻译模式不发。
 
 降级不静默:选了增强但增强模型没下、回退基础模型时,结果下排会明说「增强模型未下载,本次用基础模型识别」;基础档本地标点模型没下或加载失败时,下排明说本次未加标点;识别模型完全没下时按所选档说明缺哪档并打开设置页。结果下排提示时点右下角图标可去设置,不悄悄少标点或少能力。
 
@@ -73,7 +75,7 @@
 ## 已知短板
 
 - 拼音是自研词典加三元重排,长句准头不如有大语料和云端重排的输入法。
-- 语音松手才出字,预览只是显示;本地标点模型没下时不自动断句,但会在结果下排提示未加标点。
+- 默认离线档松手才出字,预览只是显示;流式档边说边出字,但仍需在设置页下载约 226MB 流式模型,且不带标点/模型热词(靠本地标点与文字层纠错),真机流式延迟与识别质量尚未实测;本地标点模型没下时不自动断句,但会在结果下排提示未加标点。
 - 翻译免费服务额度与可用性不保证,敏感文本别用;首次使用免费兜底前会明确提示文本将发往第三方,确认后记住,可在设置关闭。
 - 只有 arm64 包,debug 签名,自己装没问题,别上架。
 
@@ -108,6 +110,6 @@ powershell -ExecutionPolicy Bypass -File tools\run_selftests.ps1 `
 
 ## 用到的开源东西
 
-语音运行时 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)(Apache-2.0),模型设置页下载不随包分发。拼音词典由 pinyin-data、CC-CEDICT、jieba、rime-essay-simp、FrequencyWords、THUOCL 生成,脚本在 `tools/`。简繁数据 OpenCC,表情数据 Unicode/CLDR,网络 OkHttp,地基 AndroidX core。
+语音运行时 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)(Apache-2.0),模型设置页下载不随包分发;流式模型为官方转换仓 `csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en`(Apache-2.0)。拼音词典由 pinyin-data、CC-CEDICT、jieba、rime-essay-simp、FrequencyWords、THUOCL 生成,脚本在 `tools/`。简繁数据 OpenCC,表情数据 Unicode/CLDR,网络 OkHttp,地基 AndroidX core。
 
 MIT,随便用。

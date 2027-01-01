@@ -7,6 +7,10 @@ import com.k2fsa.sherpa.onnx.OfflineParaformerModelConfig;
 import com.k2fsa.sherpa.onnx.OfflineRecognizer;
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig;
 import com.k2fsa.sherpa.onnx.OfflineStream;
+import com.k2fsa.sherpa.onnx.OnlineParaformerModelConfig;
+import com.k2fsa.sherpa.onnx.OnlineRecognizer;
+import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig;
+import com.k2fsa.sherpa.onnx.OnlineStream;
 import com.k2fsa.sherpa.onnx.SpeechSegment;
 import com.k2fsa.sherpa.onnx.Vad;
 import com.k2fsa.sherpa.onnx.VadModelConfig;
@@ -29,6 +33,10 @@ public class VoiceEngine {
     private OfflineRecognizer recognizer;
     private int recognizerTier = -1;
     private int recognizerGen = -1;
+    private OnlineRecognizer onlineRecognizer;
+    private int onlineGen = -1;
+    private int onlineActive; // 正在使用的流式会话数,归零前不释放 onlineRecognizer
+    private boolean onlineReleasePending;
     private Vad vad;
     private int vadGen = -1;
     private long vadFailedLen = -1; // VAD 加载失败时的模型大小,换文件才重试
@@ -125,8 +133,11 @@ public class VoiceEngine {
         return Prefs.voiceReady(ctx);
     }
 
+    /** 离线识别实际生效档;流式档走 openOnline,不在离线路径返回。 */
     public int effectiveTier() {
-        return Prefs.effectiveTier(ctx);
+        return VoiceStreamPolicy.effectiveTier(Prefs.voiceTier(ctx),
+                Prefs.modelReady(ctx), Prefs.funReady(ctx),
+                Prefs.streamReady(ctx), false);
     }
 
     /**
@@ -162,6 +173,34 @@ public class VoiceEngine {
         }
         // 六件全下满才写标记,就绪判定不只靠精确大小
         java.io.File done = Prefs.funDoneFile(ctx);
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(done)) {
+            out.write(1);
+        }
+        Prefs.modelGeneration++;
+        release();
+    }
+
+    /** 只下载流式 Paraformer 模型(encoder/decoder/tokens),不捆绑 VAD/标点。后台调用。 */
+    public void downloadStream(Progress progress, boolean force)
+            throws IOException {
+        File dir = Prefs.streamDir(ctx);
+        if (!dir.exists() && !dir.mkdirs()) throw new IOException("建模型目录失败");
+        // 重新下载前先撤掉旧完成标记:中途失败/半成品不能误判已就绪
+        Prefs.streamDoneFile(ctx).delete();
+        long[] base = {0};
+        ModelDownload.Progress pr = cumulative(progress, base, Prefs.STREAM_TOTAL);
+        String[] names = {"编码器", "解码器", "词表"};
+        if (!force && Prefs.streamReady(ctx)) {
+            if (progress != null) {
+                progress.onProgress("流式模型", Prefs.STREAM_TOTAL, Prefs.STREAM_TOTAL);
+            }
+        } else for (int i = 0; i < Prefs.STREAM_FILES.length; i++) {
+            ModelDownload.download(Prefs.streamBase(ctx) + Prefs.STREAM_FILES[i],
+                    Prefs.streamFile(ctx, i), "流式" + names[i],
+                    Prefs.STREAM_SIZES[i], Prefs.STREAM_SHA256[i], force, pr);
+            base[0] += Prefs.STREAM_SIZES[i];
+        }
+        java.io.File done = Prefs.streamDoneFile(ctx);
         try (java.io.FileOutputStream out = new java.io.FileOutputStream(done)) {
             out.write(1);
         }
@@ -252,13 +291,20 @@ public class VoiceEngine {
             boolean ok = false;
             try {
                 CrashLog.event(ctx, "voice-prewarm",
-                        "开始 tier=" + effectiveTier());
+                        "开始 selected=" + Prefs.voiceTier(ctx)
+                                + " offlineTier=" + effectiveTier());
                 if (epoch == releaseEpoch) {
-                    recognizer();
-                    // 只建识别器不够:首次真实解码才触发 ONNX 图优化/
-                    // arena 扩容/线程池/模型页调入。新建后立刻跑一次
-                    // dummy decode 热透推理路径,已热不重复。
-                    warmUp(effectiveTier());
+                    if (Prefs.voiceTier(ctx) == VoiceTier.STREAM
+                            && Prefs.streamReady(ctx)) {
+                        onlineRecognizer();
+                        warmUp(VoiceTier.STREAM);
+                    } else {
+                        recognizer();
+                        // 只建识别器不够:首次真实解码才触发 ONNX 图优化/
+                        // arena 扩容/线程池/模型页调入。新建后立刻跑一次
+                        // dummy decode 热透推理路径,已热不重复。
+                        warmUp(effectiveTier());
+                    }
                 }
                 CrashLog.event(ctx, "voice-prewarm", "识别器就绪");
             } catch (Throwable e) {
@@ -270,8 +316,10 @@ public class VoiceEngine {
                 CrashLog.write(ctx, "voice-vad-prewarm", e);
                 vadFailedLen = Prefs.vadFile(ctx).length();
             }
+            int punctTier = Prefs.voiceTier(ctx) == VoiceTier.STREAM
+                    ? VoiceTier.STREAM : effectiveTier();
             if (epoch == releaseEpoch
-                    && VoiceTier.needsLocalPunct(effectiveTier())) {
+                    && VoiceTier.needsLocalPunct(punctTier)) {
                 VoicePunct.prewarm(ctx);
             }
             synchronized (this) {
@@ -293,6 +341,42 @@ public class VoiceEngine {
      */
     private void warmUp(int tier) {
         synchronized (this) {
+            if (tier == VoiceTier.STREAM) {
+                if (onlineRecognizer == null) return;
+                String key = tier + ":" + onlineGen;
+                if (!warmGate.tryClaim(key)) {
+                    CrashLog.event(ctx, "voice-warm",
+                            "已热跳过 tier=" + tier);
+                    return;
+                }
+                long t0 = System.currentTimeMillis();
+                OnlineStream stream = null;
+                try {
+                    float[] dummy = VoiceWarmPolicy.dummySamples();
+                    stream = onlineRecognizer.createStream();
+                    stream.acceptWaveform(dummy, 16000);
+                    stream.inputFinished();
+                    stream.setOption("is_final", "1");
+                    int guard = 0;
+                    while (onlineRecognizer.isReady(stream) && guard++ < 1000) {
+                        onlineRecognizer.decode(stream);
+                    }
+                    String text = onlineRecognizer.getResult(stream).text;
+                    setWarmedReady(true);
+                    CrashLog.event(ctx, "voice-warm", "dummy流式热身完成 tier="
+                            + tier + " samples=" + dummy.length
+                            + " warmMs=" + (System.currentTimeMillis() - t0)
+                            + " textLen=" + (text == null ? 0 : text.length()));
+                } catch (Throwable e) {
+                    warmGate.releaseClaim(key);
+                    CrashLog.write(ctx, "voice-warm", e);
+                } finally {
+                    if (stream != null) {
+                        try { stream.release(); } catch (Throwable ignored) {}
+                    }
+                }
+                return;
+            }
             if (recognizer == null || recognizerTier != tier) return;
             String key = tier + ":" + recognizerGen;
             if (!warmGate.tryClaim(key)) {
@@ -381,6 +465,138 @@ public class VoiceEngine {
             recognizerGen = Prefs.modelGeneration;
         }
         return recognizer;
+    }
+
+    private synchronized OnlineRecognizer onlineRecognizer() {
+        if (onlineRecognizer != null && onlineGen != Prefs.modelGeneration
+                && onlineActive == 0) {
+            releaseOnlineRecognizerLocked();
+        }
+        if (onlineRecognizer == null) {
+            if (!Prefs.streamReady(ctx)) {
+                throw new IllegalStateException("流式模型文件不完整, 去设置里重新下载");
+            }
+            OnlineRecognizerConfig config = new OnlineRecognizerConfig();
+            config.featConfig.sampleRate = 16000;
+            config.featConfig.featureDim = 80;
+            config.modelConfig.paraformer = new OnlineParaformerModelConfig();
+            config.modelConfig.paraformer.encoder =
+                    Prefs.streamFile(ctx, 0).getAbsolutePath();
+            config.modelConfig.paraformer.decoder =
+                    Prefs.streamFile(ctx, 1).getAbsolutePath();
+            config.modelConfig.tokens =
+                    Prefs.streamFile(ctx, 2).getAbsolutePath();
+            config.modelConfig.numThreads = 4;
+            config.modelConfig.provider = "cpu";
+            config.modelConfig.debug = false;
+            config.modelConfig.modelType = "paraformer";
+            config.decodingMethod = "greedy_search";
+            config.maxActivePaths = 4;
+            config.enableEndpoint = false;
+            CrashLog.event(ctx, "voice-asr", "建流式识别器");
+            setWarmedReady(false);
+            long buildT0 = System.currentTimeMillis();
+            onlineRecognizer = new OnlineRecognizer(null, config);
+            CrashLog.event(ctx, "voice-asr", "流式识别器建好 buildMs="
+                    + (System.currentTimeMillis() - buildT0));
+            onlineGen = Prefs.modelGeneration;
+        }
+        return onlineRecognizer;
+    }
+
+    /** 开一条流式会话流(录音中喂 PCM,松手同一流定稿)。 */
+    public synchronized OnlineEngine openOnline() {
+        if (!Prefs.streamReady(ctx)) {
+            throw new IllegalStateException("流式模型文件不完整, 去设置里重新下载");
+        }
+        OnlineRecognizer rec = onlineRecognizer();
+        OnlineStream stream = rec.createStream("");
+        onlineActive++;
+        return new OnlineEngine(rec, stream);
+    }
+
+    /** 流式引擎适配:所有 native 调用与离线/释放共用 VoiceEngine 锁,串行不抢。 */
+    public final class OnlineEngine implements VoiceStreamSession.Engine {
+        private final OnlineRecognizer rec;
+        private final OnlineStream stream;
+        private boolean released;
+
+        OnlineEngine(OnlineRecognizer rec, OnlineStream stream) {
+            this.rec = rec;
+            this.stream = stream;
+        }
+
+        @Override
+        public void accept(float[] samples, int sampleRate) {
+            synchronized (VoiceEngine.this) {
+                if (released) return;
+                stream.acceptWaveform(samples, sampleRate);
+            }
+        }
+
+        @Override
+        public boolean isReady() {
+            synchronized (VoiceEngine.this) {
+                return !released && rec.isReady(stream);
+            }
+        }
+
+        @Override
+        public void decode() {
+            synchronized (VoiceEngine.this) {
+                if (!released) rec.decode(stream);
+            }
+        }
+
+        @Override
+        public String resultText() {
+            synchronized (VoiceEngine.this) {
+                if (released) return "";
+                String t = rec.getResult(stream).text;
+                return t == null ? "" : t.trim();
+            }
+        }
+
+        @Override
+        public String finish() {
+            synchronized (VoiceEngine.this) {
+                if (released) return "";
+                stream.inputFinished();
+                stream.setOption("is_final", "1");
+                int guard = 0;
+                while (rec.isReady(stream) && guard++ < 10000) {
+                    rec.decode(stream);
+                }
+                String t = rec.getResult(stream).text;
+                return t == null ? "" : t.trim();
+            }
+        }
+
+        @Override
+        public void release() {
+            synchronized (VoiceEngine.this) {
+                if (released) return;
+                released = true;
+                try { stream.release(); } catch (Throwable ignored) {}
+                onlineActive = Math.max(0, onlineActive - 1);
+                if (onlineActive == 0
+                        && (onlineReleasePending
+                                || onlineGen != Prefs.modelGeneration)) {
+                    releaseOnlineRecognizerLocked();
+                    warmGate.reset();
+                    setWarmedReady(false);
+                }
+            }
+        }
+    }
+
+    private void releaseOnlineRecognizerLocked() {
+        if (onlineRecognizer != null) {
+            try { onlineRecognizer.release(); } catch (Throwable ignored) {}
+            onlineRecognizer = null;
+        }
+        onlineGen = -1;
+        onlineReleasePending = false;
     }
 
     private synchronized Vad vad() {
@@ -584,6 +800,11 @@ public class VoiceEngine {
         warmGate.reset();
         firstRealDecodeDone = false;
         setWarmedReady(false);
+        if (onlineActive == 0) {
+            releaseOnlineRecognizerLocked();
+        } else {
+            onlineReleasePending = true;
+        }
     }
 
     public synchronized void release() {
@@ -603,6 +824,11 @@ public class VoiceEngine {
         firstRealDecodeDone = false;
         setWarmedReady(false);
         VoicePunct.release();
+        if (onlineActive == 0) {
+            releaseOnlineRecognizerLocked();
+        } else {
+            onlineReleasePending = true;
+        }
     }
 
     /** 服务销毁:释放模型并清掉静态实例引用。 */

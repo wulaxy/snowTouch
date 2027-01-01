@@ -421,6 +421,11 @@ public class ImeService extends InputMethodService {
     private volatile VoiceEarlyRecognizer voiceEarly; // 预览关闭时沿用 0.0.77 后台分段提前识别
     private static final long EARLY_AWAIT_MS = 60000L; // 宁可等后台分段跑完,也不把半截当结果
     private volatile VoicePreviewSession voicePreview;    // 预览开启时录音中后台窗口预览会话
+    private volatile VoiceStreamSession voiceStream;      // 流式档录音中同一流解码会话
+    private int voiceRecordTier;                 // 本次录音实际生效档(含流式)
+    private boolean voiceRecordStreamingAllowed; // 本次录音是否允许流式
+    private final VoiceStreamCommitGate voiceStreamCommit =
+            new VoiceStreamCommitGate();             // 流式结果单次上屏门
     private boolean setVoicePreviewOn = true;    // 内部开关 voice_preview_on(默认开)
     private final VoiceSessionGate voiceSessionGate = new VoiceSessionGate();
     private long voiceSessionId;                 // 每次录音独立 sessionId
@@ -6472,6 +6477,9 @@ public class ImeService extends InputMethodService {
             VoicePreviewSession oldPreview = voicePreview;
             voicePreview = null;
             if (oldPreview != null) oldPreview.cancel();
+            VoiceStreamSession oldStream = voiceStream;
+            voiceStream = null;
+            if (oldStream != null) oldStream.cancel();
             voiceSessionGate.cancel(voiceSessionId);
             voicePreviewText = null;
             voicePreviewStableLen = 0;
@@ -6488,18 +6496,26 @@ public class ImeService extends InputMethodService {
         int selectedTier = Prefs.voiceTier(this);
         boolean basicReady = Prefs.modelReady(this);
         boolean enhancedReady = Prefs.funReady(this);
+        boolean streamReady = Prefs.streamReady(this);
+        boolean streamingAllowed = VoiceStreamPolicy.streamingAllowed(
+                isPasswordField(), emojiSearchMode, translateMode.isActive());
         String blocked = VoiceDegrade.blockedNotice(selectedTier,
-                basicReady, enhancedReady);
+                basicReady, enhancedReady, streamReady, streamingAllowed);
         if (blocked != null) {
             CrashLog.event(this, "voice-start", "模型未就绪 tier="
                     + selectedTier + " basic=" + basicReady
-                    + " enhanced=" + enhancedReady);
+                    + " enhanced=" + enhancedReady
+                    + " stream=" + streamReady
+                    + " streamingAllowed=" + streamingAllowed);
             Toast.makeText(this, blocked, Toast.LENGTH_LONG).show();
             openSettings();
             return;
         }
         CrashLog.event(this, "voice-start",
-                "开始录音 tier=" + voice.effectiveTier());
+                "开始录音 selected=" + selectedTier
+                        + " offlineTier=" + voice.effectiveTier()
+                        + " streamReady=" + streamReady
+                        + " streamingAllowed=" + streamingAllowed);
         // 闲置被释放后长按说话也能边录边后台重建识别器,不白等
         voice.prewarm();
         flushComposition(true);
@@ -6526,6 +6542,9 @@ public class ImeService extends InputMethodService {
         recording = true;
         voiceErrorToken++;
         voiceSessionId = voiceSessionGate.begin();
+        VoiceStreamSession staleStream = voiceStream;
+        voiceStream = null;
+        if (staleStream != null) staleStream.cancel();
         voiceSessionIc = getCurrentInputConnection();
         EditorInfo startEi = getCurrentInputEditorInfo();
         voiceSessionPkg = startEi != null && startEi.packageName != null
@@ -6545,6 +6564,49 @@ public class ImeService extends InputMethodService {
         // 再并光标前文本+上一句语音/上屏词;密码框不读不记。后台预览
         // 与松手后的最终识别用同一份上下文。
         boolean password = isPasswordField();
+        boolean streamingAllowed = VoiceStreamPolicy.streamingAllowed(password,
+                emojiSearchMode, translateMode.isActive());
+        voiceRecordStreamingAllowed = streamingAllowed;
+        voiceRecordTier = VoiceStreamPolicy.effectiveTier(
+                Prefs.voiceTier(this), Prefs.modelReady(this),
+                Prefs.funReady(this), Prefs.streamReady(this), streamingAllowed);
+        boolean streamFlow = VoiceStreamPolicy.usesStreaming(voiceRecordTier);
+        VoiceStreamSession createdStream = null;
+        if (streamFlow) {
+            try {
+                final long trackId = voiceSessionId;
+                VoiceStreamSession session = new VoiceStreamSession(
+                        trackId, voice.openOnline(),
+                        (text, stableLen) -> main.post(() -> {
+                            if (!recording
+                                    || !voiceSessionGate.isCurrent(trackId)
+                                    || voiceStream == null
+                                    || voiceStream.sessionId() != trackId) {
+                                return;
+                            }
+                            voicePreviewText = text;
+                            voicePreviewStableLen = stableLen;
+                            if (candidateRow != null) updateCandidates();
+                        }));
+                session.start();
+                voiceStream = session;
+                createdStream = session;
+                CrashLog.event(this, "voice-stream", "流式会话开始 session="
+                        + trackId);
+            } catch (Throwable e) {
+                CrashLog.write(this, "voice-stream-start", e);
+                recording = false;
+                voiceSessionGate.cancel(voiceSessionId);
+                try { rec.release(); } catch (Throwable ignored) {}
+                clearRecordUi();
+                showVoiceErrorBubble("流式识别启动失败", "去设置检查流式模型");
+                voice.scheduleIdleRelease();
+                return;
+            }
+        }
+        // 录音线程直接持本地会话引用喂帧:松手收尾清掉 voiceStream 字段后,
+        // 最后一次读到并写进 recordBuf 的 50ms 采样也不漏喂同一流。
+        final VoiceStreamSession feedStream = createdStream;
         String beforeCursor = password ? null : textBeforeCursor(120);
         String cached = password ? "" : voiceContextCache.text();
         recordVoiceCache = cached;
@@ -6554,7 +6616,7 @@ public class ImeService extends InputMethodService {
         final String earlyCache = cached;
         final long trackSessionId = voiceSessionId;
         final boolean previewAllowed = voicePreviewFeature && !password
-                && !emojiSearchMode && !translateMode.isActive();
+                && !emojiSearchMode && !translateMode.isActive() && !streamFlow;
         VoiceEarlyRecognizer early = null;
         if (previewAllowed) {
             VoicePreviewSession.Source src = new VoicePreviewSession.Source() {
@@ -6601,7 +6663,7 @@ public class ImeService extends InputMethodService {
                     }));
             preview.start();
             voicePreview = preview;
-        } else if (!voicePreviewFeature) {
+        } else if (!voicePreviewFeature && !streamFlow) {
             // 内部开关关掉预览:完全回到 0.0.77 的后台分段提前识别路径
             early = new VoiceEarlyRecognizer(
                     (segSamples, idx) -> {
@@ -6651,12 +6713,18 @@ public class ImeService extends InputMethodService {
                         recordLevelDb = rms > 1e-6 ? 20 * Math.log10(rms) : -60;
                         // 读到的这一块是松手前录的,照收;旧版在这里丢弃,
                         // 等于每句尾巴少最多 50ms,尾字容易被切
+                        int copied = 0;
                         synchronized (recordBuf) {
                             int copy = Math.min(n, recordBuf.length - recordLen);
                             if (copy > 0) {
                                 System.arraycopy(buf, 0, recordBuf, recordLen, copy);
                                 recordLen += copy;
+                                copied = copy;
                             }
+                        }
+                        // 流式档:同一 online stream 持续吃 PCM 帧,边说边出字
+                        if (feedStream != null && copied > 0) {
+                            feedStream.feed(buf, 0, copied);
                         }
                         // 预览窗口按统一 PCM 时间轴推进(与最终识别共用推理锁)
                         VoicePreviewSession previewRef = voicePreview;
@@ -6922,15 +6990,21 @@ public class ImeService extends InputMethodService {
         final String previewFallback = preview != null
                 ? preview.cancelAndSnapshot() : voicePreviewSnapshot;
         voicePreviewSnapshot = "";
+        final VoiceStreamSession stream = voiceStream;
+        voiceStream = null;
+        final boolean streamFlow = stream != null;
         final boolean previewFlow = voicePreviewFeature;
+        final int recordTier = voiceRecordTier;
+        final boolean streamingAllowed = voiceRecordStreamingAllowed;
         final long sessionId = voiceSessionId;
         final InputConnection startIc = voiceSessionIc;
         final String startPkg = voiceSessionPkg;
         voicePreviewText = null;
         voicePreviewStableLen = 0;
         if (!transcribe) {
-            // 上滑取消:丢弃全部后台提前识别/预览结果与队列,会话作废不上屏
+            // 上滑取消:丢弃全部后台提前识别/预览/流式结果与队列,会话作废不上屏
             if (early != null) early.cancel();
+            if (stream != null) stream.cancel();
             voiceSessionGate.cancel(sessionId);
             clearRecordUi();
             updateCandidates();
@@ -6943,6 +7017,7 @@ public class ImeService extends InputMethodService {
                 + " recordError=" + recordError);
         if (heldMs < 500) {
             if (early != null) early.cancel();
+            if (stream != null) stream.cancel();
             voiceSessionGate.cancel(sessionId);
             clearRecordUi();
             updateCandidates();
@@ -6960,7 +7035,7 @@ public class ImeService extends InputMethodService {
         updateCandidates();
         // 表情搜索/密码框不加本地标点(搜索词/口令加句号只会碍事)
         final boolean punctOk = !emojiSearchMode && !isPasswordField()
-                && VoiceTier.needsLocalPunct(voice.effectiveTier());
+                && VoiceTier.needsLocalPunct(recordTier);
         final String voiceContext = recordVoiceContext;
         final String voiceCache = recordVoiceCache;
         final VoiceEarlyRecognizer earlySession = early;
@@ -6983,6 +7058,7 @@ public class ImeService extends InputMethodService {
                         + " joinMs=" + joinMs);
                 if (samples.length < 8000) { // 不足 0.5 秒不识别
                     if (earlySession != null) earlySession.cancel();
+                    if (stream != null) stream.cancel();
                     earlyCancelled = true;
                     voiceSessionGate.cancel(sessionId);
                     main.post(() -> {
@@ -7028,6 +7104,7 @@ public class ImeService extends InputMethodService {
                                 : vad.samples.length)
                         + " vadMs=" + vadMs);
                 if (vad.reject != VoiceVad.Reject.NONE) {
+                    if (stream != null) stream.cancel();
                     boolean micSilent =
                             vad.reject == VoiceVad.Reject.MIC_SILENT;
                     main.post(() -> {
@@ -7048,7 +7125,31 @@ public class ImeService extends InputMethodService {
                     samples = VoiceShortAudio.padForShort(samples);
                 }
                 String raw;
-                if (previewFlow) {
+                if (streamFlow) {
+                    // 流式档:松手用同一 online stream 定稿(剩余采样+
+                    // inputFinished+is_final 收尾),不改成离线整段重识别。
+                    long ss0 = System.currentTimeMillis();
+                    raw = stream.finishAndAwait(5000);
+                    if (raw == null) raw = "";
+                    boolean streamFailed = stream.failed();
+                    CrashLog.event(this, "voice-asr", "流式定稿 samples="
+                            + samples.length + " ok=" + !streamFailed
+                            + " decodeMs=" + (System.currentTimeMillis() - ss0)
+                            + " textLen=" + raw.length());
+                    if (streamFailed) {
+                        String detail = stream.error();
+                        final String hint = detail == null || detail.isEmpty()
+                                ? "再说一次" : detail;
+                        main.post(() -> {
+                            if (!voiceSessionGate.isCurrent(sessionId)) return;
+                            clearRecordUi();
+                            updateCandidates();
+                            showVoiceErrorBubble("识别失败", hint);
+                            voice.scheduleIdleRelease();
+                        });
+                        return;
+                    }
+                } else if (previewFlow) {
                     // 预览开启:最终以完整音频整段识别为准(短句/长句同路),
                     // 预览文字绝不参与最终结果;整段失败(异常/空串)才兜底。
                     long sw0 = System.currentTimeMillis();
@@ -7165,15 +7266,21 @@ public class ImeService extends InputMethodService {
                 final int selectedTier = Prefs.voiceTier(this);
                 final boolean basicReady = Prefs.modelReady(this);
                 final boolean enhancedReady = Prefs.funReady(this);
+                final boolean streamReady = Prefs.streamReady(this);
                 final boolean punctReady = Prefs.punctReady(this);
                 final boolean punctLoadFailed = VoicePunct.loadFailed();
                 final String degradeNotice = VoiceDegrade.resultNotice(
-                        selectedTier, basicReady, enhancedReady,
-                        punctOk, punctReady, punctLoadFailed);
+                        selectedTier, basicReady, enhancedReady, streamReady,
+                        streamingAllowed, punctOk, punctReady, punctLoadFailed);
                 if (degradeNotice != null) {
                     CrashLog.event(this, "voice-degrade",
                             "fallback=" + VoiceDegrade.recognitionFallback(
                                     selectedTier, basicReady, enhancedReady)
+                                    + " streamFallback="
+                                    + VoiceStreamPolicy.streamFallback(
+                                            selectedTier, basicReady,
+                                            enhancedReady, streamReady,
+                                            streamingAllowed)
                                     + " punctReady=" + punctReady
                                     + " punctLoadFailed=" + punctLoadFailed);
                 }
@@ -7204,6 +7311,14 @@ public class ImeService extends InputMethodService {
                         showVoiceErrorBubble("没听清", "再说一次");
                         CrashLog.event(this, "voice-asr", "出字失败 totalMs="
                                 + (System.currentTimeMillis() - voiceReleaseMs));
+                    } else if (streamFlow
+                            && !voiceStreamCommit.claim(sessionId)) {
+                        // 同一流式会话只上屏一次:重复回调直接丢弃
+                        CrashLog.event(this, "voice-stream",
+                                "丢弃:本会话已上屏过");
+                        updateCandidates();
+                        voice.scheduleIdleRelease();
+                        return;
                     } else if (emojiSearchMode || translateMode.isActive()
                             || isPasswordField()) {
                         // 表情搜索/翻译/密码框:照旧直接进查询串/原文

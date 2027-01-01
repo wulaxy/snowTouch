@@ -55,6 +55,23 @@ public final class Prefs {
             237792748L, 600356593L, 155584380L,
             1671853L, 11422654L, 2776833L};
     public static final long FUN_TOTAL = 1009605061L;
+    /**
+     * 流式 Paraformer 双语(zh-en)int8: sherpa-onnx 官方转换仓
+     * csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en
+     * (Apache-2.0, 约 226MB, 不带标点/不支持模型热词)。
+     * encoder/decoder 是 HF LFS 文件, SHA-256 取 LFS oid; tokens.txt
+     * 与基础档同一 git blob(57bc045ddda0434ed4440c38e14287c595b258d9),
+     * 复用基础档官方 SHA-256。
+     */
+    public static final String STREAM_BASE =
+            "https://huggingface.co/csukuangfj"
+                    + "/sherpa-onnx-streaming-paraformer-bilingual-zh-en"
+                    + "/resolve/main/";
+    public static final String[] STREAM_FILES = {
+            "encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt"};
+    public static final long[] STREAM_SIZES = {
+            165462184L, 71664561L, 75756L};
+    public static final long STREAM_TOTAL = 237202501L;
 
     // ---------- 可信官方 SHA-256(2027-01-01 核对) ----------
     // 模型取 HuggingFace LFS oid;非 LFS 文件(tokens/merges/VAD)按官方
@@ -75,6 +92,10 @@ public final class Prefs {
             "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
             "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
             "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"};
+    public static final String[] STREAM_SHA256 = {
+            "81a70226a8934e6ed92aa1d4fc486b428b5398e2f2619ed4897b7294cab90e9a",
+            "f3cca9f77bb9d93c8fcbfb63ae617b6b1ee96818df3aa3b151c40658fe38594f",
+            "59aba8873a2ed1e122c25fee421e25f283b63290efbde85c1f01a853d83cb6e6"};
 
     private Prefs() {}
 
@@ -128,6 +149,10 @@ public final class Prefs {
 
     public static String funBase(Context c) {
         return DownloadPolicy.rewriteHfMirror(FUN_BASE, hfMirror(c));
+    }
+
+    public static String streamBase(Context c) {
+        return DownloadPolicy.rewriteHfMirror(STREAM_BASE, hfMirror(c));
     }
 
     public static String vadUrl(Context c) {
@@ -1051,6 +1076,58 @@ public final class Prefs {
         return new File(modelDir(c), "punct.int8.onnx");
     }
 
+    public static File streamDir(Context c) {
+        return new File(modelDir(c), "stream-paraformer");
+    }
+
+    public static File streamFile(Context c, int i) {
+        return new File(streamDir(c), STREAM_FILES[i]);
+    }
+
+    /** 流式档下满标记:三件全部下载成功才写。 */
+    public static File streamDoneFile(Context c) {
+        return new File(streamDir(c), ".done");
+    }
+
+    public static boolean streamReady(Context c) {
+        boolean exact = true;
+        for (int i = 0; i < STREAM_FILES.length; i++) {
+            long len = streamFile(c, i).length();
+            if (len <= 0) return false;
+            if (len != STREAM_SIZES[i]) exact = false;
+        }
+        return exact || streamDoneFile(c).exists();
+    }
+
+    public static long streamDownloaded(Context c) {
+        long n = 0;
+        for (int i = 0; i < STREAM_FILES.length; i++) {
+            File f = streamFile(c, i);
+            n += Math.min(Math.max(f.length(), ModelDownload.partSize(f)),
+                    STREAM_SIZES[i]);
+        }
+        return Math.min(n, STREAM_TOTAL);
+    }
+
+    /** 删流式档全部文件(含 .part);删的是当前档则切回已就绪离线档。 */
+    public static long deleteStreamModel(Context c) {
+        long n = 0;
+        for (int i = 0; i < STREAM_FILES.length; i++) {
+            File f = streamFile(c, i);
+            File p = ModelDownload.partFile(f);
+            if (f.exists()) { n += f.length(); f.delete(); }
+            if (p.exists()) { n += p.length(); p.delete(); }
+        }
+        streamDoneFile(c).delete();
+        modelGeneration++;
+        if (voiceTier(c) == VoiceTier.STREAM) {
+            if (modelReady(c)) setVoiceTier(c, VoiceTier.BASIC);
+            else if (funReady(c)) setVoiceTier(c, VoiceTier.ENHANCED);
+            else setVoiceTier(c, VoiceTier.BASIC);
+        }
+        return n;
+    }
+
     /** 语音档位:0 基础 Paraformer / 1 增强 Fun-ASR-Nano,像豆包两档自选。 */
     /**
      * 语音录音中预览开关(内部配置,默认开)。关掉即回退 0.0.77:
@@ -1110,15 +1187,20 @@ public final class Prefs {
         return exact || funDoneFile(c).exists();
     }
 
-    /** 当前档能用;增强档没下好时基础档下好了也算能用(自动回退)。 */
+    /** 当前档能用;增强/流式没下好时离线档下好了也算能用(自动回退)。 */
     public static boolean voiceReady(Context c) {
-        return voiceTier(c) == VoiceTier.ENHANCED
-                ? funReady(c) || modelReady(c) : modelReady(c);
+        int tier = voiceTier(c);
+        if (tier == VoiceTier.ENHANCED) return funReady(c) || modelReady(c);
+        if (tier == VoiceTier.STREAM) {
+            return streamReady(c) || modelReady(c) || funReady(c);
+        }
+        return modelReady(c);
     }
 
-    /** 实际生效档:选增强但没下好且基础就绪时回退基础,不让语音罢工。 */
+    /** 实际生效档:选增强/流式没下好时回退离线可用档,不让语音罢工。 */
     public static int effectiveTier(Context c) {
-        return VoiceTier.effective(voiceTier(c), modelReady(c), funReady(c));
+        return VoiceStreamPolicy.effectiveTier(voiceTier(c),
+                modelReady(c), funReady(c), streamReady(c), true);
     }
 
     public static long funDownloaded(Context c) {
@@ -1143,7 +1225,11 @@ public final class Prefs {
         }
         funDoneFile(c).delete();
         modelGeneration++;
-        if (voiceTier(c) == VoiceTier.ENHANCED) setVoiceTier(c, VoiceTier.BASIC);
+        if (voiceTier(c) == VoiceTier.ENHANCED) {
+            if (modelReady(c)) setVoiceTier(c, VoiceTier.BASIC);
+            else if (streamReady(c)) setVoiceTier(c, VoiceTier.STREAM);
+            else setVoiceTier(c, VoiceTier.BASIC);
+        }
         return n;
     }
 
