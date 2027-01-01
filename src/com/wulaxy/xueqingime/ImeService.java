@@ -356,6 +356,7 @@ public class ImeService extends InputMethodService {
     private EmojiGridView emojiSearchGrid;
     private TextView emojiSearchEmpty;
     private TextView emojiSearchQueryView;
+    private TextView emojiSearchClear;
     private boolean emojiSearchMode;
     private final StringBuilder emojiQuery = new StringBuilder();
     // 键盘内翻译模式(0.0.9;0.0.28 复用顶栏两行):状态机在
@@ -406,6 +407,7 @@ public class ImeService extends InputMethodService {
     private String voiceText;     // 上排识别原文,null=没有语音双行
     private String voiceNotice;   // 下排提示(未开启/失败/无需优化),null=占位文案
     private boolean voiceNoticeSettings; // 提示时右侧按钮变「去设置」
+    private int voiceNoticePage = SettingsActivity.PAGE_VOICE; // 去设置落到哪一页
 
     private volatile boolean recording;
     private volatile boolean tailCapture; // 松手后多录 450ms 收字尾,期间界面已切识别中
@@ -512,6 +514,7 @@ public class ImeService extends InputMethodService {
                                    int pressedColor) {
         t.setTextColor(sel ? selColor : normalColor);
         t.setTypeface(sel ? TF_MEDIUM : TF_NORMAL);
+        t.setSelected(sel);
         // 去掉选中文字下划线:蓝字+蓝框已表明选中
         int flags = t.getPaintFlags()
                 & ~Paint.UNDERLINE_TEXT_FLAG;
@@ -817,6 +820,7 @@ public class ImeService extends InputMethodService {
             floatXDp = Float.NaN;
             floatBottomDp = Float.NaN;
             applyFloatingWindow(); // 旋转后悬浮宽/位置按新屏钳制
+            refreshFuncSwitches(); // 横竖屏切换后应用内容实际效果跟着变
         } catch (Throwable t) {
             CrashLog.write(this, "config-changed", t);
         }
@@ -954,12 +958,10 @@ public class ImeService extends InputMethodService {
         LinearLayout leftGrid = new LinearLayout(this);
         leftGrid.setOrientation(LinearLayout.VERTICAL);
         translateTopBtn = iconButton(IconView.TRANSLATE, v -> {
-            vibrate();
             if (translateMode.isActive()) exitTranslateMode();
             else enterTranslateMode();
         });
         tradTopBtn = iconButton(IconView.TRAD, v -> {
-            vibrate();
             toggleTraditional();
         });
         tradTopIcon = (IconView) ((FrameLayout) tradTopBtn).getChildAt(0);
@@ -1076,7 +1078,7 @@ public class ImeService extends InputMethodService {
                 new LinearLayout.LayoutParams(dp(Theme.MIN_TOUCH_DP), dp(Theme.MIN_TOUCH_DP)));
         searchField.setOnClickListener(v -> enterClipSearch());
         LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(
-                0, dp(32), 1f);
+                0, dp(Theme.MIN_TOUCH_DP), 1f);
         searchLp.setMargins(0, 0, dp(8), 0);
         clipTopTabs.addView(searchField, searchLp);
         // 本地/云端二选一也走同款滑动选择:窗格放得下(约 124dp),
@@ -1127,10 +1129,7 @@ public class ImeService extends InputMethodService {
                 v -> toggleSelectAllClips());
         clipSelectTop.addView(clipSelectAllBtn);
         TextView clipSelectExit = clipSelectTextButton("退出多选", MUTED,
-                v -> {
-                    vibrate();
-                    exitClipSelect();
-                });
+                v -> exitClipSelect());
         clipSelectTop.addView(clipSelectExit);
         topBar.addView(clipSelectTop, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1185,7 +1184,6 @@ public class ImeService extends InputMethodService {
         // 返回键盘走右下四宫格返回态,这里不再放关闭;
         // 原位放同步入口,进剪贴板同步瓷砖(立即同步/自动/账号)
         TextView syncBtn = toolButton("同步", v -> {
-            vibrate();
             funcClipboardContext = true;
             showPanel(funcPanel);
         });
@@ -1311,13 +1309,15 @@ public class ImeService extends InputMethodService {
         rightDivider = divider();
         rightControls.addView(rightDivider);
         candExpandBtn = iconButton(IconView.MENU, v -> {
-            vibrate();
             // 语音结果态:这个位置就是优化(无字图标),不展开/不进功能
             if (voiceText != null && composition.length() == 0
                     && !translateMode.isActive()) {
                 if (voiceNoticeSettings && !polishBusy
-                        && polishPreview == null) openSettings();
-                else onOptimizeClicked();
+                        && polishPreview == null) {
+                    openSettings(voiceNoticePage);
+                } else {
+                    onOptimizeClicked();
+                }
                 return;
             }
             // 返回态(表情搜索/表情/符号/剪贴板/剪贴板同步):
@@ -1377,13 +1377,13 @@ public class ImeService extends InputMethodService {
         translateBottomLangBtn = langSlotButton(1);
         translateLangBox.addView(translateTopLangBtn,
                 new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 32f));
+                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 27f));
         translateLangBox.addView(translateSwapBtn,
                 new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 17f));
+                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 27f));
         translateLangBox.addView(translateBottomLangBtn,
                 new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 32f));
+                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 27f));
         rightBox.addView(translateLangBox, new LinearLayout.LayoutParams(
                 dp(TopBarLogic.TRANSLATE_LANG_W_DP),
                 ViewGroup.LayoutParams.MATCH_PARENT));
@@ -2013,7 +2013,10 @@ public class ImeService extends InputMethodService {
         t.setGravity(Gravity.CENTER);
         t.setBackground(pressBg(KEY_FACE, KEY_PRESSED, 999));
         t.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(36)));
-        t.setOnClickListener(click);
+        t.setOnClickListener(v -> {
+            vibrate();
+            click.onClick(v);
+        });
         return t;
     }
 
@@ -2028,8 +2031,23 @@ public class ImeService extends InputMethodService {
         FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(dp(17), dp(17));
         ip.gravity = Gravity.CENTER;
         f.addView(icon, ip);
-        f.setOnClickListener(click);
+        f.setContentDescription(iconButtonDesc(type));
+        f.setOnClickListener(v -> {
+            vibrate();
+            click.onClick(v);
+        });
         return f;
+    }
+
+    private static String iconButtonDesc(int type) {
+        switch (type) {
+            case IconView.EDIT: return "编辑";
+            case IconView.CLIPBOARD: return "剪贴板";
+            case IconView.TRANSLATE: return "翻译模式";
+            case IconView.TRAD: return "繁简切换";
+            case IconView.MENU: return "更多";
+            default: return "";
+        }
     }
 
     /** 数字键单独一排:点按 1-0,上滑/下滑各出一个符号。 */
@@ -2100,6 +2118,7 @@ public class ImeService extends InputMethodService {
         shift.icon = KeyView.ICON_SHIFT;
         shift.active = capsLock;
         shift.setOnKey((id, gesture) -> {
+            vibrate();
             capsLock = !capsLock;
             buildKeys();
             // 0.0.74 有组词时大写锁定/取消都刷新拼音条,不被状态文字覆盖
@@ -2281,7 +2300,7 @@ public class ImeService extends InputMethodService {
                 0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         field.setOnClickListener(v -> enterEmojiSearch());
         LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(
-                dp(80), dp(32));
+                dp(80), dp(Theme.MIN_TOUCH_DP));
         fp.setMargins(0, 0, dp(6), 0);
         row.addView(field, fp);
         emojiSortPicker = new SwipePickView(this, SortOrder.LABELS,
@@ -2451,7 +2470,10 @@ public class ImeService extends InputMethodService {
         t.setMinHeight(dp(36));
         t.setPadding(dp(10), 0, dp(10), 0);
         t.setBackground(pressBg(0x00000000, TINT, 999));
-        t.setOnClickListener(click);
+        t.setOnClickListener(v -> {
+            vibrate();
+            click.onClick(v);
+        });
         return t;
     }
 
@@ -2499,10 +2521,11 @@ public class ImeService extends InputMethodService {
                     && !systemClip.isEmpty())) {
                 TextView paste = clipSelectTextButton(ClipPrivacy.PASTE_LABEL,
                         BLUE_DEEP, v -> {
-                            vibrate();
                             String t = clipboardText();
                             if (t == null || t.isEmpty()) {
-                                setStatus("系统剪贴板没有可粘贴的文字");
+                                Toast.makeText(this,
+                                        "系统剪贴板没有可粘贴的文字",
+                                        Toast.LENGTH_SHORT).show();
                                 return;
                             }
                             commitText(t);
@@ -2844,12 +2867,25 @@ public class ImeService extends InputMethodService {
         return Math.max(72f, Math.min(168f, cardW * ratio));
     }
 
+    /** 剪贴板卡片底:选中态与全局选择框一致(浅蓝底+蓝色圆角描边)。 */
+    private StateListDrawable clipCardBg(boolean selected) {
+        StateListDrawable sd = new StateListDrawable();
+        sd.addState(new int[]{android.R.attr.state_pressed},
+                roundedBg(KEY_PRESSED, selected ? BLUE
+                        : (THEME_OUTLINE ? LINE : 0), 12));
+        sd.addState(new int[]{}, selected
+                ? roundedBg(TINT, BLUE, 12)
+                : roundedBg(KEY_FACE, THEME_OUTLINE ? LINE : 0, 12));
+        return sd;
+    }
+
     private View clipCard(ClipItem item, boolean pinned,
                           java.text.SimpleDateFormat fmt) {
         boolean selected = clipSelectMode && clipSelected.containsKey(item.key());
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(pressBg(selected ? TINT : KEY_FACE, KEY_PRESSED, 12));
+        card.setBackground(clipCardBg(selected));
+        card.setSelected(selected);
         card.setElevation(dp(selected ? 2 : 1));
         card.setPadding(dp(11), dp(8), dp(11), dp(6));
         if (item.image != null) {
@@ -3055,7 +3091,6 @@ public class ImeService extends InputMethodService {
                 : item.cloud() ? "删除云端副本(写墓碑)"
                 : "删除本地条目(不写墓碑)";
         box.addView(clipActionRow(delLabel, DANGER, v -> {
-            vibrate();
             deleteClip(item);
             clipActionOverlay.setVisibility(View.GONE);
             String msg = both ? "已删除本地副本 1 条,云端保留"
@@ -3069,10 +3104,18 @@ public class ImeService extends InputMethodService {
                 v -> clipActionOverlay.setVisibility(View.GONE)));
         box.setOnClickListener(v -> { });
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                dp(248), ViewGroup.LayoutParams.WRAP_CONTENT);
+                clipOverlayBoxWidth(248), ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.gravity = Gravity.CENTER;
         clipActionOverlay.addView(box, lp);
         clipActionOverlay.setVisibility(View.VISIBLE);
+    }
+
+    /** 剪贴板浮层宽:按键盘实际宽度钳制,窄悬浮键盘不裁切。 */
+    private int clipOverlayBoxWidth(int wantDp) {
+        int avail = stackView != null && stackView.getWidth() > 0
+                ? stackView.getWidth()
+                : getResources().getDisplayMetrics().widthPixels;
+        return Math.min(dp(wantDp), Math.max(dp(180), avail - dp(16)));
     }
 
     private void uploadClipToCloud(ClipItem item) {
@@ -3191,7 +3234,6 @@ public class ImeService extends InputMethodService {
     /** 多选批量删除:只确认一次,写清总数与含云端数,逐条套同一规则。 */
     private void confirmDeleteSelectedClips() {
         if (!ClipSelection.canDelete(clipSelected.size())) return;
-        vibrate();
         List<ClipSelection.Target> targets = new ArrayList<>();
         for (ClipItem it : clipSelected.values()) {
             targets.add(new ClipSelection.Target(it.key(), it.text != null,
@@ -3230,7 +3272,7 @@ public class ImeService extends InputMethodService {
                 v -> clipActionOverlay.setVisibility(View.GONE)));
         box.setOnClickListener(v -> { });
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                dp(292), ViewGroup.LayoutParams.WRAP_CONTENT);
+                clipOverlayBoxWidth(292), ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.gravity = Gravity.CENTER;
         clipActionOverlay.addView(box, lp);
         clipActionOverlay.setVisibility(View.VISIBLE);
@@ -3339,7 +3381,10 @@ public class ImeService extends InputMethodService {
         t.setBackground(pressBg(0x00000000, TINT, 10));
         t.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
-        t.setOnClickListener(click);
+        t.setOnClickListener(v -> {
+            vibrate();
+            click.onClick(v);
+        });
         return t;
     }
 
@@ -3592,7 +3637,6 @@ public class ImeService extends InputMethodService {
         funcAppContentBtn = new TextView(this);
         funcAppContentTile = funcTile(IconView.APP_LIFT, "应用内容",
                 funcAppContentBtn, v -> {
-                    vibrate();
                     int next = (Prefs.appContentMode(this) + 1)
                             % TopBarLogic.APP_CONTENT_LABELS.length;
                     Prefs.setAppContentMode(this, next);
@@ -3613,7 +3657,6 @@ public class ImeService extends InputMethodService {
         funcFloatingBtn = new TextView(this);
         funcFloatingTile = funcTile(IconView.FLOATING, "悬浮键盘",
                 funcFloatingBtn, v -> {
-                    vibrate();
                     Prefs.setFloatingKeyboard(this,
                             !Prefs.floatingKeyboard(this));
                     refreshFuncSwitches();
@@ -3624,7 +3667,7 @@ public class ImeService extends InputMethodService {
         grow2.addView(funcFloatingTile);
         funcFloatingTile.setContentDescription("悬浮键盘,点按开关");
         grow2.addView(funcTile(IconView.SETTINGS, "设置", null,
-                v -> openSettings()));
+                v -> openSettings(SettingsActivity.PAGE_ENABLE)));
         generalFuncGrid.addView(grow2);
         box.addView(generalFuncGrid, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -3644,9 +3687,8 @@ public class ImeService extends InputMethodService {
         funcSyncStatus.setTextSize(12f);
         crow.addView(funcTile(IconView.CLIPBOARD, "同步剪贴板",
                 funcSyncStatus, v -> {
-                    vibrate();
                     if (!Prefs.webdavConfigured(this)) {
-                        openSettings(); // 没填账号直接去同步设置
+                        openSettings(SettingsActivity.PAGE_SYNC);
                         return;
                     }
                     funcSyncStatus.setText("同步中…");
@@ -3673,7 +3715,7 @@ public class ImeService extends InputMethodService {
         syncSub.setTextColor(MUTED);
         syncSub.setTextSize(11.5f);
         crow.addView(funcTile(IconView.SETTINGS, "同步设置", syncSub,
-                v -> openSettings()));
+                v -> openSettings(SettingsActivity.PAGE_SYNC)));
         clipFuncGrid.addView(crow);
         box.addView(clipFuncGrid, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -3741,7 +3783,10 @@ public class ImeService extends InputMethodService {
             sp.topMargin = dp(1);
             tile.addView(status, sp);
         }
-        tile.setOnClickListener(click);
+        tile.setOnClickListener(v -> {
+            vibrate();
+            click.onClick(v);
+        });
         return tile;
     }
 
@@ -3763,19 +3808,16 @@ public class ImeService extends InputMethodService {
         boolean floating = Prefs.floatingKeyboard(this);
         if (funcAppContentBtn != null) {
             int mode = Prefs.appContentMode(this);
-            int actual = TopBarLogic.appContentActual(mode, floating,
-                    landscape);
+            boolean selected = TopBarLogic.appContentSelected(mode);
             funcAppContentBtn.setText(
-                    (actual == TopBarLogic.APP_LIFT ? "● " : "○ ")
+                    (selected ? "● " : "○ ")
                             + TopBarLogic.appContentStatus(mode, floating,
                                     landscape));
-            styleSelectedText(funcAppContentBtn,
-                    actual == TopBarLogic.APP_LIFT, BLUE_DEEP, MUTED);
+            styleSelectedText(funcAppContentBtn, selected, BLUE_DEEP, MUTED);
             if (funcAppContentTile != null) {
                 funcAppContentTile.setBackground(pressBg(
-                        actual == TopBarLogic.APP_COVER
-                                ? TINT : KEY_FACE,
-                        KEY_PRESSED, 16));
+                        selected ? TINT : KEY_FACE, KEY_PRESSED, 16));
+                funcAppContentTile.setSelected(selected);
             }
         }
         if (funcFloatingBtn != null) {
@@ -3784,6 +3826,7 @@ public class ImeService extends InputMethodService {
             if (funcFloatingTile != null) {
                 funcFloatingTile.setBackground(pressBg(
                         floating ? TINT : KEY_FACE, KEY_PRESSED, 16));
+                funcFloatingTile.setSelected(floating);
             }
         }
     }
@@ -3814,6 +3857,7 @@ public class ImeService extends InputMethodService {
         if (translateTopBtn != null) {
             boolean on = translateMode.isActive();
             translateTopBtn.setBackground(selLineBg(on, true, 16, 4, 0));
+            translateTopBtn.setSelected(on);
             if (translateTopIcon != null) {
                 translateTopIcon.setColor(on ? BLUE_DEEP : ICON);
             }
@@ -3821,6 +3865,7 @@ public class ImeService extends InputMethodService {
         if (tradTopBtn != null) {
             tradTopBtn.setBackground(
                     selLineBg(traditional, true, 16, 4, 0));
+            tradTopBtn.setSelected(traditional);
             if (tradTopIcon != null) {
                 tradTopIcon.setColor(traditional ? BLUE_DEEP : ICON);
             }
@@ -3832,8 +3877,11 @@ public class ImeService extends InputMethodService {
         if (traditional) ensureS2t();
         Prefs.setTraditional(this, traditional);
         refreshTradBtn();
-        setStatus(traditional ? "繁體" : "简体");
         updateCandidates();
+        // 组词时保留拼音条;空闲时才在状态条回显切换结果
+        if (composition.length() == 0) {
+            setStatus(traditional ? "繁體" : "简体");
+        }
     }
 
     // ----- 编辑面板(0.0.61:预览高亮 + 分组动作条 + 底行发丝线) -----
@@ -3929,11 +3977,13 @@ public class ImeService extends InputMethodService {
         secondary.setBackground(roundedBg(Theme.mix(FUNC, CARD, 0.3),
                 THEME_OUTLINE ? LINE : 0, 12));
         secondary.addView(flatSmall("行首", INK, v -> {
+            vibrate();
             editKey(KeyEvent.KEYCODE_MOVE_HOME);
             refreshEditDelayed();
         }));
         secondary.addView(vertLine());
         secondary.addView(flatSmall("行尾", INK, v -> {
+            vibrate();
             editKey(KeyEvent.KEYCODE_MOVE_END);
             refreshEditDelayed();
         }));
@@ -4263,6 +4313,7 @@ public class ImeService extends InputMethodService {
     }
 
     private void editClear() {
+        vibrate();
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
         ic.performContextMenuAction(android.R.id.selectAll);
@@ -4274,6 +4325,7 @@ public class ImeService extends InputMethodService {
 
     /** 对当前选中文本做简繁转换并替换上屏。 */
     private void editConvert(boolean toTraditional) {
+        vibrate();
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
         CharSequence sel = ic.getSelectedText(0);
@@ -4578,6 +4630,7 @@ public class ImeService extends InputMethodService {
         field.addView(emojiSearchQueryView, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         TextView clear = new TextView(this);
+        emojiSearchClear = clear;
         clear.setText("×");
         clear.setTextColor(MUTED);
         clear.setTextSize(17);
@@ -4585,6 +4638,7 @@ public class ImeService extends InputMethodService {
         clear.setBackground(pressBg(0x00000000, TINT, 999));
         clear.setContentDescription("清空搜索");
         clear.setOnClickListener(v -> {
+            vibrate();
             emojiQuery.setLength(0);
             composition.setLength(0);
             updateCandidates();
@@ -4592,7 +4646,7 @@ public class ImeService extends InputMethodService {
         });
         field.addView(clear, new LinearLayout.LayoutParams(dp(Theme.MIN_TOUCH_DP), dp(Theme.MIN_TOUCH_DP)));
         LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(
-                0, dp(32), 1f);
+                0, dp(Theme.MIN_TOUCH_DP), 1f);
         bar.addView(field, fp);
         return bar;
     }
@@ -4632,6 +4686,10 @@ public class ImeService extends InputMethodService {
                     ? "搜索表情" : emojiQuery.toString());
             emojiSearchQueryView.setTextColor(
                     emojiQuery.length() == 0 ? MUTED : INK);
+        }
+        if (emojiSearchClear != null) {
+            emojiSearchClear.setVisibility(
+                    emojiQuery.length() > 0 ? View.VISIBLE : View.INVISIBLE);
         }
         if (emojiSearchResults == null) return;
         // 结果网格复用自绘视图,打字过滤不再每键重建上百格
@@ -4969,6 +5027,7 @@ public class ImeService extends InputMethodService {
         box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER_VERTICAL);
         box.setBackground(selLineBg(input, false, 36, 4, 10));
+        box.setSelected(input);
         box.setContentDescription((row == 0 ? "上行" : "下行")
                 + translateMode.langLabel(row)
                 + (input ? ",输入中" : ",点按在此行输入"));
@@ -5031,7 +5090,7 @@ public class ImeService extends InputMethodService {
                 refreshTranslateUi();
             });
             box.addView(clear, new LinearLayout.LayoutParams(
-                    dp(34), dp(34)));
+                    dp(36), dp(36)));
         } else if (!input && translateMode.hasResult()) {
             TextView commit = new TextView(this);
             commit.setText("上屏");
@@ -5040,10 +5099,12 @@ public class ImeService extends InputMethodService {
             commit.setGravity(Gravity.CENTER);
             commit.setIncludeFontPadding(false);
             commit.setContentDescription("译文上屏");
-            commit.setBackground(pressBg(BLUE, BLUE_DEEP, 999));
+            // 触控高 36dp,视觉胶囊仍 26dp(上下各内缩 5dp 绘制)
+            commit.setBackground(new android.graphics.drawable.InsetDrawable(
+                    pressBg(BLUE, BLUE_DEEP, 999), 0, dp(5), 0, dp(5)));
             commit.setOnClickListener(v -> commitTranslation());
             LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
-                    dp(46), dp(26));
+                    dp(52), dp(36));
             cp.setMargins(dp(2), 0, dp(6), 0);
             box.addView(commit, cp);
         }
@@ -5781,7 +5842,10 @@ public class ImeService extends InputMethodService {
         cp.setMargins(dp(CandidateLayout.CAND_MARGIN_DP), 0,
                 dp(CandidateLayout.CAND_MARGIN_DP), 0);
         t.setLayoutParams(cp);
-        t.setOnClickListener(v -> pickCandidate(cand));
+        t.setOnClickListener(v -> {
+            vibrate();
+            pickCandidate(cand);
+        });
         return t;
     }
 
@@ -6116,7 +6180,7 @@ public class ImeService extends InputMethodService {
         }
         bottom.addView(result, new LinearLayout.LayoutParams(0, dp(38), 1f));
         LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
-                dp(Math.max(60, avail)), dp(34));
+                dp(Math.max(60, avail)), dp(38));
         bp.setMargins(dp(2), 0, dp(2), 0);
         candidateRow2.addView(bottom, bp);
     }
@@ -6176,6 +6240,7 @@ public class ImeService extends InputMethodService {
         if (!Prefs.polishOn(this)) {
             voiceNotice = "云端优化未开启";
             voiceNoticeSettings = true;
+            voiceNoticePage = SettingsActivity.PAGE_POLISH;
             polishPreview = null;
             updateCandidates();
             return;
@@ -6183,6 +6248,7 @@ public class ImeService extends InputMethodService {
         if (!VoicePolish.hasUsablePolishProvider(Prefs.polishProviders(this))) {
             voiceNotice = "还没填 API Key";
             voiceNoticeSettings = true;
+            voiceNoticePage = SettingsActivity.PAGE_POLISH;
             polishPreview = null;
             updateCandidates();
             return;
@@ -6420,9 +6486,10 @@ public class ImeService extends InputMethodService {
                 ? View.GONE : View.VISIBLE);
     }
 
-    private void openSettings() {
+    private void openSettings(int page) {
         Intent i = new Intent(this, SettingsActivity.class);
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        i.putExtra(SettingsActivity.EXTRA_PAGE, page);
         startActivity(i);
     }
 
@@ -6482,7 +6549,7 @@ public class ImeService extends InputMethodService {
                 != PackageManager.PERMISSION_GRANTED) {
             CrashLog.event(this, "voice-start", "无麦克风权限");
             Toast.makeText(this, "先在设置里给麦克风权限", Toast.LENGTH_LONG).show();
-            openSettings();
+            openSettings(SettingsActivity.PAGE_ENABLE);
             return;
         }
         int selectedTier = Prefs.voiceTier(this);
@@ -6495,7 +6562,7 @@ public class ImeService extends InputMethodService {
                     + selectedTier + " basic=" + basicReady
                     + " enhanced=" + enhancedReady);
             Toast.makeText(this, blocked, Toast.LENGTH_LONG).show();
-            openSettings();
+            openSettings(SettingsActivity.PAGE_VOICE);
             return;
         }
         CrashLog.event(this, "voice-start",
@@ -7236,6 +7303,7 @@ public class ImeService extends InputMethodService {
                         polishBusy = false;
                         voiceNotice = degradeNotice;
                         voiceNoticeSettings = degradeNotice != null;
+                        voiceNoticePage = SettingsActivity.PAGE_VOICE;
                         setStatus("");
                         updateCandidates();
                         CrashLog.event(this, "voice-asr", "出字完成 totalMs="
@@ -7538,13 +7606,18 @@ public class ImeService extends InputMethodService {
                     canvas.drawText(label, rect.centerX(),
                             rect.centerY() - (cellFm.ascent + cellFm.descent) / 2f,
                             textPaint);
-                    if (idx == 0) { // 首选下划线,宽随字宽钳在格内
-                        float lw = Math.min(textPaint.measureText(label),
-                                rect.width() - dp(16));
-                        selPaint.setStrokeWidth(Math.max(1f, dp(2)));
-                        float ly = rect.centerY() + dp(11);
-                        canvas.drawLine(rect.centerX() - lw / 2f, ly,
-                                rect.centerX() + lw / 2f, ly, selPaint);
+                    if (idx == 0) { // 首选蓝框,与候选行统一选择态(无下划线)
+                        float sw = Math.max(1f,
+                                dp(CategoryPicker.BOX_STROKE_DP));
+                        selPaint.setStyle(Paint.Style.STROKE);
+                        selPaint.setStrokeWidth(sw);
+                        selPaint.setColor(BLUE);
+                        float in = sw / 2f;
+                        canvas.drawRoundRect(new RectF(
+                                rect.left + in, rect.top + in,
+                                rect.right - in, rect.bottom - in),
+                                dp(CategoryPicker.SEL_RADIUS_DP),
+                                dp(CategoryPicker.SEL_RADIUS_DP), selPaint);
                     }
                     x += dp(widthsDp[idx]);
                 }
@@ -7614,6 +7687,7 @@ public class ImeService extends InputMethodService {
                         }
                     } else if (pressedIdx >= 0
                             && cellAt(e.getX(), e.getY()) == pressedIdx) {
+                        vibrate();
                         pickCandidate(items.get(pressedIdx));
                     }
                     pressedIdx = -1;
