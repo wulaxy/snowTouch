@@ -1,6 +1,9 @@
 import com.wulaxy.xueqingime.CategoryPicker;
 import com.wulaxy.xueqingime.DictCats;
+import com.wulaxy.xueqingime.EmojiData;
+import com.wulaxy.xueqingime.Theme;
 import com.wulaxy.xueqingime.TopBarLogic;
+import com.wulaxy.xueqingime.UpdateCheck;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 
@@ -254,6 +257,140 @@ public class UiCoherenceSelfTest {
         check("现状记录 SNOW-8",
                 src("docs/现状.md").contains("SNOW-8")
                         && src("docs/现状.md").contains("UiCoherenceSelfTest"));
+
+
+        // 8. 本轮七条遗留项:统一弹窗主题、语音短 Toast、表情回车无操作、
+        //    更新下载跟随、主题即时换色、语言框热区理由、遗留代码清理
+        java.io.File srcDir = new java.io.File("src/com/wulaxy/xueqingime");
+        int builders = 0;
+        String builderFile = "";
+        java.io.File[] srcFiles = srcDir.listFiles((d, n) -> n.endsWith(".java"));
+        if (srcFiles != null) {
+            for (java.io.File f : srcFiles) {
+                String t = new String(Files.readAllBytes(f.toPath()), "UTF-8");
+                int c = t.split("new AlertDialog.Builder", -1).length - 1;
+                if (c > 0) {
+                    builders += c;
+                    builderFile = f.getName();
+                }
+            }
+        }
+        eq("全仓库 AlertDialog 构建点唯一", builders, 1);
+        eq("AlertDialog 统一走 ThemeDialog", builderFile, "ThemeDialog.java");
+        String dialog = src("src/com/wulaxy/xueqingime/ThemeDialog.java");
+        check("统一弹窗取主题色板",
+                dialog.contains("Theme.CARD") && dialog.contains("Theme.LINE")
+                        && dialog.contains("Theme.INK") && dialog.contains("Theme.MUTED")
+                        && dialog.contains("Theme.BLUE_DEEP"));
+        check("统一弹窗设置卡片底/标题/正文/按钮",
+                dialog.contains("setBackgroundDrawable(cardBg(context))")
+                        && dialog.contains("android.R.id.message")
+                        && dialog.contains("AlertDialog.BUTTON_POSITIVE")
+                        && dialog.contains("AlertDialog.BUTTON_NEGATIVE"));
+        check("设置页确认弹窗走统一主题",
+                settings.contains("ThemeDialog.show(this, title, msg, ok);")
+                        && !settings.contains("new AlertDialog.Builder")
+                        && !ime.contains("AlertDialog"));
+
+        check("语音阻断 Toast 改短", !ime.contains("Toast.LENGTH_LONG")
+                && ime.contains("Toast.makeText(this, \"先在设置里给麦克风权限\", Toast.LENGTH_SHORT)")
+                && ime.contains("Toast.makeText(this, blocked, Toast.LENGTH_SHORT)"));
+        check("设置页无长时 Toast", !settings.contains("Toast.LENGTH_LONG"));
+
+        check("表情回车空查询无操作", EmojiData.enterCommit(null) == null
+                && EmojiData.enterCommit("") == null
+                && EmojiData.enterCommit("   ") == null);
+        java.util.List<String> emojiHits = EmojiData.search("笑");
+        check("表情回车有查询命中取第一条", !emojiHits.isEmpty()
+                && emojiHits.get(0).equals(EmojiData.enterCommit("笑")));
+        check("表情回车没命中无操作", EmojiData.enterCommit("zzzz不存在") == null);
+        String enterBody = slice(ime, "private void onEnter()", "private void onBackspace()");
+        check("表情回车走纯逻辑且空查询不直接提交",
+                enterBody.contains("EmojiData.enterCommit(emojiQuery.toString())")
+                        && !enterBody.contains("EmojiData.search(emojiQuery.toString())"));
+
+        eq("更新动作:进行中不重复", UpdateCheck.action(true, false, false, false), UpdateCheck.ACTION_NONE);
+        eq("更新动作:下载中优先不触发", UpdateCheck.action(false, true, true, true), UpdateCheck.ACTION_NONE);
+        eq("更新动作:已下好先安装", UpdateCheck.action(false, false, true, true), UpdateCheck.ACTION_INSTALL);
+        eq("更新动作:有新版先下载", UpdateCheck.action(false, false, false, true), UpdateCheck.ACTION_DOWNLOAD);
+        eq("更新动作:否则检查", UpdateCheck.action(false, false, false, false), UpdateCheck.ACTION_CHECK);
+        eq("更新按钮文案:下载中", UpdateCheck.actionLabel(UpdateCheck.ACTION_NONE, false, true, "1", "2"), "下载中…");
+        eq("更新按钮文案:检查中", UpdateCheck.actionLabel(UpdateCheck.ACTION_NONE, true, false, "1", "2"), "检查中…");
+        eq("更新按钮文案:安装", UpdateCheck.actionLabel(UpdateCheck.ACTION_INSTALL, false, false, "0.1.0", ""), "安装 v0.1.0");
+        eq("更新按钮文案:下载", UpdateCheck.actionLabel(UpdateCheck.ACTION_DOWNLOAD, false, false, "", "0.2.0"), "下载 v0.2.0");
+        eq("更新按钮文案:检查", UpdateCheck.actionLabel(UpdateCheck.ACTION_CHECK, false, false, "", ""), "检查更新");
+        check("更新状态静态跟随字段",
+                settings.contains("private static boolean updateChecking;")
+                        && settings.contains("private static boolean updateDownloading;")
+                        && settings.contains("private static UpdateCheck.Release pendingUpdate;")
+                        && settings.contains("private static UpdateCheck.Release readyUpdate;")
+                        && settings.contains("private static java.io.File readyUpdateApk;")
+                        && settings.contains("private static String updateStatusText = \"\";")
+                        && settings.contains("private static String pendingUpdateNotice = \"\";")
+                        && settings.contains("private static java.lang.ref.WeakReference<SettingsActivity> updateUi;"));
+        check("更新区按静态状态恢复",
+                slice(settings, "private void refreshAll()", "private String clipSyncText()").contains("applyUpdateUi();")
+                        && slice(settings, "protected void onResume()", "protected void onPause()").contains("updateUi = new java.lang.ref.WeakReference<>(this);")
+                        && slice(settings, "protected void onResume()", "protected void onPause()").contains("pendingUpdateNotice")
+                        && slice(settings, "protected void onPause()", "protected void onDestroy()").contains("updateUi = null;")
+                        && slice(settings, "protected void onDestroy()", "protected void onSaveInstanceState").contains("updateUi = null;"));
+        String updateBlock = slice(settings, "private void onUpdateButton()", "private void installUpdate");
+        check("更新按钮统一按状态走检查/下载/安装",
+                updateBlock.contains("UpdateCheck.action(updateChecking, updateDownloading,")
+                        && updateBlock.contains("UpdateCheck.ACTION_INSTALL")
+                        && updateBlock.contains("UpdateCheck.ACTION_DOWNLOAD")
+                        && updateBlock.contains("UpdateCheck.ACTION_CHECK")
+                        && slice(settings, "private void applyUpdateUi()", "private void onUpdateButton()").contains("UpdateCheck.actionLabel(")
+                        && !settings.contains("updateButton.setOnClickListener(v -> installUpdate"));
+        String checkBlock = slice(settings, "private void checkUpdate()", "private void downloadUpdate()");
+        String downloadBlock = slice(settings, "private void downloadUpdate()", "private void installUpdate");
+        check("更新检查/下载线程只改静态状态再通知当前页",
+                !checkBlock.contains("updateStatus.setText(")
+                        && !checkBlock.contains("updateButton.")
+                        && !downloadBlock.contains("updateStatus.setText(")
+                        && !downloadBlock.contains("updateButton.")
+                        && downloadBlock.contains("notifyUpdateUi();")
+                        && downloadBlock.contains("readyUpdateApk = dest;")
+                        && downloadBlock.contains("pendingUpdateNotice"));
+
+        check("主题提交后设置页立即换色并保留当前页",
+                slice(settings, "private void applyMaterialChoice", "private void applyThemeChoice").contains("recreate();")
+                        && slice(settings, "private void applyThemeChoice", "private void previewTheme").contains("recreate();")
+                        && slice(settings, "private void saveCustomTheme", "private void resetTheme").contains("recreate();")
+                        && slice(settings, "private void resetTheme", "private static int ccSafe").contains("recreate();")
+                        && settings.contains("protected void onSaveInstanceState(Bundle outState)")
+                        && settings.contains("outState.putInt(STATE_PAGE, settingPage);")
+                        && settings.contains("savedInstanceState.containsKey(STATE_PAGE)"));
+
+        check("翻译语言框受 81dp 恒高限制保持三槽均分",
+                TopBarLogic.TOPBAR_DP == 81
+                        && TopBarLogic.RIGHT_BTN_W_DP >= Theme.MIN_TOUCH_DP
+                        && 3 * Theme.MIN_TOUCH_DP > TopBarLogic.TOPBAR_DP
+                        && ime.contains("ViewGroup.LayoutParams.MATCH_PARENT, 0, 27f")
+                        && !ime.contains("ViewGroup.LayoutParams.MATCH_PARENT, 0, 40f"));
+
+        String top = src("src/com/wulaxy/xueqingime/TopBarLogic.java");
+        check("未使用遗留面板按钮已清理",
+                !ime.contains("private TextView panelButton")
+                        && !ime.contains("private TextView gridButton")
+                        && !ime.contains("private LinearLayout buttonRow("));
+        check("未使用导航栈遗留类已清理",
+                !top.contains("NavStack") && !top.contains("Snapshot")
+                        && !top.contains("PANEL_NONE")
+                        && !src("tools/TopBarSelfTest.java").contains("NavStack"));
+        check("LOGIC 记录本轮七项",
+                logic.contains("ThemeDialog") && logic.contains("enterCommit")
+                        && logic.contains("UpdateCheck.action/actionLabel")
+                        && logic.contains("recreate()")
+                        && logic.contains("LENGTH_SHORT")
+                        && logic.contains("panelButton")
+                        && logic.contains("120dp")
+                        && logic.contains("InsetDrawable"));
+        check("README/现状记录本轮补齐",
+                src("README.md").contains("ThemeDialog")
+                        && src("README.md").contains("更新检查与 APK 下载状态切出设置再回来仍保留")
+                        && src("docs/现状.md").contains("SNOW-13")
+                        && src("docs/现状.md").contains("ThemeDialog"));
 
         System.out.println("UICOHeRENCE_SELFTEST_OK");
     }

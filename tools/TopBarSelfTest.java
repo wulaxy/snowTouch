@@ -8,11 +8,6 @@ public class TopBarSelfTest {
         if (!cond) throw new AssertionError(msg);
     }
 
-    static TopBarLogic.Snapshot snap(int panel, float body) {
-        return new TopBarLogic.Snapshot(panel, body, false, "", 0,
-                false, false, "");
-    }
-
     public static void main(String[] args) {
         // 点击判定:小位移算点击,拖动跟手
         check(TopBarLogic.isHandleTap(0), "tap 0");
@@ -134,32 +129,6 @@ public class TopBarSelfTest {
         // 左对齐:两行首词左边缘同 x,贴左分割线(边距2+左侧64+线1)
         check(TopBarLogic.CONTENT_LEFT_X_DP == 67,
                 "content left x 67 both rows");
-
-        // 状态栈:逐步回退,同状态不重复压,栈空返回 null(收起)
-        TopBarLogic.NavStack nav = new TopBarLogic.NavStack();
-        check(nav.pop() == null, "empty pop null");
-        nav.push(snap(TopBarLogic.PANEL_NONE, def));
-        nav.push(snap(TopBarLogic.PANEL_EMOJI, def));
-        nav.push(snap(TopBarLogic.PANEL_EMOJI, def)); // 同状态去重
-        check(nav.size() == 2, "dedupe same state");
-        nav.push(new TopBarLogic.Snapshot(TopBarLogic.PANEL_NONE, def + 88,
-                true, "你好", 2, true, false, ""));
-        check(nav.size() == 3, "push translate state");
-        TopBarLogic.Snapshot s1 = nav.pop();
-        check(s1.translate && s1.translateSource.equals("你好")
-                && s1.translatePair == 2 && s1.translateDirLocked
-                && s1.translateTopLang == 0 && s1.translateBottomLang == 2
-                && s1.translateInputRow == 0
-                && s1.bodyDp == def + 88, "pop translate+pair+height");
-        // 双行槽位快照:上日下英焦点下行原样恢复
-        TopBarLogic.Snapshot slot = new TopBarLogic.Snapshot(
-                TopBarLogic.PANEL_NONE, def, true, "hello", -1, true,
-                2, 1, 1, false, "");
-        check(slot.translateTopLang == 2 && slot.translateBottomLang == 1
-                && slot.translateInputRow == 1, "translate slots snapshot");
-        check(nav.pop().panel == TopBarLogic.PANEL_EMOJI, "pop emoji");
-        check(nav.pop().panel == TopBarLogic.PANEL_NONE, "pop keyboard");
-        check(nav.pop() == null, "stack empty again");
 
         // 高度真统一:四档键盘高度 × 全部页面,默认总高像素一致;
         // 栏/结果区在 body 内挤压键盘区,stack+bar+results == body

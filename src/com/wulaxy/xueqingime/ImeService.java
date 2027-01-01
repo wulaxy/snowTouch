@@ -3771,41 +3771,6 @@ public class ImeService extends InputMethodService {
         return panel;
     }
 
-    private TextView gridButton(String label, View.OnClickListener click) {
-        return panelButton(label, false, click);
-    }
-
-    /** 面板按钮与键盘同一套键面:白键/动作蓝键,圆角 8dp、
-     *  间距 2x2.5dp、无描边,层次靠色阶(同 KeyView)。 */
-    private TextView panelButton(String label, boolean primary,
-                                 View.OnClickListener click) {
-        TextView t = new TextView(this);
-        t.setText(label);
-        t.setTextColor(primary ? ON_PRIMARY : INK);
-        t.setTextSize(14f);
-        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        t.setGravity(Gravity.CENTER);
-        t.setSingleLine(true);
-        t.setBackground(primary ? pressBg(BLUE, BLUE_DEEP, 8)
-                : pressBg(KEY_FACE, KEY_PRESSED, 8));
-        t.setElevation(dp(1)); // 同键盘键面极轻底影
-        t.setPadding(dp(4), dp(8), dp(4), dp(8));
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        p.setMargins(dp(2), dp(2.5f), dp(2), dp(2.5f));
-        t.setLayoutParams(p);
-        t.setOnClickListener(click);
-        return t;
-    }
-
-    private LinearLayout buttonRow(TextView... buttons) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(dp(7), dp(1), dp(7), dp(1));
-        for (TextView b : buttons) row.addView(b);
-        return row;
-    }
-
     private LinearLayout buildFuncPanel() {
         // 方块瓷砖网格:通用六项 3x2,剪贴板同步三项 3x1;
         // 图标在上、文字在下,开关/状态蓝字+下划线收进方块内(S2)
@@ -5689,8 +5654,9 @@ public class ImeService extends InputMethodService {
             if (composition.length() > 0 && !candidates.isEmpty()) {
                 pickCandidate(candidates.get(0)); // 组词先选首选进查询串
             } else {
-                java.util.List<String> r = EmojiData.search(emojiQuery.toString());
-                if (!r.isEmpty()) commitEmojiDirect(r.get(0));
+                // 空查询回车无操作,不误上屏最近/常用第一条
+                String pick = EmojiData.enterCommit(emojiQuery.toString());
+                if (pick != null) commitEmojiDirect(pick);
             }
             return;
         }
@@ -6753,7 +6719,7 @@ public class ImeService extends InputMethodService {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             CrashLog.event(this, "voice-start", "无麦克风权限");
-            Toast.makeText(this, "先在设置里给麦克风权限", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "先在设置里给麦克风权限", Toast.LENGTH_SHORT).show();
             openSettings(SettingsActivity.PAGE_ENABLE);
             return;
         }
@@ -6771,7 +6737,7 @@ public class ImeService extends InputMethodService {
                     + " enhanced=" + enhancedReady
                     + " stream=" + streamReady
                     + " streamingAllowed=" + streamingAllowed);
-            Toast.makeText(this, blocked, Toast.LENGTH_LONG).show();
+            Toast.makeText(this, blocked, Toast.LENGTH_SHORT).show();
             openSettings(SettingsActivity.PAGE_VOICE);
             return;
         }

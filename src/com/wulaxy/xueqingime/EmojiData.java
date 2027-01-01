@@ -202,6 +202,16 @@ public final class EmojiData {
     };
 
     /**
+     * 表情搜索按回车:空查询/空白查询不操作(不误上屏最近表情),
+     * 非空查询且命中才返回第一条,没命中返回 null。
+     */
+    public static String enterCommit(String query) {
+        if (query == null || query.trim().isEmpty()) return null;
+        java.util.List<String> r = search(query);
+        return r.isEmpty() ? null : r.get(0);
+    }
+
+    /**
      * 按中文关键词搜 emoji:具体关键词命中优先,其次类目词整类,
      * 结果去重、最多 96 个。空查询返回空。
      */

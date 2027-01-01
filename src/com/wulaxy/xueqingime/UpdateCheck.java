@@ -44,6 +44,35 @@ public final class UpdateCheck {
 
     private UpdateCheck() {}
 
+    /** 更新按钮动作:进行中不重复触发;已下好先安装;有新版先下载;否则检查。 */
+    public static final int ACTION_NONE = 0;
+    public static final int ACTION_CHECK = 1;
+    public static final int ACTION_DOWNLOAD = 2;
+    public static final int ACTION_INSTALL = 3;
+
+    public static int action(boolean checking, boolean downloading,
+                             boolean ready, boolean pending) {
+        if (checking || downloading) return ACTION_NONE;
+        if (ready) return ACTION_INSTALL;
+        if (pending) return ACTION_DOWNLOAD;
+        return ACTION_CHECK;
+    }
+
+    /** 更新按钮文案:进行中显示状态;已下好显示安装;有新版显示下载;否则检查。 */
+    public static String actionLabel(int action, boolean checking,
+                                     boolean downloading, String readyVersion,
+                                     String pendingVersion) {
+        if (downloading) return "下载中…";
+        if (checking) return "检查中…";
+        if (action == ACTION_INSTALL) {
+            return "安装 v" + (readyVersion == null ? "" : readyVersion);
+        }
+        if (action == ACTION_DOWNLOAD) {
+            return "下载 v" + (pendingVersion == null ? "" : pendingVersion);
+        }
+        return "检查更新";
+    }
+
     // 连接 15s/读 20s,与旧 HttpURLConnection 一致。
     private static final OkHttpClient HTTP = Net.client(15000, 20000);
     // 网页跳转要自己看 Location,不能让 OkHttp 跟过去。

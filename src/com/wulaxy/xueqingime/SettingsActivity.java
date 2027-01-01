@@ -2,7 +2,6 @@ package com.wulaxy.xueqingime;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
@@ -100,6 +99,7 @@ public class SettingsActivity extends Activity {
     private static final int REQ_IMPORT = 11;
     /** 带目标页打开设置(键盘四宫格/语音提示跳对应分类)。 */
     public static final String EXTRA_PAGE = "setting_page";
+    private static final String STATE_PAGE = "setting_page_state";
     public static final int PAGE_ENABLE = 0;
     public static final int PAGE_KEYBOARD = 1;
     public static final int PAGE_INPUT = 2;
@@ -186,8 +186,17 @@ public class SettingsActivity extends Activity {
     private EditText hfMirrorField;
     private EditText githubProxyField;
     private TextView sourceStatus;
-    private UpdateCheck.Release pendingUpdate;
-    private boolean updateBusy;
+    // static:切出设置重进是新 Activity,更新检查/下载线程还在跑;
+    // 状态放静态,回来按当前设置页恢复按钮/进度/提示。
+    private static boolean updateChecking;
+    private static boolean updateDownloading;
+    private static UpdateCheck.Release pendingUpdate;
+    private static UpdateCheck.Release readyUpdate;
+    private static java.io.File readyUpdateApk;
+    private static String updateStatusText = "";
+    private static int updateStatusTone; // 0=SUB 1=BLUE_DEEP 2=WARN
+    private static String pendingUpdateNotice = "";
+    private static java.lang.ref.WeakReference<SettingsActivity> updateUi;
     // 分类点击切页:左栏分类 + 右侧单页,不再一长页下滑
     private LinearLayout settingRail;
     private FrameLayout settingPageBox;
@@ -944,8 +953,7 @@ public class SettingsActivity extends Activity {
         // ---------- 关于 ----------
         LinearLayout about = section(root, "关于");
         fold(about, "更新", true);
-        updateStatus = note(about, "当前 " + versionName()
-                + "。检查更新只在你点的时候查 GitHub,不自动弹窗。");
+        updateStatus = note(about, defaultUpdateStatusText());
         updateButton = button("检查更新", true, v -> onUpdateButton());
         buttonRow(about, updateButton);
         note(about, "下载源(可选):留空用官方源,只接受 https://,不会自动改源;"
@@ -968,7 +976,10 @@ public class SettingsActivity extends Activity {
         note(about, "开源组件:sherpa-onnx(Apache-2.0)、Paraformer-zh、"
                 + "pinyin-data(MIT)、jieba 词频(MIT)、OpenCC 简繁表(Apache-2.0)。");
 
-        int initialPage = getIntent() == null ? 0
+        int initialPage = savedInstanceState != null
+                && savedInstanceState.containsKey(STATE_PAGE)
+                ? savedInstanceState.getInt(STATE_PAGE)
+                : getIntent() == null ? 0
                 : getIntent().getIntExtra(EXTRA_PAGE, 0);
         selectSettingPage(Math.max(0,
                 Math.min(settingPages.size() - 1, initialPage)));
@@ -1009,11 +1020,17 @@ public class SettingsActivity extends Activity {
     protected void onResume() {
         super.onResume();
         downloadUi = new java.lang.ref.WeakReference<>(this);
+        updateUi = new java.lang.ref.WeakReference<>(this);
         refreshAll();
         if (!pendingDownloadKind.isEmpty()) {
             String kind = pendingDownloadKind;
             pendingDownloadKind = "";
             handleDownloadDone(kind);
+        }
+        if (!pendingUpdateNotice.isEmpty()) {
+            String notice = pendingUpdateNotice;
+            pendingUpdateNotice = "";
+            toast(notice);
         }
     }
 
@@ -1021,6 +1038,9 @@ public class SettingsActivity extends Activity {
     protected void onPause() {
         if (downloadUi != null && downloadUi.get() == this) {
             downloadUi = null;
+        }
+        if (updateUi != null && updateUi.get() == this) {
+            updateUi = null;
         }
         super.onPause();
     }
@@ -1030,7 +1050,16 @@ public class SettingsActivity extends Activity {
         if (downloadUi != null && downloadUi.get() == this) {
             downloadUi = null;
         }
+        if (updateUi != null && updateUi.get() == this) {
+            updateUi = null;
+        }
         super.onDestroy();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt(STATE_PAGE, settingPage);
     }
 
     @Override
@@ -1061,6 +1090,7 @@ public class SettingsActivity extends Activity {
         refreshCrash();
         refreshHeaderStatus();
         refreshSyncStatus();
+        applyUpdateUi();
     }
 
     /** 设置页同步状态:上次成功同步时间 + 待上传数量。 */
@@ -1132,12 +1162,7 @@ public class SettingsActivity extends Activity {
     }
 
     private void confirm(String title, String msg, Runnable ok) {
-        new AlertDialog.Builder(this)
-                .setTitle(title)
-                .setMessage(msg)
-                .setPositiveButton("确定", (d, w) -> ok.run())
-                .setNegativeButton("取消", null)
-                .show();
+        ThemeDialog.show(this, title, msg, ok);
     }
 
     /** 启用三行状态:已启用/当前输入法/麦克风,一眼可辨。 */
@@ -1880,99 +1905,172 @@ public class SettingsActivity extends Activity {
 
     // ---------- 检查更新:手动查 GitHub Release,不自动弹窗 ----------
 
+    private String defaultUpdateStatusText() {
+        return "当前 " + versionName()
+                + "。检查更新只在你点的时候查 GitHub,不自动弹窗。";
+    }
+
+    private static boolean updateUiAlive(SettingsActivity ui) {
+        return ui != null && !ui.isFinishing() && !ui.isDestroyed();
+    }
+
+    private static SettingsActivity currentUpdateUi() {
+        SettingsActivity ui = updateUi == null ? null : updateUi.get();
+        return updateUiAlive(ui) ? ui : null;
+    }
+
+    /** 更新检查/下载状态变化后刷新当前在前的设置页,不在前台则等回来恢复。 */
+    private static void notifyUpdateUi() {
+        SettingsActivity ui = currentUpdateUi();
+        if (ui != null) ui.applyUpdateUi();
+    }
+
+    /** 按静态状态恢复更新区按钮与提示(切出再回来也一致)。 */
+    private void applyUpdateUi() {
+        if (updateStatus == null || updateButton == null) return;
+        boolean ready = readyUpdate != null && readyUpdateApk != null
+                && readyUpdateApk.exists();
+        String text = updateStatusText == null || updateStatusText.isEmpty()
+                ? defaultUpdateStatusText() : updateStatusText;
+        updateStatus.setText(text);
+        updateStatus.setTextColor(updateStatusTone == 1 ? BLUE_DEEP
+                : updateStatusTone == 2 ? WARN : SUB);
+        updateButton.setEnabled(!updateChecking && !updateDownloading);
+        int action = UpdateCheck.action(updateChecking, updateDownloading,
+                ready, pendingUpdate != null);
+        String readyVer = readyUpdate == null ? "" : readyUpdate.version;
+        String pendingVer = pendingUpdate == null ? "" : pendingUpdate.version;
+        updateButton.setText(UpdateCheck.actionLabel(action,
+                updateChecking, updateDownloading, readyVer, pendingVer));
+    }
+
     private void onUpdateButton() {
-        if (updateBusy) return;
-        if (pendingUpdate != null) downloadUpdate();
-        else checkUpdate();
+        boolean ready = readyUpdate != null && readyUpdateApk != null
+                && readyUpdateApk.exists();
+        int action = UpdateCheck.action(updateChecking, updateDownloading,
+                ready, pendingUpdate != null);
+        if (action == UpdateCheck.ACTION_INSTALL) {
+            installUpdate(readyUpdateApk);
+        } else if (action == UpdateCheck.ACTION_DOWNLOAD) {
+            downloadUpdate();
+        } else if (action == UpdateCheck.ACTION_CHECK) {
+            checkUpdate();
+        }
     }
 
     private void checkUpdate() {
-        updateBusy = true;
-        updateButton.setEnabled(false);
-        updateStatus.setText("正在查 GitHub 最新版…");
+        if (updateChecking || updateDownloading) return;
+        updateChecking = true;
+        updateStatusText = "正在查 GitHub 最新版…";
+        updateStatusTone = 0;
+        notifyUpdateUi();
         String current = UpdateCheck.stripV(versionName());
         new Thread(() -> {
             try {
                 UpdateCheck.Release r = UpdateCheck.fetchLatest();
                 main.post(() -> {
-                    updateBusy = false;
-                    updateButton.setEnabled(true);
+                    updateChecking = false;
                     if (UpdateCheck.isNewer(r.version, current)) {
                         if (r.apkUrl.isEmpty()) {
-                            updateStatus.setText("有新版 v" + r.version
-                                    + ",但 Release 里没放 APK,去 GitHub 看看。");
-                            return;
+                            updateStatusText = "有新版 v" + r.version
+                                    + ",但 Release 里没放 APK,去 GitHub 看看。";
+                            updateStatusTone = 0;
+                            if (currentUpdateUi() == null) {
+                                pendingUpdateNotice = "发现新版 v" + r.version;
+                            }
+                        } else {
+                            pendingUpdate = r;
+                            readyUpdate = null;
+                            readyUpdateApk = null;
+                            updateStatusText = "有新版 v" + r.version + "(当前 v"
+                                    + current + ")"
+                                    + (r.apkSize > 0 ? String.format(Locale.CHINA,
+                                            " · %.0fMB", r.apkSize / 1048576.0) : "")
+                                    + "。下载断点续传,下完你点安装,不静默装。";
+                            updateStatusTone = 1;
+                            if (currentUpdateUi() == null) {
+                                pendingUpdateNotice = "发现新版 v" + r.version;
+                            }
                         }
-                        pendingUpdate = r;
-                        updateStatus.setText("有新版 v" + r.version + "(当前 v"
-                                + current + ")"
-                                + (r.apkSize > 0 ? String.format(Locale.CHINA,
-                                        " · %.0fMB", r.apkSize / 1048576.0) : "")
-                                + "。下载断点续传,下完你点安装,不静默装。");
-                        updateStatus.setTextColor(BLUE_DEEP);
-                        updateButton.setText("下载 v" + r.version);
                     } else {
                         pendingUpdate = null;
-                        updateStatus.setText("已是最新版 v" + current + "。");
-                        updateStatus.setTextColor(SUB);
-                        updateButton.setText("检查更新");
+                        updateStatusText = "已是最新版 v" + current + "。";
+                        updateStatusTone = 0;
                     }
+                    notifyUpdateUi();
                 });
             } catch (Exception e) {
                 main.post(() -> {
-                    updateBusy = false;
-                    updateButton.setEnabled(true);
-                    updateStatus.setText("检查失败:" + e.getMessage());
-                    updateStatus.setTextColor(WARN);
+                    updateChecking = false;
+                    updateStatusText = "检查失败:" + e.getMessage();
+                    updateStatusTone = 2;
+                    if (currentUpdateUi() == null) {
+                        pendingUpdateNotice = "检查更新失败:" + e.getMessage();
+                    }
+                    notifyUpdateUi();
                 });
             }
         }, "update-check").start();
     }
 
     private void downloadUpdate() {
+        if (updateDownloading || updateChecking) return;
         UpdateCheck.Release r = pendingUpdate;
         if (r == null) return;
-        updateBusy = true;
-        updateButton.setEnabled(false);
+        updateDownloading = true;
         java.io.File dir = new java.io.File(getFilesDir(), "update");
         //noinspection ResultOfMethodCallIgnored
         dir.mkdirs();
         java.io.File dest = new java.io.File(dir, r.apkName);
         long part = ModelDownload.partSize(dest);
-        updateStatus.setText(part > 0 ? "继续下载…" : "开始下载…");
+        updateStatusText = part > 0 ? "继续下载…" : "开始下载…";
+        updateStatusTone = 0;
+        notifyUpdateUi();
         final String apkUrl = Prefs.downloadUrl(this, r.apkUrl);
         new Thread(() -> {
             try {
                 ModelDownload.download(apkUrl, dest, "更新包",
                         r.apkSize, r.apkSha256, false, (what, done, total) ->
-                                main.post(() -> updateStatus.setText(total > 0
-                                        ? String.format(Locale.CHINA,
-                                                "下载更新包 %.0f%%(%.0f/%.0fMB)",
-                                                done * 100.0 / total,
-                                                done / 1048576.0,
-                                                total / 1048576.0)
-                                        : "下载更新包 " + (done / 1048576) + "MB")));
+                                main.post(() -> {
+                                    if (!updateDownloading) return;
+                                    updateStatusText = total > 0
+                                            ? String.format(Locale.CHINA,
+                                                    "下载更新包 %.0f%%(%.0f/%.0fMB)",
+                                                    done * 100.0 / total,
+                                                    done / 1048576.0,
+                                                    total / 1048576.0)
+                                            : "下载更新包 "
+                                                    + (done / 1048576) + "MB";
+                                    updateStatusTone = 0;
+                                    notifyUpdateUi();
+                                }));
                 main.post(() -> {
-                    updateBusy = false;
-                    updateButton.setEnabled(true);
-                    updateButton.setText("安装 v" + r.version);
-                    updateStatus.setText("v" + r.version + " 下好了"
+                    updateDownloading = false;
+                    readyUpdate = r;
+                    readyUpdateApk = dest;
+                    pendingUpdate = null;
+                    updateStatusText = "v" + r.version + " 下好了"
                             + (r.apkSha256.isEmpty() ? "" : "(SHA-256 已校验)")
-                            + ",点「安装」覆盖升级,数据不丢。");
-                    updateStatus.setTextColor(BLUE_DEEP);
-                    // 下一次点按钮直接安装,不再重下
-                    updateButton.setOnClickListener(v -> installUpdate(dest));
+                            + ",点「安装」覆盖升级,数据不丢。";
+                    updateStatusTone = 1;
+                    if (currentUpdateUi() == null) {
+                        pendingUpdateNotice = "v" + r.version + " 更新包下载完成";
+                    }
+                    notifyUpdateUi();
                 });
             } catch (Exception e) {
                 main.post(() -> {
-                    updateBusy = false;
-                    updateButton.setEnabled(true);
+                    updateDownloading = false;
                     long p = ModelDownload.partSize(dest);
-                    updateStatus.setText("下载失败:" + e.getMessage()
+                    updateStatusText = "下载失败:" + e.getMessage()
                             + (p > 0 ? String.format(Locale.CHINA,
                                     "。已保留 %.0fMB,再点「下载」接着下",
-                                    p / 1048576.0) : ""));
-                    updateStatus.setTextColor(WARN);
+                                    p / 1048576.0) : "");
+                    updateStatusTone = 2;
+                    if (currentUpdateUi() == null) {
+                        pendingUpdateNotice = "更新包下载失败:" + e.getMessage();
+                    }
+                    notifyUpdateUi();
                 });
             }
         }, "update-download").start();
@@ -2565,6 +2663,7 @@ public class SettingsActivity extends Activity {
             themeMaterialPicker.refreshColors();
         }
         refreshThemeUi(tid);
+        recreate(); // 主题/材质落盘后整页立即换色,保留当前一级页
     }
 
     /** 滑动/点选主题:预览先变,松手/点选才保存。 */
@@ -2580,6 +2679,7 @@ public class SettingsActivity extends Activity {
             Theme.setCurrent(Theme.applyMaterial(Theme.preset(id), mid));
         }
         refreshThemeUi(id);
+        recreate(); // 主题落盘后整页立即换色,保留当前一级页
     }
 
     private void previewTheme(int index) {
@@ -2634,6 +2734,7 @@ public class SettingsActivity extends Activity {
         Prefs.setThemeId(this, Theme.PRESET_CUSTOM);
         Theme.setCurrent(Theme.applyMaterial(p, mid));
         refreshThemeUi(Theme.PRESET_CUSTOM);
+        recreate(); // 自定义主题落盘后整页立即换色,保留当前一级页
     }
 
     private void resetTheme() {
@@ -2658,6 +2759,7 @@ public class SettingsActivity extends Activity {
             }
         }
         refreshThemeUi(Theme.PRESET_BLUE);
+        recreate(); // 恢复默认后整页立即换色,保留当前一级页
     }
 
     private static int ccSafe(int v) {
