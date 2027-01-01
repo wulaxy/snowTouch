@@ -155,9 +155,9 @@ public class VoiceEngine {
                 progress.onProgress("增强模型", Prefs.FUN_TOTAL, Prefs.FUN_TOTAL);
             }
         } else for (int i = 0; i < Prefs.FUN_FILES.length; i++) {
-            ModelDownload.download(Prefs.FUN_BASE + Prefs.FUN_FILES[i],
+            ModelDownload.download(Prefs.funBase(ctx) + Prefs.FUN_FILES[i],
                     Prefs.funFile(ctx, i), "增强" + names[i],
-                    Prefs.FUN_SIZES[i], force, pr);
+                    Prefs.FUN_SIZES[i], Prefs.FUN_SHA256[i], force, pr);
             base[0] += Prefs.FUN_SIZES[i];
         }
         // 六件全下满才写标记,就绪判定不只靠精确大小
@@ -176,11 +176,11 @@ public class VoiceEngine {
         long[] base = {0};
         long total = Prefs.TOKENS_SIZE + Prefs.MODEL_SIZE;
         ModelDownload.Progress p = cumulative(progress, base, total);
-        ModelDownload.download(Prefs.TOKENS_URL, Prefs.tokensFile(ctx),
-                "tokens", Prefs.TOKENS_SIZE, force, p);
+        ModelDownload.download(Prefs.tokensUrl(ctx), Prefs.tokensFile(ctx),
+                "tokens", Prefs.TOKENS_SIZE, Prefs.TOKENS_SHA256, force, p);
         base[0] += Prefs.TOKENS_SIZE;
-        ModelDownload.download(Prefs.MODEL_URL, Prefs.modelFile(ctx),
-                "基础模型", Prefs.MODEL_SIZE, force, p);
+        ModelDownload.download(Prefs.modelUrl(ctx), Prefs.modelFile(ctx),
+                "基础模型", Prefs.MODEL_SIZE, Prefs.MODEL_SHA256, force, p);
         Prefs.modelGeneration++;
         release();
     }
@@ -189,8 +189,8 @@ public class VoiceEngine {
     public void downloadVad(Progress progress, boolean force) throws IOException {
         File dir = Prefs.modelDir(ctx);
         if (!dir.exists() && !dir.mkdirs()) throw new IOException("建模型目录失败");
-        ModelDownload.download(Prefs.VAD_URL, Prefs.vadFile(ctx),
-                "VAD", Prefs.VAD_SIZE, force,
+        ModelDownload.download(Prefs.vadUrl(ctx), Prefs.vadFile(ctx),
+                "VAD", Prefs.VAD_SIZE, Prefs.VAD_SHA256, force,
                 progress == null ? null
                         : (what, done, total) -> progress.onProgress(what, done, total));
         Prefs.modelGeneration++;
@@ -201,8 +201,8 @@ public class VoiceEngine {
     public void downloadPunct(Progress progress, boolean force) throws IOException {
         File dir = Prefs.modelDir(ctx);
         if (!dir.exists() && !dir.mkdirs()) throw new IOException("建模型目录失败");
-        ModelDownload.download(Prefs.PUNCT_URL, Prefs.punctFile(ctx),
-                "本地标点", Prefs.PUNCT_SIZE, force,
+        ModelDownload.download(Prefs.punctUrl(ctx), Prefs.punctFile(ctx),
+                "本地标点", Prefs.PUNCT_SIZE, Prefs.PUNCT_SHA256, force,
                 progress == null ? null
                         : (what, done, total) -> progress.onProgress(what, done, total));
         Prefs.modelGeneration++;

@@ -2,6 +2,7 @@
 # 一键跑全部自测(tools/*Test.java):全源码编译 + 逐个运行 + 汇总。
 # 网络类自测用本地 mock 服务器,不联网;只有首次下 OkHttp 依赖 jar
 # 需要网络(版本与 build.gradle 保持一致,改那边记得改这里)。
+# Windows 原生环境用 tools/run_selftests.ps1(同一套逻辑,不依赖符号链接)。
 set -uo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
