@@ -18,9 +18,9 @@ public class DocsSyncSelfTest {
         for (String line : settings.split("\n")) {
             if (line.trim().startsWith("fold(")) folds++;
         }
-        check("设置页实际 24 组二级折叠", folds == 24);
+        check("设置页实际 25 组二级折叠", folds == 25);
         String logic = src("docs/LOGIC.md");
-        check("LOGIC 写 24 组", logic.contains("24 组"));
+        check("LOGIC 写 24 组", logic.contains("25 组"));
         check("LOGIC 记录剪贴板门控/翻译确认/下载边界",
                 logic.contains("敏感内容门控")
                         && logic.contains("文本将发往第三方")

@@ -107,12 +107,16 @@ public class SettingsActivity extends Activity {
     private TextView voiceComboStatus;
     private TextView basicTierValue;
     private TextView enhancedTierValue;
+    private TextView streamTierValue;
     private TextView modelStatus;
     private Button modelButton;
     private Button modelDeleteButton;
     private TextView funStatus;
     private Button funButton;
     private Button funDeleteButton;
+    private TextView streamStatus;
+    private Button streamButton;
+    private Button streamDeleteButton;
     private TextView vadStatus;
     private Button vadButton;
     private Button vadDeleteButton;
@@ -435,7 +439,7 @@ public class SettingsActivity extends Activity {
         note(dictSec, "越靠前越优先;关掉只影响这类专有词。");
 
         // ---------- 语音:按位置定义组合,每槽一个容器 ----------
-        // 槽位固定:识别模型(二选一) -> VAD 切段(共享) -> 标点。
+        // 槽位固定:识别模型(基础/增强/流式三选一) -> VAD 切段/拒识 -> 标点。
         // 每件单独下载/删除,不再把 VAD/标点捆进识别模型包里;
         // 切换识别模型先确认,点一下不直接生效。
         LinearLayout voiceSec = section(root, "语音");
@@ -467,17 +471,22 @@ public class SettingsActivity extends Activity {
                         "只删 Paraformer 识别模型,不动 VAD 和本地标点。"
                                 + "重新下载约 232MB。"
                                 + (Prefs.voiceTier(this) == VoiceTier.BASIC
-                                        && Prefs.funReady(this)
-                                        ? "删后自动切到已就绪的增强模型。"
+                                        && (Prefs.funReady(this)
+                                                || Prefs.streamReady(this))
+                                        ? "删后自动切到已就绪的离线/流式模型。"
                                         : ""),
                         () -> {
                             boolean a = Prefs.modelFile(this).delete();
                             boolean b = Prefs.tokensFile(this).delete();
                             Prefs.modelGeneration++;
-                            if (Prefs.voiceTier(this) == VoiceTier.BASIC
-                                    && Prefs.funReady(this)) {
-                                Prefs.setVoiceTier(this, VoiceTier.ENHANCED);
-                                VoiceEngine.onModelSwitched();
+                            if (Prefs.voiceTier(this) == VoiceTier.BASIC) {
+                                if (Prefs.funReady(this)) {
+                                    Prefs.setVoiceTier(this, VoiceTier.ENHANCED);
+                                    VoiceEngine.onModelSwitched();
+                                } else if (Prefs.streamReady(this)) {
+                                    Prefs.setVoiceTier(this, VoiceTier.STREAM);
+                                    VoiceEngine.onModelSwitched();
+                                }
                             }
                             refreshModelStatus();
                             toast(a || b ? "基础模型已删除" : "没有可删的基础模型");
@@ -496,7 +505,7 @@ public class SettingsActivity extends Activity {
         funDeleteButton = button("删除增强模型", false, v ->
                 confirm("删除增强模型?",
                         "只删 Fun-ASR-Nano 识别模型,不动基础模型、VAD 和本地标点。"
-                                + "删后自动切回基础模型,重新下载约 963MB。",
+                                + "删后自动切回已就绪的离线/流式模型,重新下载约 963MB。",
                         () -> {
                             long n = Prefs.deleteFunModel(this);
                             VoiceEngine.onModelSwitched();
@@ -506,6 +515,27 @@ public class SettingsActivity extends Activity {
         funDeleteButton.setTextColor(DANGER);
         buttonRow(voiceSec, funButton, funDeleteButton);
         note(voiceSec, "更智能:方言/中英混说/自带标点,出字稍慢。");
+
+        fold(voiceSec, "识别模型 · 流式 Paraformer",
+                Prefs.voiceTier(this) == VoiceTier.STREAM);
+        streamTierValue = actionRow(voiceSec, "使用流式模型",
+                v -> confirmVoiceTier(VoiceTier.STREAM));
+        divider(voiceSec);
+        streamStatus = note(voiceSec, "");
+        streamButton = button("", true, v -> downloadComponent("stream"));
+        streamDeleteButton = button("删除流式模型", false, v ->
+                confirm("删除流式模型?",
+                        "只删流式 Paraformer 模型,不动基础/增强模型、VAD 和本地标点。"
+                                + "删后自动切回已就绪的离线模型,重新下载约 226MB。",
+                        () -> {
+                            long n = Prefs.deleteStreamModel(this);
+                            VoiceEngine.onModelSwitched();
+                            refreshModelStatus();
+                            toast(n > 0 ? "流式模型已删除" : "没有可删的流式模型");
+                        }));
+        streamDeleteButton.setTextColor(DANGER);
+        buttonRow(voiceSec, streamButton, streamDeleteButton);
+        note(voiceSec, "边说边出字,松手用同一流定稿;普通话/中英混说,标点靠本地标点组件。");
 
         fold(voiceSec, "VAD 切段 · Silero", false);
         vadStatus = note(voiceSec, "");
@@ -522,7 +552,7 @@ public class SettingsActivity extends Activity {
                         }));
         vadDeleteButton.setTextColor(DANGER);
         buttonRow(voiceSec, vadButton, vadDeleteButton);
-        note(voiceSec, "两档共享:裁掉首尾静音、按停顿切段。没下载时用能量 VAD 兜底。");
+        note(voiceSec, "三档共享:离线档切段,流式档做拒识守卫;没下载时用能量 VAD 兜底。");
 
         fold(voiceSec, "本地标点 · 基础档用", false);
         punctStatus = note(voiceSec, "");
@@ -540,7 +570,7 @@ public class SettingsActivity extends Activity {
                         }));
         punctDeleteButton.setTextColor(DANGER);
         buttonRow(voiceSec, punctButton, punctDeleteButton);
-        note(voiceSec, "只给基础 Paraformer 断句加标点;增强 Fun-ASR-Nano 自带标点,不叠这一件。");
+        note(voiceSec, "只给基础/流式 Paraformer 断句加标点;增强 Fun-ASR-Nano 自带标点,不叠这一件。");
 
         fold(voiceSec, "下载残文件", false);
         modelPartStatus = note(voiceSec, "");
@@ -1215,11 +1245,18 @@ public class SettingsActivity extends Activity {
         if (Prefs.voiceTier(this) == tier) {
             return;
         }
-        boolean ready = tier == VoiceTier.ENHANCED
-                ? Prefs.funReady(this) : Prefs.modelReady(this);
-        String combo = tier == VoiceTier.ENHANCED
-                ? "组合变为:增强 Fun-ASR-Nano + VAD 切段 + 自带标点。"
-                : "组合变为:基础 Paraformer + VAD 切段 + 本地标点。";
+        boolean ready;
+        String combo;
+        if (tier == VoiceTier.ENHANCED) {
+            ready = Prefs.funReady(this);
+            combo = "组合变为:增强 Fun-ASR-Nano + VAD 切段 + 自带标点。";
+        } else if (tier == VoiceTier.STREAM) {
+            ready = Prefs.streamReady(this);
+            combo = "组合变为:流式 Paraformer + 流式解码 + 本地标点。";
+        } else {
+            ready = Prefs.modelReady(this);
+            combo = "组合变为:基础 Paraformer + VAD 切段 + 本地标点。";
+        }
         confirm("切换到" + VoiceTier.label(tier) + "模型?",
                 VoiceTier.desc(tier) + "。" + combo
                         + (ready ? "模型已就绪,确定后立即生效。"
@@ -1241,17 +1278,28 @@ public class SettingsActivity extends Activity {
         int tier = Prefs.voiceTier(this);
         boolean basicOk = Prefs.modelReady(this);
         boolean funOk = Prefs.funReady(this);
+        boolean streamOk = Prefs.streamReady(this);
         boolean vadOk = Prefs.vadReady(this);
         boolean punctOk = Prefs.punctReady(this);
         if (voiceComboStatus != null) {
-            String recognizer = tier == VoiceTier.ENHANCED
-                    ? "增强 Fun-ASR-Nano" + (funOk ? "" : "(未就绪)")
-                    : "基础 Paraformer" + (basicOk ? "" : "(未就绪)");
-            String punct = tier == VoiceTier.ENHANCED
-                    ? "自带标点"
-                    : punctOk ? "本地标点" : "本地标点(未下载,不加标点)";
+            String recognizer;
+            String punct;
+            String segment;
+            if (tier == VoiceTier.ENHANCED) {
+                recognizer = "增强 Fun-ASR-Nano" + (funOk ? "" : "(未就绪)");
+                punct = "自带标点";
+                segment = vadOk ? "Silero VAD" : "能量 VAD(Silero 未下载)";
+            } else if (tier == VoiceTier.STREAM) {
+                recognizer = "流式 Paraformer" + (streamOk ? "" : "(未就绪)");
+                punct = punctOk ? "本地标点" : "本地标点(未下载,不加标点)";
+                segment = "流式解码(松手同一流收尾)";
+            } else {
+                recognizer = "基础 Paraformer" + (basicOk ? "" : "(未就绪)");
+                punct = punctOk ? "本地标点" : "本地标点(未下载,不加标点)";
+                segment = vadOk ? "Silero VAD" : "能量 VAD(Silero 未下载)";
+            }
             voiceComboStatus.setText("识别:" + recognizer
-                    + "\n切段:" + (vadOk ? "Silero VAD" : "能量 VAD(Silero 未下载)")
+                    + "\n切段:" + segment
                     + "\n标点:" + punct);
             voiceComboStatus.setTextColor(
                     Prefs.voiceReady(this) ? BLUE_DEEP : WARN);
@@ -1266,6 +1314,11 @@ public class SettingsActivity extends Activity {
                     tier == VoiceTier.ENHANCED ? "使用中" : "切换");
             enhancedTierValue.setTextColor(
                     tier == VoiceTier.ENHANCED ? BLUE_DEEP : SUB);
+        }
+        if (streamTierValue != null) {
+            streamTierValue.setText(tier == VoiceTier.STREAM ? "使用中" : "切换");
+            streamTierValue.setTextColor(
+                    tier == VoiceTier.STREAM ? BLUE_DEEP : SUB);
         }
 
         long basicPart = ModelDownload.partSize(Prefs.modelFile(this))
@@ -1304,6 +1357,26 @@ public class SettingsActivity extends Activity {
             funButton.setText("下载增强模型");
         }
         funDeleteButton.setVisibility(funGot > 0 ? View.VISIBLE : View.GONE);
+
+        long streamGot = Prefs.streamDownloaded(this);
+        if (streamStatus != null) {
+            if (streamOk) {
+                streamStatus.setText("已就绪 · " + mb(Prefs.STREAM_TOTAL));
+                streamStatus.setTextColor(BLUE_DEEP);
+                streamButton.setText("重新下载");
+            } else if (streamGot > 0) {
+                streamStatus.setText("没下完 · 已下 " + mb(streamGot) + "/"
+                        + mb(Prefs.STREAM_TOTAL) + ",点继续下载接着下");
+                streamStatus.setTextColor(WARN);
+                streamButton.setText("继续下载");
+            } else {
+                streamStatus.setText("未下载 · 约 226MB,流式边说边出字");
+                streamStatus.setTextColor(WARN);
+                streamButton.setText("下载流式模型");
+            }
+            streamDeleteButton.setVisibility(
+                    streamGot > 0 ? View.VISIBLE : View.GONE);
+        }
 
         if (vadStatus != null) {
             long vadPart = ModelDownload.partSize(Prefs.vadFile(this));
@@ -1346,6 +1419,8 @@ public class SettingsActivity extends Activity {
         modelDeleteButton.setEnabled(!downloading);
         funButton.setEnabled(!downloading);
         funDeleteButton.setEnabled(!downloading);
+        if (streamButton != null) streamButton.setEnabled(!downloading);
+        if (streamDeleteButton != null) streamDeleteButton.setEnabled(!downloading);
         if (vadButton != null) vadButton.setEnabled(!downloading);
         if (vadDeleteButton != null) vadDeleteButton.setEnabled(!downloading);
         if (punctButton != null) punctButton.setEnabled(!downloading);
@@ -1366,6 +1441,7 @@ public class SettingsActivity extends Activity {
         switch (kind) {
             case "basic": return modelStatus;
             case "enhanced": return funStatus;
+            case "stream": return streamStatus;
             case "vad": return vadStatus;
             case "punct": return punctStatus;
             default: return null;
@@ -1376,6 +1452,7 @@ public class SettingsActivity extends Activity {
         switch (kind) {
             case "basic": return "基础模型";
             case "enhanced": return "增强模型";
+            case "stream": return "流式模型";
             case "vad": return "VAD";
             case "punct": return "本地标点";
             default: return "组件";
@@ -1395,6 +1472,9 @@ public class SettingsActivity extends Activity {
                 break;
             case "enhanced":
                 force = Prefs.funReady(this);
+                break;
+            case "stream":
+                force = Prefs.streamReady(this);
                 break;
             case "vad":
                 force = Prefs.vadReady(this)
@@ -1432,6 +1512,7 @@ public class SettingsActivity extends Activity {
                 switch (kind) {
                     case "basic": engine.downloadBasic(progress, force); break;
                     case "enhanced": engine.downloadEnhanced(progress, force); break;
+                    case "stream": engine.downloadStream(progress, force); break;
                     case "vad": engine.downloadVad(progress, force); break;
                     case "punct": engine.downloadPunct(progress, force); break;
                 }
@@ -1441,11 +1522,16 @@ public class SettingsActivity extends Activity {
                     refreshModelStatus();
                     toast(componentName(kind) + "下载完成");
                     // 下载完不擅自切换识别模型,问过再切
-                    if ("enhanced".equals(kind)
-                            && Prefs.voiceTier(this) != VoiceTier.ENHANCED) {
+                    if ("stream".equals(kind)
+                            && Prefs.voiceTier(this) != VoiceTier.STREAM) {
+                        confirmVoiceTier(VoiceTier.STREAM);
+                    } else if ("enhanced".equals(kind)
+                            && Prefs.voiceTier(this) != VoiceTier.ENHANCED
+                            && Prefs.voiceTier(this) != VoiceTier.STREAM) {
                         confirmVoiceTier(VoiceTier.ENHANCED);
                     } else if ("basic".equals(kind)
                             && Prefs.voiceTier(this) != VoiceTier.BASIC
+                            && Prefs.voiceTier(this) != VoiceTier.STREAM
                             && !Prefs.funReady(this)) {
                         confirmVoiceTier(VoiceTier.BASIC);
                     }

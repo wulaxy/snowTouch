@@ -41,6 +41,51 @@ public final class VoiceDegrade {
     }
 
     /**
+     * 三档启动阻断提示:流式档允许流式且流式就绪/有离线可回退都不阻断;
+     * 不允许流式(密码框/表情搜索/翻译)时必须离线档就绪,否则明说当前
+     * 输入框不使用流式识别且离线模型没下载。
+     */
+    public static String blockedNotice(int selectedTier,
+            boolean basicReady, boolean enhancedReady, boolean streamReady,
+            boolean streamingAllowed) {
+        if (VoiceTier.clamp(selectedTier) == VoiceTier.STREAM) {
+            if (streamingAllowed) {
+                if (streamReady || basicReady || enhancedReady) return null;
+                return "流式语音模型还没下载,去设置里下载";
+            }
+            if (basicReady || enhancedReady) return null;
+            return "当前输入框不使用流式识别,离线语音模型还没下载,去设置里下载";
+        }
+        return blockedNotice(selectedTier, basicReady, enhancedReady);
+    }
+
+    /**
+     * 三档结果区降级提示:流式模型未下回退离线 + 本地标点缺失/加载失败
+     * 合并成一条;没有降级返回 null。
+     */
+    public static String resultNotice(int selectedTier,
+            boolean basicReady, boolean enhancedReady, boolean streamReady,
+            boolean streamingAllowed, boolean punctNeeded,
+            boolean punctReady, boolean punctLoadFailed) {
+        if (VoiceStreamPolicy.streamFallback(selectedTier, basicReady,
+                enhancedReady, streamReady, streamingAllowed)) {
+            String model = basicReady ? "基础" : "增强";
+            boolean punctMissing = punctNeeded && !punctReady;
+            boolean punctFailed = punctNeeded && punctReady && punctLoadFailed;
+            if (punctMissing) {
+                return "流式模型未下载,本次用" + model + "模型且未加标点";
+            }
+            if (punctFailed) {
+                return "流式模型未下载,本次用" + model
+                        + "模型;标点模型加载失败,未加标点";
+            }
+            return "流式模型未下载,本次用" + model + "模型识别";
+        }
+        return resultNotice(selectedTier, basicReady, enhancedReady,
+                punctNeeded, punctReady, punctLoadFailed);
+    }
+
+    /**
      * 识别结果区的降级提示;没有降级返回 null。两类同时出现合并一条。
      */
     public static String resultNotice(int selectedTier,
