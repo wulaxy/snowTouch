@@ -47,6 +47,12 @@ public final class CategoryPicker {
                         - viewportW);
     }
 
+    /** 松手吸附时是否需要提交:只有 SETTLE 模式且选中项确实变了才提交。 */
+    public static boolean shouldCommitOnSnap(boolean settleMode,
+                                             int selected, int lastCommitted) {
+        return settleMode && selected != lastCommitted;
+    }
+
     /** 让第 i 个分类居中(进选择框)需要的 scrollX,钳在可滚范围。 */
     public static int scrollXFor(int i, int count, int viewportW,
                                  int itemW) {

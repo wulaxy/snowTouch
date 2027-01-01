@@ -340,6 +340,11 @@ public final class TopBarLogic {
         return landscape ? APP_COVER : APP_LIFT;
     }
 
+    /** 四宫格应用内容瓷砖选中态:用户选了非自动档(抬高/遮盖)才高亮。 */
+    public static boolean appContentSelected(int mode) {
+        return clampAppContentMode(mode) != APP_AUTO;
+    }
+
     /** 四宫格状态字:存的档位 · 实际效果(两者不同才并列)。 */
     public static String appContentStatus(int mode, boolean floating,
                                           boolean landscape) {

@@ -129,26 +129,32 @@ public final class SwipePickView extends FrameLayout {
             if (near != selected) previewIndex(near);
             if (!touching) scheduleSnap(); // 惯性停下后吸附
         });
-        scroll.setOnTouchListener((v, e) -> {
-            switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    touching = true;
-                    programmatic = false; // 用户接管,程序挪框作废
-                    main.removeCallbacks(snap);
-                    main.removeCallbacks(clearProgrammatic);
-                    break;
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    touching = false;
-                    // 松手即吸回最近项(短延迟让 ScrollView 先结束手势/惯性)
-                    scheduleSnap();
-                    break;
-                default:
-                    break;
-            }
-            return false; // 不吞事件,横滑/点选照常
-        });
         styleSelected();
+    }
+
+    /**
+     * 在外层统一跟踪触摸:子项可点击时 ScrollView 自己的 OnTouchListener
+     * 收不到 ACTION_DOWN,会误以为没在触摸,拖动中提前吸附跟手指打架。
+     */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent e) {
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                touching = true;
+                programmatic = false;
+                main.removeCallbacks(snap);
+                main.removeCallbacks(clearProgrammatic);
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                touching = false;
+                // 松手即吸回最近项(短延迟让 ScrollView 先结束手势/惯性)
+                scheduleSnap();
+                break;
+            default:
+                break;
+        }
+        return super.dispatchTouchEvent(e);
     }
 
     public void setListener(Listener listener) {
@@ -210,8 +216,11 @@ public final class SwipePickView extends FrameLayout {
 
     private void setSelectedInternal(int index, boolean centerIt) {
         selected = Math.max(0, Math.min(tabs.size() - 1, index));
+        // 程序设定即已生效的选中项,作为 MODE_SETTLE 的提交基准,
+        // 避免第一次轻触/吸附时无意义再提交重建一次。
+        lastCommitted = selected;
         styleSelected();
-        if (centerIt) center(selected, false);
+        if (centerIt && !touching) center(selected, false);
     }
 
     public int selected() {
@@ -275,18 +284,23 @@ public final class SwipePickView extends FrameLayout {
 
     /** 点选/吸附后提交;animate 时先滑进框再回调。 */
     private void commitIndex(int idx, boolean centerIt) {
+        main.removeCallbacks(snap);
         selected = Math.max(0, Math.min(tabs.size() - 1, idx));
         styleSelected();
         driveUntilMs = System.currentTimeMillis() + 500;
         if (centerIt) center(selected, true);
+        boolean changed = selected != lastCommitted;
         lastCommitted = selected;
-        if (listener != null) listener.onCommit(selected);
+        if (listener != null && (mode == MODE_IMMEDIATE || changed)) {
+            listener.onCommit(selected);
+        }
     }
 
     private void styleSelected() {
         for (int i = 0; i < tabs.size(); i++) {
             boolean sel = i == selected;
             TextView t = tabs.get(i);
+            t.setSelected(sel);
             t.setTextColor(sel ? Theme.BLUE_DEEP : Theme.MUTED);
             t.setTypeface(sel
                     ? Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -320,15 +334,15 @@ public final class SwipePickView extends FrameLayout {
         if (touching || getWidth() <= 0) return;
         driveUntilMs = System.currentTimeMillis() + 500;
         center(selected, true);
-        if (mode == MODE_SETTLE && listener != null
-                && selected != lastCommitted) {
+        if (listener != null && CategoryPicker.shouldCommitOnSnap(
+                mode == MODE_SETTLE, selected, lastCommitted)) {
             lastCommitted = selected;
             listener.onCommit(selected);
         }
     }
 
     private void center(int idx, boolean animate) {
-        if (!laidOut || getWidth() <= 0) return;
+        if (touching || !laidOut || getWidth() <= 0) return;
         int x = CategoryPicker.scrollXFor(idx, tabs.size(), getWidth(),
                 dp(cellWDp));
         if (Math.abs(x - scroll.getScrollX()) <= 1) {

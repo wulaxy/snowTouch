@@ -98,6 +98,20 @@ public class SettingsActivity extends Activity {
 
     private static final int REQ_EXPORT = 10;
     private static final int REQ_IMPORT = 11;
+    /** 带目标页打开设置(键盘四宫格/语音提示跳对应分类)。 */
+    public static final String EXTRA_PAGE = "setting_page";
+    public static final int PAGE_ENABLE = 0;
+    public static final int PAGE_KEYBOARD = 1;
+    public static final int PAGE_INPUT = 2;
+    public static final int PAGE_DICT = 3;
+    public static final int PAGE_VOICE = 4;
+    public static final int PAGE_POLISH = 5;
+    public static final int PAGE_SYNC = 6;
+    public static final int PAGE_DATA = 7;
+    public static final int PAGE_ABOUT = 8;
+    private static java.lang.ref.WeakReference<SettingsActivity> downloadUi;
+    private static SettingsActivity downloadOwner;
+    private static String pendingDownloadKind = "";
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView headerStatus;
@@ -719,9 +733,9 @@ public class SettingsActivity extends Activity {
                             Prefs.clearUserWords(this);
                         }));
         divider(data);
-        actionRow(data, "清空最近表情", v -> {
-            Prefs.clearRecentEmoji(this);
-        });
+        actionRow(data, "清空最近表情", v ->
+                confirm("清空最近表情?", "只清空表情面板与空闲栏的最近使用顺序,常用表情保留。",
+                        () -> Prefs.clearRecentEmoji(this)));
         divider(data);
         actionRow(data, "清空剪贴板历史", v ->
                 confirm("清空剪贴板历史?", "只清这台手机的记录和图片文件,云端条目下次同步会拉回来。",
@@ -915,7 +929,10 @@ public class SettingsActivity extends Activity {
         note(about, "开源组件:sherpa-onnx(Apache-2.0)、Paraformer-zh、"
                 + "pinyin-data(MIT)、jieba 词频(MIT)、OpenCC 简繁表(Apache-2.0)。");
 
-        selectSettingPage(0);
+        int initialPage = getIntent() == null ? 0
+                : getIntent().getIntExtra(EXTRA_PAGE, 0);
+        selectSettingPage(Math.max(0,
+                Math.min(settingPages.size() - 1, initialPage)));
         setContentView(root);
         applySystemBarAppearance();
         root.requestApplyInsets();
@@ -952,7 +969,50 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        downloadUi = new java.lang.ref.WeakReference<>(this);
         refreshAll();
+        if (!pendingDownloadKind.isEmpty()) {
+            String kind = pendingDownloadKind;
+            pendingDownloadKind = "";
+            handleDownloadDone(kind);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        if (downloadUi != null && downloadUi.get() == this) {
+            downloadUi = null;
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (downloadUi != null && downloadUi.get() == this) {
+            downloadUi = null;
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && settingInitialized) {
+            int page = intent.getIntExtra(EXTRA_PAGE, settingPage);
+            selectSettingPage(Math.max(0,
+                    Math.min(settingPages.size() - 1, page)));
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode,
+                                           String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions,
+                grantResults);
+        refreshEnableStatus();
+        refreshHeaderStatus();
     }
 
     private void refreshAll() {
@@ -1428,7 +1488,7 @@ public class SettingsActivity extends Activity {
         if (modelPartDeleteButton != null) {
             modelPartDeleteButton.setEnabled(!downloading);
         }
-        if (downloading) {
+        if (downloading && downloadOwner != this) {
             TextView st = componentStatus(downloadingComponent);
             if (st != null) {
                 st.setText("下载中…切出去回来也别重复点,下完自动认");
@@ -1459,11 +1519,53 @@ public class SettingsActivity extends Activity {
         }
     }
 
+    /** 下载结束后更新当前在前的设置页;不在前台则回前台补提示。 */
+    private static void finishDownload(String kind, boolean ok, String err) {
+        downloading = false;
+        downloadingComponent = "";
+        downloadOwner = null;
+        SettingsActivity ui = downloadUi == null ? null : downloadUi.get();
+        if (ui == null || ui.isFinishing() || ui.isDestroyed()) {
+            if (ok) pendingDownloadKind = kind;
+            return;
+        }
+        ui.refreshModelStatus();
+        if (ok) {
+            ui.handleDownloadDone(kind);
+        } else {
+            TextView st = ui.componentStatus(kind);
+            if (st != null) {
+                st.setText("下载失败:" + err
+                        + "。已保留进度,点继续下载接着下");
+            }
+        }
+    }
+
+    private void handleDownloadDone(String kind) {
+        refreshModelStatus();
+        toast(componentName(kind) + "下载完成");
+        // 下载完不擅自切换识别模型,问过再切
+        if ("stream".equals(kind)
+                && Prefs.voiceTier(this) != VoiceTier.STREAM) {
+            confirmVoiceTier(VoiceTier.STREAM);
+        } else if ("enhanced".equals(kind)
+                && Prefs.voiceTier(this) != VoiceTier.ENHANCED
+                && Prefs.voiceTier(this) != VoiceTier.STREAM) {
+            confirmVoiceTier(VoiceTier.ENHANCED);
+        } else if ("basic".equals(kind)
+                && Prefs.voiceTier(this) != VoiceTier.BASIC
+                && Prefs.voiceTier(this) != VoiceTier.STREAM
+                && !Prefs.funReady(this)) {
+            confirmVoiceTier(VoiceTier.BASIC);
+        }
+    }
+
     /** 每件单独下载:识别模型/VAD/标点互不捆绑,断点续传。 */
     private void downloadComponent(String kind) {
         if (downloading) return;
         downloading = true;
         downloadingComponent = kind;
+        downloadOwner = this;
         boolean force;
         switch (kind) {
             case "basic":
@@ -1487,6 +1589,7 @@ public class SettingsActivity extends Activity {
             default:
                 downloading = false;
                 downloadingComponent = "";
+                downloadOwner = null;
                 return;
         }
         refreshModelStatus();
@@ -1516,37 +1619,10 @@ public class SettingsActivity extends Activity {
                     case "vad": engine.downloadVad(progress, force); break;
                     case "punct": engine.downloadPunct(progress, force); break;
                 }
-                main.post(() -> {
-                    downloading = false;
-                    downloadingComponent = "";
-                    refreshModelStatus();
-                    toast(componentName(kind) + "下载完成");
-                    // 下载完不擅自切换识别模型,问过再切
-                    if ("stream".equals(kind)
-                            && Prefs.voiceTier(this) != VoiceTier.STREAM) {
-                        confirmVoiceTier(VoiceTier.STREAM);
-                    } else if ("enhanced".equals(kind)
-                            && Prefs.voiceTier(this) != VoiceTier.ENHANCED
-                            && Prefs.voiceTier(this) != VoiceTier.STREAM) {
-                        confirmVoiceTier(VoiceTier.ENHANCED);
-                    } else if ("basic".equals(kind)
-                            && Prefs.voiceTier(this) != VoiceTier.BASIC
-                            && Prefs.voiceTier(this) != VoiceTier.STREAM
-                            && !Prefs.funReady(this)) {
-                        confirmVoiceTier(VoiceTier.BASIC);
-                    }
-                });
+                main.post(() -> finishDownload(kind, true, null));
             } catch (Exception e) {
-                main.post(() -> {
-                    downloading = false;
-                    downloadingComponent = "";
-                    refreshModelStatus();
-                    TextView st = componentStatus(kind);
-                    if (st != null) {
-                        st.setText("下载失败:" + e.getMessage()
-                                + "。已保留进度,点继续下载接着下");
-                    }
-                });
+                final String err = e.getMessage();
+                main.post(() -> finishDownload(kind, false, err));
             }
         }, "component-download").start();
     }
@@ -1714,27 +1790,22 @@ public class SettingsActivity extends Activity {
                     (i + 1) + "  " + DictCats.label(e.id),
                     DictCats.example(e.id));
             final String id = e.id;
-            TextView up = text("↑", 14, i == 0 ? SWITCH_OFF : SUB);
-            up.setGravity(Gravity.CENTER);
-            up.setPadding(dp(8), dp(10), dp(4), dp(10));
-            up.setOnClickListener(v -> {
+            String raw = Prefs.dictConfig(this);
+            boolean canUp = DictCats.canMove(raw, id, -1);
+            boolean canDown = DictCats.canMove(raw, id, 1);
+            row.addView(dictArrow("↑", "上移", canUp, v -> {
                 Prefs.setDictConfig(this,
                         DictCats.move(Prefs.dictConfig(this), id, -1));
                 buildDictRows();
-            });
-            row.addView(up);
-            TextView down = text("↓", 14,
-                    i == entries.size() - 1 ? SWITCH_OFF : SUB);
-            down.setGravity(Gravity.CENTER);
-            down.setPadding(dp(4), dp(10), dp(8), dp(10));
-            down.setOnClickListener(v -> {
+            }));
+            row.addView(dictArrow("↓", "下移", canDown, v -> {
                 Prefs.setDictConfig(this,
                         DictCats.move(Prefs.dictConfig(this), id, 1));
                 buildDictRows();
-            });
-            row.addView(down);
+            }));
             Switch sw = new Switch(this);
             sw.setShowText(false);
+            sw.setContentDescription(DictCats.label(e.id));
             ColorStateList track = new ColorStateList(
                     new int[][]{{android.R.attr.state_checked}, {}},
                     new int[]{BLUE, SWITCH_OFF});
@@ -1745,8 +1816,34 @@ public class SettingsActivity extends Activity {
                     Prefs.setDictConfig(this, DictCats.setEnabled(
                             Prefs.dictConfig(this), id, checked)));
             row.addView(sw);
+            // 与其它开关行一致:整行可点切换,箭头自己消费触摸不误切
+            row.setOnClickListener(v -> sw.setChecked(!sw.isChecked()));
         }
         currentGroup = savedGroup;
+    }
+
+    /** 词典排序箭头:36×40 热区,到头置灰且吞掉点击不误切整行开关。 */
+    private TextView dictArrow(String label, String desc, boolean enabled,
+                               View.OnClickListener click) {
+        TextView t = text(label, 14, enabled ? SUB : SWITCH_OFF);
+        t.setGravity(Gravity.CENTER);
+        t.setMinWidth(dp(36));
+        t.setMinHeight(dp(40));
+        t.setPadding(dp(6), dp(10), dp(6), dp(10));
+        t.setContentDescription(desc);
+        t.setAlpha(enabled ? 1f : 0.45f);
+        StateListDrawable bg = new StateListDrawable();
+        bg.addState(new int[]{android.R.attr.state_pressed,
+                android.R.attr.state_enabled}, roundedBg(TINT, 0, 10));
+        bg.addState(new int[]{android.R.attr.state_pressed},
+                roundedBg(0x00000000, 0, 10));
+        bg.addState(new int[]{}, roundedBg(0x00000000, 0, 10));
+        t.setBackground(bg);
+        t.setClickable(true);
+        t.setOnClickListener(v -> {
+            if (enabled) click.onClick(v);
+        });
+        return t;
     }
 
     private LinearLayout section(LinearLayout root, String name) {
@@ -1824,6 +1921,7 @@ public class SettingsActivity extends Activity {
             if (i == idx) settingPages.get(i).scrollTo(0, 0);
             TextView tab = settingTabs.get(i);
             boolean sel = i == idx;
+            tab.setSelected(sel);
             tab.setTextColor(sel ? BLUE_DEEP : SUB);
             tab.setTypeface(sel
                     ? Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -2136,10 +2234,14 @@ public class SettingsActivity extends Activity {
         scroll.setHorizontalScrollBarEnabled(false);
         LinearLayout strip = new LinearLayout(this);
         strip.setOrientation(LinearLayout.HORIZONTAL);
-        strip.setPadding(dp(4), dp(2), dp(4), dp(6));
+        strip.setPadding(dp(4), dp(2), dp(4), dp(2));
         for (int c : swatches) {
             View dot = new View(this);
-            dot.setBackground(roundedBg(c, Theme.LINE, 7));
+            StateListDrawable dotBg = new StateListDrawable();
+            dotBg.addState(new int[]{android.R.attr.state_pressed},
+                    roundedBg(c, BLUE, 8));
+            dotBg.addState(new int[]{}, roundedBg(c, Theme.LINE, 8));
+            dot.setBackground(dotBg);
             dot.setContentDescription("选色 " + Theme.hex(c));
             dot.setOnClickListener(v -> {
                 if (themeColorFields[index] != null) {
@@ -2147,13 +2249,13 @@ public class SettingsActivity extends Activity {
                 }
             });
             LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
-                    dp(26), dp(26));
-            dlp.setMargins(dp(3), 0, dp(3), 0);
+                    dp(36), dp(36));
+            dlp.setMargins(dp(2), 0, dp(2), 0);
             strip.addView(dot, dlp);
         }
         scroll.addView(strip);
         box.addView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
     }
 
     private int colorAt(int index) {
@@ -2384,6 +2486,7 @@ public class SettingsActivity extends Activity {
                 new int[]{BLUE, SWITCH_OFF});
         sw.setTrackTintList(track);
         sw.setThumbTintList(ColorStateList.valueOf(ON_PRIMARY));
+        sw.setContentDescription(title);
         sw.setChecked(get.getAsBoolean());
         sw.setOnCheckedChangeListener((b, checked) -> set.accept(checked));
         row.addView(sw);
@@ -2509,17 +2612,25 @@ public class SettingsActivity extends Activity {
         Button b = new Button(this);
         b.setText(s);
         b.setTextSize(13.5f);
-        b.setTextColor(primary ? ON_PRIMARY : INK);
+        b.setTextColor(new ColorStateList(
+                new int[][]{{-android.R.attr.state_enabled}, {}},
+                new int[]{primary ? Theme.mix(ON_PRIMARY, BLUE, 0.55f) : SUB,
+                        primary ? ON_PRIMARY : INK}));
         b.setAllCaps(false);
         b.setStateListAnimator(null);
         b.setMinHeight(0);
         b.setMinimumHeight(0);
         StateListDrawable sd = new StateListDrawable();
         if (primary) {
+            sd.addState(new int[]{-android.R.attr.state_enabled},
+                    roundedBg(Theme.mix(BLUE, PAGE_BG, 0.55f), 0, 16));
             sd.addState(new int[]{android.R.attr.state_pressed},
                     roundedBg(BLUE_DEEP, 0, 16));
             sd.addState(new int[]{}, roundedBg(BLUE, 0, 16));
         } else {
+            sd.addState(new int[]{-android.R.attr.state_enabled},
+                    roundedBg(Theme.mix(CARD, PAGE_BG, 0.45f),
+                            BUBBLE_STROKE, 16));
             sd.addState(new int[]{android.R.attr.state_pressed},
                     roundedBg(TINT, BUBBLE_STROKE, 16));
             sd.addState(new int[]{}, roundedBg(CARD, BUBBLE_STROKE, 16));
@@ -2538,7 +2649,6 @@ public class SettingsActivity extends Activity {
                            boolean password) {
         LinearLayout wrap = fieldBubble(body, label);
         EditText e = new EditText(this);
-        e.setHint(label);
         e.setHintTextColor(ARROW);
         e.setText(value);
         e.setTextColor(INK);

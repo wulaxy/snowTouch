@@ -106,6 +106,17 @@ public final class DictCats {
         return encode(parse(raw));
     }
 
+    /** 指定分类能否再上移/下移一位(到头 false,UI 据此置灰箭头)。 */
+    public static boolean canMove(String raw, String id, int dir) {
+        List<Entry> list = parse(raw);
+        for (int i = 0; i < list.size(); i++) {
+            if (!list.get(i).id.equals(id)) continue;
+            int j = i + (dir < 0 ? -1 : 1);
+            return j >= 0 && j < list.size();
+        }
+        return false;
+    }
+
     /** 上移/下移一位(dir=-1/+1),到头不动;返回新配置串。 */
     public static String move(String raw, String id, int dir) {
         List<Entry> list = parse(raw);
