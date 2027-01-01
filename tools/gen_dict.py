@@ -550,6 +550,7 @@ THUOCL_CATS = {
     "THUOCL_poem.txt": (4000, 3.2, 2.6, "culture"),  # 诗词名句
 }
 THUOCL_FLOOR = {}
+CHENGYU_FLOOR = {}
 for _fname, (_cap, _top, _bottom, _cat) in THUOCL_CATS.items():
     _path = os.path.join(CACHE, "thuocl", "data", _fname)
     if not os.path.exists(_path):
@@ -573,6 +574,8 @@ for _fname, (_cap, _top, _bottom, _cat) in THUOCL_CATS.items():
                 if _cap < 99999 else min(1.0, math.log10(_rank) / 4.0))
             if _score > THUOCL_FLOOR.get(w, 0):
                 THUOCL_FLOOR[w] = _score
+            if _fname == "THUOCL_chengyu.txt":
+                CHENGYU_FLOOR[w] = max(CHENGYU_FLOOR.get(w, 0), _score)
             WORD_CATS.setdefault(w, set()).add(_cat)
 if not THUOCL_FLOOR:
     print("警告: THUOCL 词表不存在,领域补缺跳过"
@@ -692,7 +695,14 @@ def score_of(word, freq=0):
         s = -1.0
     jf = freq or jieba_freq.get(word, 0)
     if jf > 0:
-        s = max(s, math.log10(jf + 10) + (0.34 if ESSAY else 0) - 0.15)
+        js = math.log10(jf + 10) + (0.34 if ESSAY else 0) - 0.15
+        if parts and len(word) >= 2 and js > s + 0.35:
+            # jieba 书面/新闻语料与输入法/对话词频分歧过大时只留小幅
+            # 校准(召集新闻高分曾压过着急口语);分歧不大时照常兜底
+            # (如今/如果这类两表一致或接近的保留 jieba 校准)
+            s = max(s, s + 0.12)
+        else:
+            s = max(s, js) if parts else js
     if word in SUPPLEMENT:
         s = max(s, SUPPLEMENT[word])
     return min(s, 5.9)
@@ -744,6 +754,10 @@ for w in vocab:
     if not all(c in char_py and keep_char(c) for c in w):
         continue
     s = score_of(w)
+    if w in CHENGYU_FLOOR:
+        s = max(s, CHENGYU_FLOOR[w])
+    if len(w) == 4 and score_of(w[:2]) >= 3.8 and score_of(w[2:]) >= 3.8:
+        s += 0.8
     if w not in SUPPLEMENT:
         s -= rare_pen(w)
     if s < 0:
@@ -835,11 +849,16 @@ for w, base in words:
     attested = CEDICT.get(w)
     if attested:
         cedict_checked += 1
-        for syls in attested:
-            # 读音已校验为真,不扣变体罚分:词频就是词频。旧版
-            # 睡觉(shuijiao)被扣 1.6 只剩 3.2,简拼索引里靠假
-            # 读音 shuijue 的满分混着,校验后反而掉出 sj 列表
-            add("".join(syls), base, w)
+        if len(attested) > 1:
+            def _mismatch(syls):
+                return sum(1 for c, sy in zip(w, syls)
+                           if char_py.get(c) and sy != char_py[c][0])
+            _min = min(_mismatch(syls) for syls in attested)
+            for syls in attested:
+                add("".join(syls), base - 1.0 * (_mismatch(syls) - _min), w)
+        else:
+            for syls in attested:
+                add("".join(syls), base, w)
         continue
     keys, covered_chars = derive(w)
     for key in keys:

@@ -40,15 +40,15 @@ public class DocsSyncSelfTest {
         check("CANDIDATE-RESEARCH 不再写 18.5 万词",
                 !research.contains("18.5 万词"));
         check("CANDIDATE-RESEARCH 写实测数字",
-                research.contains("152,674") && research.contains("207,948"));
+                research.contains("154,650") && research.contains("207,927"));
 
         String readme = src("README.md");
         check("README 写实测词典数字与 Windows 自测",
-                readme.contains("152,674") && readme.contains("207,948")
+                readme.contains("154,650") && readme.contains("207,927")
                         && readme.contains("run_selftests.ps1"));
         String status = src("docs/现状.md");
         check("现状记录实测数字与本轮修复",
-                status.contains("152,674") && status.contains("207,948")
+                status.contains("154,650") && status.contains("207,927")
                         && status.contains("ClipPrivacy")
                         && status.contains("DownloadPolicy"));
         System.out.println("DOCSSYNC_SELFTEST_OK");

@@ -67,7 +67,9 @@ for f in tools/*Test.java; do
   case "$name" in
     PinyinSelfTest)    args="assets/pinyin.txt assets/chars.txt assets/bigram.txt" ;;
     PinyinCorpusTest)  args="assets/pinyin.txt assets/bigram.txt assets/trigram.txt" ;;
-    PinyinEvalTest)    args="assets/pinyin.txt tools/eval/pinyin_eval.tsv" ;;
+    PinyinEvalTest)    args="assets/pinyin.txt tools/eval/pinyin_eval.tsv tools/eval/pinyin_eval_daily.tsv tools/eval/pinyin_eval_assoc.tsv" ;;
+    PinyinNegativeSelfTest) args="assets/pinyin.txt" ;;
+    DictQualitySelfTest) args="assets/pinyin.txt" ;;
     V12SelfTest)       args="assets/opencc.txt" ;;
     VoiceCorrectSelfTest) args="assets/pinyin.txt" ;;
     VoiceShortSelfTest)  args="assets/pinyin.txt" ;;

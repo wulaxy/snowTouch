@@ -371,6 +371,22 @@ public class SettingsActivity extends Activity {
                 () -> Prefs.keyNeighborOn(this),
                 v -> Prefs.setKeyNeighborOn(this, v));
         divider(input);
+        cycleRowDyn(input, "双拼方案",
+                () -> Shuangpin.fromKey(Prefs.shuangpinScheme(this))
+                        == Shuangpin.Scheme.NONE
+                        ? "全拼;双拼两键一音节,纯本地解析,不联网"
+                        : "两键一音节,纯本地解析,不联网",
+                () -> Shuangpin.label(Shuangpin.fromKey(
+                        Prefs.shuangpinScheme(this))),
+                () -> {
+                    Shuangpin.Scheme cur = Shuangpin.fromKey(
+                            Prefs.shuangpinScheme(this));
+                    Shuangpin.Scheme[] all = Shuangpin.Scheme.values();
+                    Shuangpin.Scheme next = all[(cur.ordinal() + 1) % all.length];
+                    Prefs.setShuangpinScheme(this, next.key);
+                    return Shuangpin.label(next);
+                });
+        divider(input);
         cycleRowDyn(input, "候选排序",
                 () -> ImeSettings.CAND_SORT_SUBS[
                         ImeSettings.clampIndex(Prefs.candSortIdx(this),

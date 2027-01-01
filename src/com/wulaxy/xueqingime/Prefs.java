@@ -352,6 +352,16 @@ public final class Prefs {
         putBool(c, "key_neighbor_on", v);
     }
 
+    /** 双拼方案:默认全拼;只在本机解析,不联网。 */
+    public static String shuangpinScheme(Context c) {
+        return Shuangpin.keyOf(Shuangpin.fromKey(
+                sp(c).getString("shuangpin_scheme", "none")));
+    }
+    public static void setShuangpinScheme(Context c, String v) {
+        sp(c).edit().putString("shuangpin_scheme",
+                Shuangpin.keyOf(Shuangpin.fromKey(v))).apply();
+    }
+
     /**
      * 应用内容:0 自动(竖屏抬高/横屏遮盖)、1 抬高、2 遮盖。
      * 旧版只有 app_content_lift 布尔:true=抬高,false=旧版实际
@@ -682,6 +692,7 @@ public final class Prefs {
         settings.put("polish_prompt", polishPrompt(c));
         settings.put("phrases", phrasesRaw(c));
         settings.put("dict_config", dictConfig(c));
+        settings.put("shuangpin_scheme", shuangpinScheme(c));
         settings.put("theme_custom", themeCustomRaw(c));
         settings.put("theme_material", themeMaterial(c));
         root.put("settings", settings);
@@ -739,7 +750,7 @@ public final class Prefs {
             for (String k : new String[]{"dav_base", "dav_user",
                     "hf_mirror", "github_proxy",
                     "polish_base", "polish_model", "polish_prompt", "phrases",
-                    "dict_config", "theme_custom"}) {
+                    "dict_config", "shuangpin_scheme", "theme_custom"}) {
                 if (settings.get(k) instanceof String) {
                     ed.putString(k, (String) settings.get(k));
                 }

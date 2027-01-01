@@ -1,0 +1,23 @@
+# 光标联想固定评测集(2027-01-01)
+# 来源:tools/PinyinSelfTest.java predictCases 20 条原样导出,未编造。
+category	pinyin	expected
+assoc	如	果
+assoc	比如	说
+assoc	输入	法
+assoc	我喜欢	你
+assoc	如果	你
+assoc	因为	我
+assoc	但是	我
+assoc	已经	是
+assoc	可以	吗
+assoc	没有	了
+assoc	不是	吗
+assoc	就是	这样
+assoc	还是	这样
+assoc	或者	是
+assoc	而且	是
+assoc	只是	这样
+assoc	应该	是
+assoc	谢谢	你
+assoc	宝贝	我
+assoc	我	想
