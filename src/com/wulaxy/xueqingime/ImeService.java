@@ -5847,7 +5847,7 @@ public class ImeService extends InputMethodService {
                 ? (polishBusy ? MUTED : BLUE_DEEP) : ICON);
         candExpandBtn.setContentDescription(voice
                 ? (voiceNoticeSettings && !polishBusy && polishPreview == null
-                        ? "去设置开启云端优化" : "用云端 API 优化这段话")
+                        ? "去设置" : "用云端 API 优化这段话")
                 : back ? "返回"
                 : expand ? "展开全部候选" : "更多");
     }
@@ -6320,11 +6320,16 @@ public class ImeService extends InputMethodService {
             openSettings();
             return;
         }
-        if (!voice.modelReady()) {
+        int selectedTier = Prefs.voiceTier(this);
+        boolean basicReady = Prefs.modelReady(this);
+        boolean enhancedReady = Prefs.funReady(this);
+        String blocked = VoiceDegrade.blockedNotice(selectedTier,
+                basicReady, enhancedReady);
+        if (blocked != null) {
             CrashLog.event(this, "voice-start", "模型未就绪 tier="
-                    + voice.effectiveTier());
-            Toast.makeText(this, "语音模型还没下载,去设置里下载",
-                    Toast.LENGTH_LONG).show();
+                    + selectedTier + " basic=" + basicReady
+                    + " enhanced=" + enhancedReady);
+            Toast.makeText(this, blocked, Toast.LENGTH_LONG).show();
             openSettings();
             return;
         }
@@ -6990,6 +6995,23 @@ public class ImeService extends InputMethodService {
                 // 本地标点加在原文上(模型没下/已带标点则原样);
                 // 云端优化在四行区拿带标点的原文继续,不冲突
                 if (punctOk) raw = VoicePunct.add(this, raw);
+                // 降级不静默:增强模型没下回退基础、基础档标点没下/加载失败
+                // 都在结果区明说,不悄悄少标点或少能力
+                final int selectedTier = Prefs.voiceTier(this);
+                final boolean basicReady = Prefs.modelReady(this);
+                final boolean enhancedReady = Prefs.funReady(this);
+                final boolean punctReady = Prefs.punctReady(this);
+                final boolean punctLoadFailed = VoicePunct.loadFailed();
+                final String degradeNotice = VoiceDegrade.resultNotice(
+                        selectedTier, basicReady, enhancedReady,
+                        punctOk, punctReady, punctLoadFailed);
+                if (degradeNotice != null) {
+                    CrashLog.event(this, "voice-degrade",
+                            "fallback=" + VoiceDegrade.recognitionFallback(
+                                    selectedTier, basicReady, enhancedReady)
+                                    + " punctReady=" + punctReady
+                                    + " punctLoadFailed=" + punctLoadFailed);
+                }
                 String text = maybeTraditional(raw);
                 main.post(() -> {
                     // 上屏前校验:还是同一会话且输入环境(包名+InputConnection)没变,
@@ -7023,6 +7045,10 @@ public class ImeService extends InputMethodService {
                         // 缓冲/输入框,不出语音四行、不走云端优化
                         commitText(text);
                         setStatus("");
+                        if (degradeNotice != null) {
+                            Toast.makeText(this, degradeNotice,
+                                    Toast.LENGTH_SHORT).show();
+                        }
                         CrashLog.event(this, "voice-asr", "出字完成 totalMs="
                                 + (System.currentTimeMillis() - voiceReleaseMs)
                                 + " textLen=" + text.length());
@@ -7043,8 +7069,8 @@ public class ImeService extends InputMethodService {
                         voiceText = text;
                         polishPreview = null;
                         polishBusy = false;
-                        voiceNotice = null;
-                        voiceNoticeSettings = false;
+                        voiceNotice = degradeNotice;
+                        voiceNoticeSettings = degradeNotice != null;
                         setStatus("");
                         updateCandidates();
                         CrashLog.event(this, "voice-asr", "出字完成 totalMs="

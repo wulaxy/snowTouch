@@ -665,8 +665,8 @@ public final class Prefs {
                 }
             }
         }
-        // 旧备份没有「语音模型常驻」这一项时恢复默认一直保留,
-        // 不让本机残留的 30/5 分钟档被误当成备份里的设置。
+        // 旧备份没有「语音模型常驻」这一项时恢复默认闲置 30 分钟释放,
+        // 不让本机残留的一直保留/5 分钟档被误当成备份里的设置。
         Object keepObj = settingsObj instanceof java.util.Map
                 ? ((java.util.Map<?, ?>) settingsObj).get("voice_model_keep")
                 : null;
@@ -972,7 +972,7 @@ public final class Prefs {
         sp(c).edit().putInt("voice_tier", VoiceTier.clamp(tier)).apply();
     }
 
-    /** 语音模型常驻档位:0 一直保留(默认) / 1 闲置30分钟 / 2 闲置5分钟。 */
+    /** 语音模型常驻档位:0 一直保留 / 1 闲置30分钟(默认) / 2 闲置5分钟。 */
     public static int voiceModelKeep(Context c) {
         return ImeSettings.clampVoiceKeep(
                 sp(c).getInt("voice_model_keep", ImeSettings.VOICE_KEEP_DEFAULT));

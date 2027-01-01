@@ -52,13 +52,14 @@ public final class ImeSettings {
     // 悬浮键盘宽度:窄/标准/宽(标准=原竖屏 88%、横屏 60%)
     public static final String[] FLOAT_WIDTH_LABELS = {"窄", "标准", "宽"};
 
-    // 语音模型常驻(0.0.71):一直保留(默认)/闲置30分钟释放/闲置5分钟释放。
+    // 语音模型常驻(0.0.71):一直保留/闲置30分钟释放(默认)/闲置5分钟释放。
     // 一直保留只在内存告急、切换模型、服务销毁时释放,录音中不放;
     // 0=不排闲置释放定时器,1/2=最后一次使用后闲置对应时长释放。
+    // 默认闲置 30 分钟释放,不长期常驻近 1GB 识别器;仍可手动选一直保留。
     public static final int VOICE_KEEP_ALWAYS = 0;
     public static final int VOICE_KEEP_30M = 1;
     public static final int VOICE_KEEP_5M = 2;
-    public static final int VOICE_KEEP_DEFAULT = VOICE_KEEP_ALWAYS;
+    public static final int VOICE_KEEP_DEFAULT = VOICE_KEEP_30M;
     public static final String[] VOICE_KEEP_LABELS =
             {"一直保留", "闲置30分钟释放", "闲置5分钟释放"};
     public static final String[] VOICE_KEEP_SUBS = {

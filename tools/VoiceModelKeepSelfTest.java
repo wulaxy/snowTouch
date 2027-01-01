@@ -4,9 +4,9 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 
 /**
- * 0.0.71「语音模型常驻」三档自测:纯逻辑档位/闲置释放判定 +
- * 源码接线断言(Prefs 备份、VoiceEngine 策略与录音守卫、
- * SettingsActivity 立即生效、ImeService 释放时机、0.0.70 不回退)。
+ * 语音模型常驻三档自测:默认闲置 30 分钟释放、仍可选一直保留;
+ * 纯逻辑档位/闲置释放判定 + 源码接线断言(Prefs 备份、VoiceEngine
+ * 策略与录音守卫、SettingsActivity 立即生效、ImeService 释放时机)。
  */
 public class VoiceModelKeepSelfTest {
     static int checks = 0;
@@ -23,13 +23,17 @@ public class VoiceModelKeepSelfTest {
     public static void main(String[] args) throws Exception {
         String prefsPkg = "src/com/wulaxy/xueqingime/";
 
-        // 三档取值:默认一直保留、30 分钟、5 分钟
+        // 三档取值:一直保留仍可选,默认改为闲置 30 分钟释放
         ok(ImeSettings.VOICE_KEEP_LABELS.length == 3, "三档标签");
         ok(ImeSettings.VOICE_KEEP_LABELS[0].equals("一直保留"), "档0=一直保留");
         ok(ImeSettings.VOICE_KEEP_LABELS[1].equals("闲置30分钟释放"), "档1=闲置30分钟释放");
         ok(ImeSettings.VOICE_KEEP_LABELS[2].equals("闲置5分钟释放"), "档2=闲置5分钟释放");
-        ok(ImeSettings.VOICE_KEEP_DEFAULT == ImeSettings.VOICE_KEEP_ALWAYS,
-                "默认一直保留");
+        ok(ImeSettings.VOICE_KEEP_DEFAULT == ImeSettings.VOICE_KEEP_30M,
+                "默认闲置30分钟释放");
+        ok(ImeSettings.VOICE_KEEP_DEFAULT != ImeSettings.VOICE_KEEP_ALWAYS,
+                "默认不再一直保留");
+        ok(ImeSettings.voiceKeepIdleMs(ImeSettings.VOICE_KEEP_DEFAULT)
+                == 30 * 60 * 1000L, "默认档闲置时长 30 分钟");
         ok(ImeSettings.VOICE_KEEP_SUBS.length == 3, "每档副标题齐全");
         ok(ImeSettings.voiceKeepIdleMs(ImeSettings.VOICE_KEEP_ALWAYS) == 0L,
                 "一直保留无闲置定时器");
@@ -41,7 +45,9 @@ public class VoiceModelKeepSelfTest {
                 && ImeSettings.clampVoiceKeep(99) == 2, "怪值钳制");
         ok(ImeSettings.nextIndex(2, 3) == 0, "三档循环回头");
 
-        // 闲置释放判定:一直保留不放;两档闲置放;录音中一律不放
+        // 闲置释放判定:默认 30 分钟空闲放;一直保留空闲也不放;录音中一律不放
+        ok(VoiceWarmPolicy.shouldReleaseOnIdle(
+                ImeSettings.VOICE_KEEP_DEFAULT, false), "默认档空闲会释放");
         ok(!VoiceWarmPolicy.shouldReleaseOnIdle(
                 ImeSettings.VOICE_KEEP_ALWAYS, false), "一直保留空闲也不放");
         ok(VoiceWarmPolicy.shouldReleaseOnIdle(
@@ -67,17 +73,17 @@ public class VoiceModelKeepSelfTest {
                 && VoiceWarmPolicy.waveformRed(true, true, false, true),
                 "空格红条逻辑不变");
 
-        // Prefs:三档持久化 + 完全体备份 + 旧备份无此项回默认
+        // Prefs:三档持久化 + 完全体备份 + 旧备份无此项回默认(30 分钟释放)
         String prefs = src(prefsPkg + "Prefs.java");
         ok(prefs.contains("\"voice_model_keep\""), "设置键 voice_model_keep");
         ok(prefs.contains("sp(c).getInt(\"voice_model_keep\","
-                + " ImeSettings.VOICE_KEEP_DEFAULT)"), "读档默认一直保留");
+                + " ImeSettings.VOICE_KEEP_DEFAULT)"), "读档默认走 VOICE_KEEP_DEFAULT");
         ok(prefs.contains("\"voice_tier\", \"voice_model_keep\"}"),
                 "键进完全体备份列表");
         ok(prefs.contains("!(keepObj instanceof Number)")
                 && prefs.contains("ed.putInt(\"voice_model_keep\","
                         + " ImeSettings.VOICE_KEEP_DEFAULT)"),
-                "旧备份缺项/非法值回默认一直保留");
+                "旧备份缺项/非法值回默认闲置30分钟释放");
         ok(prefs.contains("VoiceEngine.applyKeepPolicy()"),
                 "恢复备份后立即生效");
 
