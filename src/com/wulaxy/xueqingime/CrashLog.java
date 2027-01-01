@@ -43,12 +43,12 @@ public final class CrashLog {
     public static void write(Context ctx, String where, Throwable e) {
         StringWriter sw = new StringWriter();
         e.printStackTrace(new PrintWriter(sw));
-        append(ctx, where, sw.toString());
+        append(ctx, where, LogSanitizer.sanitize(sw.toString()));
     }
 
     /** 阶段事件(非异常):一行说清走到哪、关键状态是什么。 */
     public static void event(Context ctx, String where, String message) {
-        append(ctx, where, message + "\n");
+        append(ctx, where, LogSanitizer.sanitize(message) + "\n");
     }
 
     // 追加写+全程同步:旧版读-改-写,多线程同时写会互相覆盖丢条目,

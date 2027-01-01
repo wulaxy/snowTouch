@@ -37,6 +37,8 @@ public final class UpdateCheck {
         public String apkName = "";
         public String apkUrl = "";
         public long apkSize = -1;
+        /** GitHub Release API 的 digest 字段(sha256:...);拿不到留空不编造。 */
+        public String apkSha256 = "";
         public String notes = "";
     }
 
@@ -211,6 +213,10 @@ public final class UpdateCheck {
                         r.apkUrl = (String) url;
                         Object size = am.get("size");
                         if (size instanceof Number) r.apkSize = ((Number) size).longValue();
+                        Object digest = am.get("digest");
+                        if (digest instanceof String) {
+                            r.apkSha256 = parseDigest((String) digest);
+                        }
                         break;
                     }
                 }
@@ -219,6 +225,19 @@ public final class UpdateCheck {
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    /** GitHub 资产 digest 形如 sha256:<64位hex>;格式不对返回空,不编造。 */
+    public static String parseDigest(String digest) {
+        if (digest == null) return "";
+        String d = digest.trim();
+        if (d.regionMatches(true, 0, "sha256:", 0, 7)) {
+            d = d.substring(7).trim();
+        } else {
+            return "";
+        }
+        if (!d.matches("[0-9a-fA-F]{64}")) return "";
+        return d.toLowerCase(java.util.Locale.ROOT);
     }
 
     public static String stripV(String tag) {

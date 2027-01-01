@@ -32,6 +32,7 @@ public class SyncManager {
     private Listener listener;
     private boolean suppressClipEvent;
     private String lastImageUriKey; // 同一图片 URI 不重复导入刷时间
+    private java.util.function.BooleanSupplier passwordGuard;
 
     private final ClipboardManager.OnPrimaryClipChangedListener clipListener;
 
@@ -39,8 +40,42 @@ public class SyncManager {
         this.ctx = ctx.getApplicationContext();
         this.cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
         this.clipListener = () -> {
-            if (!suppressClipEvent) captureCurrent();
+            if (suppressClipEvent) return;
+            if (!ClipPrivacy.shouldCapture(isSensitiveClip(), inPasswordField())) {
+                return;
+            }
+            captureCurrent();
         };
+    }
+
+    /** 密码框判定由 ImeService 提供(编辑框 inputType 变体),不在这里重复实现。 */
+    public void setPasswordGuard(java.util.function.BooleanSupplier guard) {
+        this.passwordGuard = guard;
+    }
+
+    private boolean inPasswordField() {
+        try {
+            return passwordGuard != null && passwordGuard.getAsBoolean();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Android 13+ 剪贴板敏感标记:密码管理器/验证码等会带 EXTRA_IS_SENSITIVE。 */
+    private boolean isSensitiveClip() {
+        try {
+            if (cm == null || !cm.hasPrimaryClip()) return false;
+            ClipData clip = cm.getPrimaryClip();
+            if (clip == null) return false;
+            ClipDescription desc = clip.getDescription();
+            if (desc == null) return false;
+            android.os.PersistableBundle extras = desc.getExtras();
+            return ClipPrivacy.isSensitiveExtra(extras != null,
+                    extras != null && extras.getBoolean(
+                            ClipDescription.EXTRA_IS_SENSITIVE, false));
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     public void setListener(Listener l) {
@@ -62,6 +97,9 @@ public class SyncManager {
      */
     public void captureCurrent() {
         try {
+            if (!ClipPrivacy.shouldCapture(isSensitiveClip(), inPasswordField())) {
+                return;
+            }
             if (cm == null || !cm.hasPrimaryClip()) return;
             ClipData clip = cm.getPrimaryClip();
             if (clip == null || clip.getItemCount() == 0) return;

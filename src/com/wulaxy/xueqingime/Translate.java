@@ -93,6 +93,17 @@ public final class Translate {
             List<VoicePolish.Provider> providers, String text,
             String from, String to, VoicePolish.AttemptLog log)
             throws Exception {
+        return translateWithFailover(providers, text, from, to, log, true);
+    }
+
+    /**
+     * 同上;allowFree=false 时绝不走免费第三方兜底(未确认或用户在设置
+     * 关闭),自有服务没配/全挂就明确报错,不静默发送。
+     */
+    public static String translateWithFailover(
+            List<VoicePolish.Provider> providers, String text,
+            String from, String to, VoicePolish.AttemptLog log,
+            boolean allowFree) throws Exception {
         String q = text == null ? "" : text.trim();
         if (q.isEmpty()) throw new Exception("没有要翻译的文字");
         if (q.length() > 1000) q = q.substring(0, 1000);
@@ -107,6 +118,15 @@ public final class Translate {
             } catch (Exception e) {
                 providerError = e;
             }
+        }
+        if (!allowFree) {
+            if (providerError != null) {
+                String pm = LogSanitizer.shortMessage(
+                        providerError.getMessage(), 120);
+                throw new Exception("免费兜底未开启或未确认,未发送文本;"
+                        + "自有翻译服务都失败了(" + pm + ")");
+            }
+            throw new Exception("没有可用的翻译服务;免费兜底未开启或未确认,未发送文本");
         }
         Exception firstFree;
         long t0 = System.currentTimeMillis();
@@ -126,9 +146,11 @@ public final class Translate {
         } catch (Exception e) {
             logFree(log, FREE_MYMEMORY, "fail", t0);
             String detail = firstFree.getMessage() == null
-                    ? "没返回结果" : firstFree.getMessage();
+                    ? "没返回结果"
+                    : LogSanitizer.shortMessage(firstFree.getMessage(), 120);
             if (providerError != null && providerError.getMessage() != null) {
-                detail += ";付费线路:" + providerError.getMessage();
+                detail += ";付费线路:" + LogSanitizer.shortMessage(
+                        providerError.getMessage(), 120);
             }
             throw new Exception("翻译服务连不上(" + detail + "),检查网络再试");
         }
@@ -404,7 +426,9 @@ public final class Translate {
                 if (err instanceof Map) {
                     Object msg = ((Map<?, ?>) err).get("Message");
                     throw new Exception("翻译服务报错:"
-                            + (msg == null ? "未知错误" : msg));
+                            + (msg == null ? "未知错误"
+                                    : LogSanitizer.shortMessage(
+                                            String.valueOf(msg), 120)));
                 }
                 Object text = ((Map<?, ?>) resp).get("TargetText");
                 if (text instanceof String

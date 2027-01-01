@@ -151,6 +151,9 @@ public class SettingsActivity extends Activity {
     private static String downloadingComponent = "";
     private TextView updateStatus;
     private Button updateButton;
+    private EditText hfMirrorField;
+    private EditText githubProxyField;
+    private TextView sourceStatus;
     private UpdateCheck.Release pendingUpdate;
     private boolean updateBusy;
     // 分类点击切页:左栏分类 + 右侧单页,不再一长页下滑
@@ -551,8 +554,14 @@ public class SettingsActivity extends Activity {
         note(polishSec, "纠错与翻译共用这份列表,按顺序依次试:一套超时、限流或报错"
                 + "就自动切下一套,挂掉的先冷却跳过。云端纠错只挑大模型套"
                 + "且失败保留本地原文;翻译专用类型(DeepL/微软/火山/腾讯)"
-                + "只用于翻译,全挂或没配时用免费服务兜底。每套 Key 随完全体"
+                + "只用于翻译,全挂或没配时用免费服务兜底(可在下面关闭;首次"
+                + "使用前会提示文本将发往第三方,确认后记住)。每套 Key 随完全体"
                 + "备份到坚果云,日志只记套名/状态/耗时,不记 Key 和原文。");
+        switchRow(polishSec, "翻译免费兜底",
+                "全挂或没配时用 SimplyTranslate / MyMemory；首次使用前确认，文本会发往第三方",
+                () -> Prefs.translateFreeOn(this), v -> {
+                    Prefs.setTranslateFreeOn(this, v);
+                });
         polishDraft = VoicePolish.copyProviders(Prefs.polishProviders(this));
         polishList = new LinearLayout(this);
         polishList.setOrientation(LinearLayout.VERTICAL);
@@ -840,11 +849,23 @@ public class SettingsActivity extends Activity {
                 + "。检查更新只在你点的时候查 GitHub,不自动弹窗。");
         updateButton = button("检查更新", true, v -> onUpdateButton());
         buttonRow(about, updateButton);
+        note(about, "下载源(可选):留空用官方源,只接受 https://,不会自动改源;"
+                + "只影响语音模型与更新包下载。下载只允许 HTTPS,重定向不降级;"
+                + "模型与更新包有可信官方 SHA-256 时校验,失败会明说并删除坏文件。");
+        hfMirrorField = field(about,
+                "HuggingFace 镜像地址(可选,如 https://hf-mirror.com)",
+                Prefs.hfMirror(this), false);
+        githubProxyField = field(about,
+                "GitHub 下载代理前缀(可选,只用于更新包/VAD 下载)",
+                Prefs.githubProxy(this), false);
+        sourceStatus = statusText(about);
+        buttonRow(about, button("保存下载源", true, v -> saveDownloadSource()));
         fold(about, "说明", false);
         note(about, "打字、拼音、语音识别全在本地。联网只有三件,都可关:"
-                + "剪贴板同步到自己的坚果云;翻译把原文发到免费翻译服务;"
+                + "剪贴板同步到自己的坚果云;翻译把原文发到翻译服务(免费兜底首次"
+                + "使用前会提示文本将发往第三方,可在服务配置关闭);"
                 + "语音纠错开启后把语音文字发到所填模型服务。"
-                + "密码框不读剪贴板、不学习、不发云端。");
+                + "密码框不读剪贴板历史、不学习、不发云端。");
         note(about, "开源组件:sherpa-onnx(Apache-2.0)、Paraformer-zh、"
                 + "pinyin-data(MIT)、jieba 词频(MIT)、OpenCC 简繁表(Apache-2.0)。");
 
@@ -1021,6 +1042,30 @@ public class SettingsActivity extends Activity {
         Prefs.savePolishProviders(this, polishDraft,
                 polishPrompt == null ? Prefs.polishPrompt(this)
                         : polishPrompt.getText().toString());
+    }
+
+    /** 保存用户显式填写的下载源;非法(非 https://)不保存并明说。 */
+    private void saveDownloadSource() {
+        String hfRaw = hfMirrorField == null ? ""
+                : hfMirrorField.getText().toString().trim();
+        String ghRaw = githubProxyField == null ? ""
+                : githubProxyField.getText().toString().trim();
+        if (!hfRaw.isEmpty() && DownloadPolicy.normalizeMirror(hfRaw).isEmpty()) {
+            sourceStatus.setText("HF 镜像必须是 https:// 地址,未保存");
+            return;
+        }
+        if (!ghRaw.isEmpty()
+                && DownloadPolicy.normalizeGithubProxy(ghRaw).isEmpty()) {
+            sourceStatus.setText("GitHub 代理前缀必须是 https:// 地址,未保存");
+            return;
+        }
+        Prefs.setHfMirror(this, hfRaw);
+        Prefs.setGithubProxy(this, ghRaw);
+        sourceStatus.setText("已保存:HF 镜像 "
+                + (Prefs.hfMirror(this).isEmpty() ? "官方源" : Prefs.hfMirror(this))
+                + ";GitHub 代理 "
+                + (Prefs.githubProxy(this).isEmpty()
+                        ? "官方直连" : Prefs.githubProxy(this)));
     }
 
     /** 把列表输入框收集回草稿,增删/排序/测试/保存前调用。 */
@@ -1466,10 +1511,11 @@ public class SettingsActivity extends Activity {
         java.io.File dest = new java.io.File(dir, r.apkName);
         long part = ModelDownload.partSize(dest);
         updateStatus.setText(part > 0 ? "继续下载…" : "开始下载…");
+        final String apkUrl = Prefs.downloadUrl(this, r.apkUrl);
         new Thread(() -> {
             try {
-                ModelDownload.download(r.apkUrl, dest, "更新包",
-                        r.apkSize, false, (what, done, total) ->
+                ModelDownload.download(apkUrl, dest, "更新包",
+                        r.apkSize, r.apkSha256, false, (what, done, total) ->
                                 main.post(() -> updateStatus.setText(total > 0
                                         ? String.format(Locale.CHINA,
                                                 "下载更新包 %.0f%%(%.0f/%.0fMB)",
@@ -1481,8 +1527,9 @@ public class SettingsActivity extends Activity {
                     updateBusy = false;
                     updateButton.setEnabled(true);
                     updateButton.setText("安装 v" + r.version);
-                    updateStatus.setText("v" + r.version
-                            + " 下好了,点「安装」覆盖升级,数据不丢。");
+                    updateStatus.setText("v" + r.version + " 下好了"
+                            + (r.apkSha256.isEmpty() ? "" : "(SHA-256 已校验)")
+                            + ",点「安装」覆盖升级,数据不丢。");
                     updateStatus.setTextColor(BLUE_DEEP);
                     // 下一次点按钮直接安装,不再重下
                     updateButton.setOnClickListener(v -> installUpdate(dest));

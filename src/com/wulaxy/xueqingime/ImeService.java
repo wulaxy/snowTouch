@@ -406,7 +406,7 @@ public class ImeService extends InputMethodService {
     private boolean voiceNoticeSettings; // 提示时右侧按钮变「去设置」
 
     private volatile boolean recording;
-    private volatile boolean tailCapture; // 松手后多录 300ms 收字尾,期间界面已切识别中
+    private volatile boolean tailCapture; // 松手后多录 450ms 收字尾,期间界面已切识别中
     private long recordStartMs;
     private boolean recordCancelArmed;
     private Thread recordThread;
@@ -583,6 +583,7 @@ public class ImeService extends InputMethodService {
             refreshSpaceWaveform();
         }));
         sync = new SyncManager(this);
+        sync.setPasswordGuard(this::isPasswordField);
         sync.setListener(() -> {
             if (engine != null) engine.setLearned(Prefs.learnOn(this)
                     ? Prefs.userWords(this) : java.util.Collections.emptyMap());
@@ -2466,6 +2467,47 @@ public class ImeService extends InputMethodService {
         int keepScroll = clipPendingScrollY;
         clipPendingScrollY = -1;
         clipboardList.removeAllViews();
+        if (!ClipPrivacy.showHistory(isPasswordField())) {
+            clipVisible.clear();
+            clearClipSelectState();
+            TextView notice = new TextView(this);
+            notice.setText(ClipPrivacy.panelNotice(true));
+            notice.setTextColor(INK);
+            notice.setTextSize(13);
+            notice.setLineSpacing(dp(3), 1f);
+            notice.setPadding(dp(14), dp(14), dp(14), dp(8));
+            notice.setContentDescription(ClipPrivacy.PASSWORD_NOTICE);
+            clipboardList.addView(notice, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            String systemClip = clipboardText();
+            if (ClipPrivacy.systemPasteAllowed(systemClip != null
+                    && !systemClip.isEmpty())) {
+                TextView paste = clipSelectTextButton(ClipPrivacy.PASTE_LABEL,
+                        BLUE_DEEP, v -> {
+                            vibrate();
+                            String t = clipboardText();
+                            if (t == null || t.isEmpty()) {
+                                setStatus("系统剪贴板没有可粘贴的文字");
+                                return;
+                            }
+                            commitText(t);
+                            closePanels();
+                            updateCandidates();
+                        });
+                paste.setSingleLine(false);
+                paste.setPadding(dp(14), dp(10), dp(14), dp(10));
+                paste.setBackground(pressBg(KEY_FACE, KEY_PRESSED, 12));
+                paste.setContentDescription(ClipPrivacy.PASTE_LABEL);
+                LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                plp.setMargins(dp(8), dp(4), dp(8), dp(8));
+                clipboardList.addView(paste, plp);
+            }
+            refreshClipSelectChrome();
+            return;
+        }
         List<ClipItem> local = new ArrayList<>();
         List<ClipItem> cloud = new ArrayList<>();
         // local 与 cloud 独立:本机上传的条目两边都显示,不是搬走
@@ -3338,10 +3380,11 @@ public class ImeService extends InputMethodService {
         boolean composing = ((clipOpen && clipSearchMode) || emojiSearchMode)
                 && composition.length() > 0;
         boolean clipSelectChrome = clipOpen && !composing && clipSelectMode;
+        boolean clipBlocked = clipOpen && isPasswordField();
         clipTopTabs.setVisibility(clipOpen && !composing && !clipSelectMode
-                ? View.VISIBLE : View.GONE);
+                && !clipBlocked ? View.VISIBLE : View.GONE);
         clipTopActions.setVisibility(clipOpen && !composing && !clipSelectMode
-                ? View.VISIBLE : View.GONE);
+                && !clipBlocked ? View.VISIBLE : View.GONE);
         if (clipSelectTop != null) {
             clipSelectTop.setVisibility(clipSelectChrome
                     ? View.VISIBLE : View.GONE);
@@ -4792,15 +4835,29 @@ public class ImeService extends InputMethodService {
             refreshTranslateUi();
             return;
         }
-        refreshTranslateUi();
         final java.util.List<VoicePolish.Provider> providers =
                 Prefs.polishProviders(this);
+        boolean hasProvider = VoicePolish.hasUsableTranslateProvider(providers);
+        boolean freeOn = Prefs.translateFreeOn(this);
+        boolean acked = Prefs.translateFreeAck(this);
+        if (!hasProvider && !TranslateFreeGate.canTranslate(
+                false, freeOn, acked)) {
+            translateMode.acceptError(reqVersion,
+                    TranslateFreeGate.needsConfirm(freeOn, acked)
+                            ? TranslateFreeGate.NOTICE
+                            : TranslateFreeGate.blockedMessage(freeOn));
+            refreshTranslateUi();
+            return;
+        }
+        final boolean allowFree = TranslateFreeGate.allowFree(freeOn, acked);
+        refreshTranslateUi();
         new Thread(() -> {
             try {
                 String r = Translate.translateWithFailover(providers, q,
                         from, to, (name, status, ms) -> CrashLog.event(
                                 this, "translate",
-                                name + " " + status + " ms=" + ms));
+                                name + " " + status + " ms=" + ms),
+                        allowFree);
                 translateCache.put(key, r);
                 main.post(() -> {
                     // 原文已变/已退出:旧译文丢弃,不覆盖新输入
@@ -4809,11 +4866,23 @@ public class ImeService extends InputMethodService {
                 });
             } catch (Exception e) {
                 main.post(() -> {
-                    translateMode.acceptError(reqVersion, e.getMessage());
+                    translateMode.acceptError(reqVersion,
+                            LogSanitizer.shortMessage(e.getMessage(), 160));
                     refreshTranslateUi();
                 });
             }
         }, "translate").start();
+    }
+
+    /** 点按译文行错误:免费兜底首次确认即在此明确同意后重试。 */
+    private void onTranslateErrorTap() {
+        vibrate();
+        String err = translateMode.error();
+        if (!Prefs.translateFreeAck(this) && Prefs.translateFreeOn(this)
+                && err != null && err.contains("免费兜底")) {
+            Prefs.setTranslateFreeAck(this, true);
+        }
+        doTranslateNow();
     }
 
     /** 点译文预览/回车:译文上屏,清空原文,留在模式里继续下一句。 */
@@ -4915,13 +4984,11 @@ public class ImeService extends InputMethodService {
             t.setText("翻译中…");
             t.setTextColor(MUTED);
         } else if (!translateMode.error().isEmpty()) {
-            t.setText(translateMode.error() + " · 点按重试");
+            String err = translateMode.error();
+            t.setText(err.contains("点按本行") ? err : err + " · 点按重试");
             t.setTextColor(DANGER);
             t.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            t.setOnClickListener(v -> {
-                vibrate();
-                doTranslateNow();
-            });
+            t.setOnClickListener(v -> onTranslateErrorTap());
         } else if (!rowText.isEmpty()) {
             t.setText(rowText);
             t.setTextColor(BLUE_DEEP);
@@ -7490,9 +7557,11 @@ public class ImeService extends InputMethodService {
         private final Paint pressPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final java.util.Map<String, Bitmap> bmpCache =
                 new java.util.HashMap<>();
+        private GridAccessibilityProvider a11yProvider;
 
         EmojiGridView() {
             super(ImeService.this);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
             float density = getResources().getDisplayMetrics().density;
             float scaled = getResources().getDisplayMetrics().scaledDensity;
             emojiPaint.setTextSize(24 * scaled);
@@ -7549,6 +7618,127 @@ public class ImeService extends InputMethodService {
         private boolean isKaomoji(int sec) {
             // 颜文字整串一格(2 列宽),别当单个 emoji 位图裁碎
             return cats.get(sec) == EmojiData.PANEL_CATEGORIES.length - 1;
+        }
+
+        @Override
+        public android.view.accessibility.AccessibilityNodeProvider
+                getAccessibilityNodeProvider() {
+            if (a11yProvider == null) {
+                a11yProvider = new GridAccessibilityProvider(
+                        new GridAccessibilityProvider.Host() {
+                            @Override public View hostView() {
+                                return EmojiGridView.this;
+                            }
+                            @Override public List<GridAccessibilityProvider.Cell>
+                                    visibleCells() {
+                                return collectVisibleCells();
+                            }
+                            @Override public GridAccessibilityProvider.Cell
+                                    findCell(int id) {
+                                return cellById(id);
+                            }
+                            @Override public void clickCell(int id) {
+                                String item = itemById(id);
+                                if (item != null && onPick != null) {
+                                    onPick.accept(item);
+                                }
+                            }
+                            @Override public void longClickCell(int id) {
+                                String item = itemById(id);
+                                if (item != null && onLongPick != null) {
+                                    onLongPick.accept(item);
+                                }
+                            }
+                        });
+            }
+            return a11yProvider;
+        }
+
+        private static int cellId(int sec, int idx) {
+            return (sec << 16) | ((idx + 1) & 0xFFFF);
+        }
+
+        private static int[] decodeCellId(int id) {
+            int raw = id - 1;
+            return new int[]{raw >> 16, raw & 0xFFFF};
+        }
+
+        private String itemById(int id) {
+            int[] p = decodeCellId(id);
+            if (p[0] < 0 || p[0] >= sections.size()) return null;
+            List<String> items = sections.get(p[0]);
+            if (p[1] < 0 || p[1] >= items.size()) return null;
+            return items.get(p[1]);
+        }
+
+        private java.util.List<GridAccessibilityProvider.Cell>
+                collectVisibleCells() {
+            List<GridAccessibilityProvider.Cell> out = new ArrayList<>();
+            int width = getWidth(), height = getHeight();
+            if (width <= 0 || height <= 0) return out;
+            for (int sec = 0; sec < sections.size(); sec++) {
+                int secTop = tops[sec] - scrollY;
+                int secH = sectionHeight(sec);
+                if (secTop + secH < 0 || secTop > height) continue;
+                List<String> items = sections.get(sec);
+                int perRow = perRow(sec);
+                int cellH = cellH(sec);
+                float cellW = (width - dp(8)) / (float) perRow;
+                int rows = (items.size() + perRow - 1) / perRow;
+                boolean kaomoji = isKaomoji(sec);
+                for (int row = 0; row < rows; row++) {
+                    int rowTop = secTop + headerH(sec) + row * cellH;
+                    if (!GridA11y.visibleInViewport(rowTop, cellH, height)) {
+                        continue;
+                    }
+                    for (int col = 0; col < perRow; col++) {
+                        int idx = row * perRow + col;
+                        if (idx >= items.size()) break;
+                        int left = (int) (dp(4) + col * cellW);
+                        int right = (int) (dp(4) + (col + 1) * cellW);
+                        String item = items.get(idx);
+                        boolean pinnedItem = pinned.contains(item);
+                        out.add(new GridAccessibilityProvider.Cell(
+                                cellId(sec, idx),
+                                new android.graphics.Rect(left, rowTop,
+                                        right, rowTop + cellH),
+                                GridA11y.emojiDescription(item, kaomoji,
+                                        pinnedItem),
+                                pinnedItem));
+                    }
+                }
+            }
+            return out;
+        }
+
+        private GridAccessibilityProvider.Cell cellById(int id) {
+            int[] p = decodeCellId(id);
+            if (p[0] < 0 || p[0] >= sections.size()) return null;
+            List<String> items = sections.get(p[0]);
+            if (p[1] < 0 || p[1] >= items.size()) return null;
+            int width = getWidth(), height = getHeight();
+            if (width <= 0 || height <= 0) return null;
+            int sec = p[0], idx = p[1];
+            int secTop = tops[sec] - scrollY;
+            int perRow = perRow(sec);
+            int cellH = cellH(sec);
+            int row = idx / perRow, col = idx % perRow;
+            int rowTop = secTop + headerH(sec) + row * cellH;
+            if (!GridA11y.visibleInViewport(rowTop, cellH, height)) {
+                return null;
+            }
+            float cellW = (width - dp(8)) / (float) perRow;
+            int left = (int) (dp(4) + col * cellW);
+            int right = (int) (dp(4) + (col + 1) * cellW);
+            String item = items.get(idx);
+            boolean pinnedItem = pinned.contains(item);
+            return new GridAccessibilityProvider.Cell(
+                    cellId(sec, idx),
+                    new android.graphics.Rect(left, rowTop, right,
+                            rowTop + cellH),
+                    GridA11y.emojiDescription(item, isKaomoji(sec),
+                            pinnedItem),
+                    pinnedItem);
         }
 
         private int headerH(int sec) {
@@ -7827,6 +8017,7 @@ public class ImeService extends InputMethodService {
         private final Paint headerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint pressPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private GridAccessibilityProvider a11yProvider;
         private final float singlePx;   // 单字符像素字号(19sp)
         private final float multiPx;    // 多字符像素字号(14sp)
         private final Paint.FontMetrics fmSingle;
@@ -7846,6 +8037,7 @@ public class ImeService extends InputMethodService {
 
         SymbolGridView() {
             super(ImeService.this);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
             float scaled = getResources().getDisplayMetrics().scaledDensity;
             headerPaint.setTextSize(11 * scaled);
             headerPaint.setColor(MUTED);
@@ -7878,6 +8070,124 @@ public class ImeService extends InputMethodService {
         private int headerH() { return dp(17); }
         private int cellH() { return dp(40); }
         private int perRow() { return 8; }
+
+        @Override
+        public android.view.accessibility.AccessibilityNodeProvider
+                getAccessibilityNodeProvider() {
+            if (a11yProvider == null) {
+                a11yProvider = new GridAccessibilityProvider(
+                        new GridAccessibilityProvider.Host() {
+                            @Override public View hostView() {
+                                return SymbolGridView.this;
+                            }
+                            @Override public List<GridAccessibilityProvider.Cell>
+                                    visibleCells() {
+                                return collectVisibleCells();
+                            }
+                            @Override public GridAccessibilityProvider.Cell
+                                    findCell(int id) {
+                                return cellById(id);
+                            }
+                            @Override public void clickCell(int id) {
+                                String item = itemById(id);
+                                if (item != null && onPick != null) {
+                                    onPick.accept(item);
+                                }
+                            }
+                            @Override public void longClickCell(int id) {
+                                String item = itemById(id);
+                                if (item != null && onLongPick != null) {
+                                    onLongPick.accept(item);
+                                }
+                            }
+                        });
+            }
+            return a11yProvider;
+        }
+
+        private static int cellId(int sec, int idx) {
+            return (sec << 16) | ((idx + 1) & 0xFFFF);
+        }
+
+        private static int[] decodeCellId(int id) {
+            int raw = id - 1;
+            return new int[]{raw >> 16, raw & 0xFFFF};
+        }
+
+        private String itemById(int id) {
+            int[] p = decodeCellId(id);
+            if (p[0] < 0 || p[0] >= sections.size()) return null;
+            List<String> items = sections.get(p[0]);
+            if (p[1] < 0 || p[1] >= items.size()) return null;
+            return items.get(p[1]);
+        }
+
+        private java.util.List<GridAccessibilityProvider.Cell>
+                collectVisibleCells() {
+            List<GridAccessibilityProvider.Cell> out = new ArrayList<>();
+            int width = getWidth(), height = getHeight();
+            if (width <= 0 || height <= 0) return out;
+            int cellH = cellH();
+            int perRow = perRow();
+            float cellW = (width - dp(8)) / (float) perRow;
+            for (int sec = 0; sec < sections.size(); sec++) {
+                int secTop = tops[sec] - scrollY;
+                int secH = sectionHeight(sec);
+                if (secTop + secH < 0 || secTop > height) continue;
+                List<String> items = sections.get(sec);
+                int rows = (items.size() + perRow - 1) / perRow;
+                for (int row = 0; row < rows; row++) {
+                    int rowTop = secTop + headerH() + row * cellH;
+                    if (!GridA11y.visibleInViewport(rowTop, cellH, height)) {
+                        continue;
+                    }
+                    for (int col = 0; col < perRow; col++) {
+                        int idx = row * perRow + col;
+                        if (idx >= items.size()) break;
+                        int left = (int) (dp(4) + col * cellW);
+                        int right = (int) (dp(4) + (col + 1) * cellW);
+                        String item = items.get(idx);
+                        boolean pinnedItem = pinned.contains(item);
+                        out.add(new GridAccessibilityProvider.Cell(
+                                cellId(sec, idx),
+                                new android.graphics.Rect(left, rowTop,
+                                        right, rowTop + cellH),
+                                GridA11y.symbolDescription(item, pinnedItem),
+                                pinnedItem));
+                    }
+                }
+            }
+            return out;
+        }
+
+        private GridAccessibilityProvider.Cell cellById(int id) {
+            int[] p = decodeCellId(id);
+            if (p[0] < 0 || p[0] >= sections.size()) return null;
+            List<String> items = sections.get(p[0]);
+            if (p[1] < 0 || p[1] >= items.size()) return null;
+            int width = getWidth(), height = getHeight();
+            if (width <= 0 || height <= 0) return null;
+            int sec = p[0], idx = p[1];
+            int secTop = tops[sec] - scrollY;
+            int cellH = cellH();
+            int perRow = perRow();
+            int row = idx / perRow, col = idx % perRow;
+            int rowTop = secTop + headerH() + row * cellH;
+            if (!GridA11y.visibleInViewport(rowTop, cellH, height)) {
+                return null;
+            }
+            float cellW = (width - dp(8)) / (float) perRow;
+            int left = (int) (dp(4) + col * cellW);
+            int right = (int) (dp(4) + (col + 1) * cellW);
+            String item = items.get(idx);
+            boolean pinnedItem = pinned.contains(item);
+            return new GridAccessibilityProvider.Cell(
+                    cellId(sec, idx),
+                    new android.graphics.Rect(left, rowTop, right,
+                            rowTop + cellH),
+                    GridA11y.symbolDescription(item, pinnedItem),
+                    pinnedItem);
+        }
 
         private int sectionHeight(int sec) {
             int rows = (sections.get(sec).size() + perRow() - 1) / perRow();

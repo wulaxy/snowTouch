@@ -29,9 +29,9 @@ public final class Prefs {
     /**
      * 本地标点 ct-transformer zh-en int8(约 75.5MB)。官方只发
      * punctuation-models 的 tar.bz2 包,单文件直链用 HF 镜像
-     * (与 Paraformer 模型同为 HF 镜像下载)。精确字节数未核实,
-     * PUNCT_SIZE=0 表示未知:ModelDownload 按服务器报的总大小
-     * 校验下满才改名启用,就绪判定用下限阈值。
+     * (与 Paraformer 模型同为 HF 镜像下载)。精确字节数已核实:
+     * PUNCT_SIZE=75,519,198(2026-12-20 实测 HF),下满校验后改名启用,
+     * 就绪判定另用下限阈值。
      */
     public static final String PUNCT_URL =
             "https://huggingface.co/ranger810"
@@ -56,6 +56,26 @@ public final class Prefs {
             1671853L, 11422654L, 2776833L};
     public static final long FUN_TOTAL = 1009605061L;
 
+    // ---------- 可信官方 SHA-256(2027-01-01 核对) ----------
+    // 模型取 HuggingFace LFS oid;非 LFS 文件(tokens/merges/VAD)按官方
+    // HTTPS 地址实测算出;APK 取 GitHub Release API 的 digest 字段。
+    // 拿不到可信哈希的条目留空,不编造,只做 HTTPS + 大小校验。
+    public static final String MODEL_SHA256 =
+            "46e4f2f801479f97c1ae1cd202c33daeced2e4e99f01d52b717c65cf98a1efd6";
+    public static final String TOKENS_SHA256 =
+            "59aba8873a2ed1e122c25fee421e25f283b63290efbde85c1f01a853d83cb6e6";
+    public static final String VAD_SHA256 =
+            "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6";
+    public static final String PUNCT_SHA256 =
+            "65a3fb9f5ad7bfb96bf69e0dc4481df97f6ee60513c1d94ce981ba6effd524b1";
+    public static final String[] FUN_SHA256 = {
+            "f36dea2e30fbc33b5db1d7a7265cc976c5e5586c77b042d5adb1ad27c72db422",
+            "dfbf9aa3be41bccc257587f151e15c63fbe1b549f2b517f5ccd5bdce3bf4322a",
+            "95e61cd0c9c3b9543339a4cf973c95c116815e745ccc1e0285cbd81f76d18644",
+            "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+            "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+            "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"};
+
     private Prefs() {}
 
     /**
@@ -72,6 +92,50 @@ public final class Prefs {
     public static String deviceName() {
         String m = Build.MODEL == null ? "android" : Build.MODEL;
         return m;
+    }
+
+    // ---------- 下载源(只由用户显式填写,默认留空即官方源,不静默改源) ----------
+
+    public static String hfMirror(Context c) {
+        return sp(c).getString("hf_mirror", "");
+    }
+
+    public static void setHfMirror(Context c, String v) {
+        sp(c).edit().putString("hf_mirror",
+                DownloadPolicy.normalizeMirror(v)).apply();
+    }
+
+    public static String githubProxy(Context c) {
+        return sp(c).getString("github_proxy", "");
+    }
+
+    public static void setGithubProxy(Context c, String v) {
+        sp(c).edit().putString("github_proxy",
+                DownloadPolicy.normalizeGithubProxy(v)).apply();
+    }
+
+    public static String modelUrl(Context c) {
+        return DownloadPolicy.rewriteHfMirror(MODEL_URL, hfMirror(c));
+    }
+
+    public static String tokensUrl(Context c) {
+        return DownloadPolicy.rewriteHfMirror(TOKENS_URL, hfMirror(c));
+    }
+
+    public static String punctUrl(Context c) {
+        return DownloadPolicy.rewriteHfMirror(PUNCT_URL, hfMirror(c));
+    }
+
+    public static String funBase(Context c) {
+        return DownloadPolicy.rewriteHfMirror(FUN_BASE, hfMirror(c));
+    }
+
+    public static String vadUrl(Context c) {
+        return DownloadPolicy.rewriteGithubProxy(VAD_URL, githubProxy(c));
+    }
+
+    public static String downloadUrl(Context c, String officialUrl) {
+        return DownloadPolicy.rewriteGithubProxy(officialUrl, githubProxy(c));
     }
 
     public static String webdavBase(Context c) {
@@ -466,6 +530,27 @@ public final class Prefs {
     public static boolean polishOn(Context c) { return bool(c, "polish_on", false); }
     public static void setPolishOn(Context c, boolean v) { putBool(c, "polish_on", v); }
 
+    /** 翻译免费兜底开关(默认开;首次使用前仍需确认,可在设置关闭)。 */
+    public static boolean translateFreeOn(Context c) {
+        return bool(c, "translate_free_on", true);
+    }
+
+    public static void setTranslateFreeOn(Context c, boolean v) {
+        SharedPreferences.Editor ed = sp(c).edit()
+                .putBoolean("translate_free_on", v);
+        if (!v) ed.putBoolean("translate_free_ack", false);
+        ed.apply();
+    }
+
+    /** 是否已确认「文本将发往第三方」;关闭免费兜底时清掉,重新开启需再确认。 */
+    public static boolean translateFreeAck(Context c) {
+        return bool(c, "translate_free_ack", false);
+    }
+
+    public static void setTranslateFreeAck(Context c, boolean v) {
+        putBool(c, "translate_free_ack", v);
+    }
+
     public static String polishBase(Context c) {
         String v = sp(c).getString("polish_base", VoicePolish.DEFAULT_BASE);
         return v == null || v.trim().isEmpty() ? VoicePolish.DEFAULT_BASE : v;
@@ -556,6 +641,7 @@ public final class Prefs {
             "traditional", "vibrate_on", "key_sound", "auto_cap",
             "double_space_period", "learn_on", "fuzzy_on",
             "key_neighbor_on", "auto_sync", "polish_on",
+            "translate_free_on",
             "app_content_lift", "floating_keyboard", "voice_preview_on"};
     private static final String[] BACKUP_INT_KEYS = {
             "vibrate_idx", "height_idx", "cand_size_idx", "cand_count_idx",
@@ -584,6 +670,8 @@ public final class Prefs {
         settings.put("dav_base", webdavBase(c));
         settings.put("dav_user", webdavUser(c));
         settings.put("dav_pass", webdavPassword(c));
+        settings.put("hf_mirror", hfMirror(c));
+        settings.put("github_proxy", githubProxy(c));
         // 纠错多套列表整表进备份(含每套 Key,明文提醒沿用);
         // 旧单套字段同步第一套,旧版恢复这份备份也能用第一套
         settings.put("polish_providers",
@@ -649,6 +737,7 @@ public final class Prefs {
                 }
             }
             for (String k : new String[]{"dav_base", "dav_user",
+                    "hf_mirror", "github_proxy",
                     "polish_base", "polish_model", "polish_prompt", "phrases",
                     "dict_config", "theme_custom"}) {
                 if (settings.get(k) instanceof String) {

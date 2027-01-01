@@ -99,10 +99,12 @@ public final class VoicePolish {
             if (err instanceof Map) {
                 Object msg = ((Map<?, ?>) err).get("message");
                 throw new Exception(msg == null ? "纠错服务报错"
-                        : "纠错服务报错:" + msg);
+                        : "纠错服务报错:" + LogSanitizer.shortMessage(
+                                String.valueOf(msg), 120));
             }
             if (err instanceof String && !((String) err).trim().isEmpty()) {
-                throw new Exception("纠错服务报错:" + err);
+                throw new Exception("纠错服务报错:" + LogSanitizer.shortMessage(
+                        (String) err, 120));
             }
             Object choices = root.get("choices");
             if (choices instanceof List && !((List<?>) choices).isEmpty()) {

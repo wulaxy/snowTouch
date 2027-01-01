@@ -121,18 +121,35 @@ public final class ModelDownload {
     public static void download(String url, File dest, String what,
             long expectedSize, boolean force, Progress progress)
             throws IOException {
+        download(url, dest, what, expectedSize, null, force, progress);
+    }
+
+    /**
+     * 带可选 SHA-256 校验的下载。expectedSha256 非空时,下完改名启用前
+     * 和已有完整文件跳过重下前都校验;不一致就删除坏文件并报错。
+     */
+    public static void download(String url, File dest, String what,
+            long expectedSize, String expectedSha256, boolean force,
+            Progress progress) throws IOException {
         synchronized (LOCK) {
-            downloadLocked(url, dest, what, expectedSize, force, progress);
+            downloadLocked(url, dest, what, expectedSize, expectedSha256,
+                    force, progress);
         }
     }
 
     private static void downloadLocked(String url, File dest, String what,
-            long expectedSize, boolean force, Progress progress)
-            throws IOException {
+            long expectedSize, String expectedSha256, boolean force,
+            Progress progress) throws IOException {
+        if (!DownloadPolicy.isAllowedUrl(url)) {
+            throw new IOException("只允许 HTTPS 下载地址");
+        }
+        final String sha = expectedSha256 == null ? ""
+                : expectedSha256.trim().toLowerCase(java.util.Locale.ROOT);
         adoptIncomplete(dest, expectedSize);
         if (!force && expectedSize > 0 && dest.length() == expectedSize) {
             // 已下好还留着 .part(重新下载中途断的):正式文件是好的,
             // 残文件删掉,不然残文件账永远清不掉、点继续下载假成功。
+            verifyShaOrThrow(dest, sha, what);
             partFile(dest).delete();
             if (progress != null) progress.onProgress(what, expectedSize, expectedSize);
             return;
@@ -146,6 +163,7 @@ public final class ModelDownload {
             try {
                 long total = probeTotal(url, dest.length());
                 if (total == dest.length()) {
+                    verifyShaOrThrow(dest, sha, what);
                     partFile(dest).delete();
                     if (progress != null) {
                         progress.onProgress(what, total, total);
@@ -194,6 +212,7 @@ public final class ModelDownload {
             throw new IOException(what + "大小不对 " + done + "/" + expectedSize
                     + ",已保留进度可续下");
         }
+        verifyShaOrThrow(part, sha, what);
         if (dest.exists() && !dest.delete()) {
             throw new IOException("替换旧" + what + "失败");
         }
@@ -203,6 +222,44 @@ public final class ModelDownload {
 
     private static final class RestartFresh extends IOException {}
 
+    /** 文件 SHA-256(小写十六进制);读失败抛 IOException。 */
+    public static String sha256(File f) throws IOException {
+        try {
+            java.security.MessageDigest md =
+                    java.security.MessageDigest.getInstance("SHA-256");
+            try (InputStream in = new java.io.FileInputStream(f)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            }
+            StringBuilder sb = new StringBuilder(64);
+            for (byte b : md.digest()) {
+                sb.append(String.format(java.util.Locale.ROOT, "%02x", b));
+            }
+            return sb.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IOException("SHA-256 不可用", e);
+        }
+    }
+
+    private static String shortSha(String sha) {
+        return sha == null ? "" : (sha.length() > 12 ? sha.substring(0, 12) : sha);
+    }
+
+    /** 有预期哈希才校验;不一致删坏文件并明确报错,不启用。 */
+    private static void verifyShaOrThrow(File f, String expectedSha,
+            String what) throws IOException {
+        if (expectedSha == null || expectedSha.isEmpty()) return;
+        String actual = sha256(f);
+        if (!expectedSha.equalsIgnoreCase(actual)) {
+            long n = f.length();
+            f.delete();
+            throw new IOException(what + "校验失败:SHA-256 不匹配(期望 "
+                    + shortSha(expectedSha) + " 实际 " + shortSha(actual)
+                    + "),已删除坏文件(" + n + " 字节),请重新下载");
+        }
+    }
+
     // 自己跟重定向(保证 Range 头不丢,HF 会 302 到 CDN),
     // 所以关掉 OkHttp 自动跟随。连接 20s/读 60s,与旧实现一致。
     private static final OkHttpClient HTTP = Net.client(20000, 60000, false);
@@ -210,6 +267,12 @@ public final class ModelDownload {
     private static boolean retryable(IOException e) {
         String m = e.getMessage();
         if (m == null) return true;
+        // 重定向不合规(非 HTTPS/降级/地址不对/跳数超限)重试也没用,直接报错
+        if (m.contains("不允许的重定向") || m.contains("只允许 HTTPS")
+                || m.contains("重定向太多") || m.contains("重定向地址不对")
+                || m.contains("重定向无地址")) {
+            return false;
+        }
         // 4xx(除 408/429)重试也没用;其余(断网/超时/5xx/截断)续传重试
         java.util.regex.Matcher mm = java.util.regex.Pattern
                 .compile("HTTP (\\d{3})").matcher(m);
@@ -223,6 +286,9 @@ public final class ModelDownload {
     /** 带 Range 探服务器总大小(跟重定向),探不到抛 IOException。 */
     private static long probeTotal(String url, long offset)
             throws IOException {
+        if (!DownloadPolicy.isAllowedUrl(url)) {
+            throw new IOException("只允许 HTTPS 下载地址");
+        }
         String cur = url;
         for (int hop = 0; hop < 6; hop++) {
             Request req = Net.request(cur)
@@ -238,7 +304,12 @@ public final class ModelDownload {
                     HttpUrl next = (loc == null || base == null)
                             ? null : base.resolve(loc);
                     if (next == null) throw new IOException("重定向地址不对");
-                    cur = next.toString();
+                    String nextUrl = next.toString();
+                    if (!DownloadPolicy.redirectAllowed(cur, nextUrl)) {
+                        throw new IOException("不允许的重定向(只允许 HTTPS):"
+                                + next.host());
+                    }
+                    cur = nextUrl;
                     continue;
                 }
                 if (code == 416) {
@@ -266,6 +337,9 @@ public final class ModelDownload {
     /** 返回服务器报的总大小,未知 -1。 */
     private static long fetch(String url, File part, String what,
             Progress progress) throws IOException {
+        if (!DownloadPolicy.isAllowedUrl(url)) {
+            throw new IOException("只允许 HTTPS 下载地址");
+        }
         long offset = part.exists() ? part.length() : 0;
         String cur = url;
         for (int hop = 0; hop < 6; hop++) {
@@ -286,7 +360,12 @@ public final class ModelDownload {
                     if (next == null) {
                         throw new IOException("下载重定向地址不对 HTTP " + code);
                     }
-                    cur = next.toString();
+                    String nextUrl = next.toString();
+                    if (!DownloadPolicy.redirectAllowed(cur, nextUrl)) {
+                        throw new IOException("不允许的重定向(只允许 HTTPS):"
+                                + next.host());
+                    }
+                    cur = nextUrl;
                     continue;
                 }
                 if (code == 416 && offset > 0) {
