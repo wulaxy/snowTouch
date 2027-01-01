@@ -113,10 +113,13 @@ public class SyncManualSelfTest {
                         && !ime.contains("Prefs.setAutoSync"),
                 "键盘打开/复制/移出/删除路径不再自动触发同步");
         int pullCalls = ime.split("sync\\.pull\\(", -1).length - 1;
-        eq("ImeService 仅手动单条上传与手动同步面板调用 pull",
+        eq("ImeService 仅手动同步面板与上传后手动同步两处 pull",
                 pullCalls, 2);
-        ok(ime.contains("正在手动同步\"") && ime.contains("sync.pull(null)"),
-                "单条手动上传走显式手动 pull");
+        ok(ime.contains("正在手动同步\"")
+                        && ime.contains("manualSyncAfterUpload(")
+                        && ime.contains("sync.pull(syncMsg ->")
+                        && !ime.contains("sync.pull(null)"),
+                "单条/多选手动上传走显式手动 pull 回调并反馈结果");
         ok(ime.contains("ClipSyncStatus.summary(configured,")
                         && ime.contains("Prefs.clipSyncNote(this)"),
                 "四宫格同步状态显示跳过/失败原因");

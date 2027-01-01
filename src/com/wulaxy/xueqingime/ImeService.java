@@ -316,11 +316,12 @@ public class ImeService extends InputMethodService {
     private ScrollView clipScroll;
     private int clipPendingScrollY = -1;
     private LinearLayout clipSelectTop;     // 多选顶栏第一行:已选数量/全选/退出
-    private LinearLayout clipSelectActions; // 多选顶栏第二行:单条操作/删除
+    private LinearLayout clipSelectActions; // 多选顶栏第二行:单条操作/同步所选/删除
     private TextView clipSelectCount;
     private TextView clipSelectAllBtn;
     private TextView clipSelectDeleteBtn;
     private TextView clipSelectOperateBtn;
+    private TextView clipSelectSyncBtn;
     private LinearLayout funcPanel;
     private LinearLayout editPanel;
     private FrameLayout emojiPanel;
@@ -1201,7 +1202,7 @@ public class ImeService extends InputMethodService {
         syncBtn.setLayoutParams(cbp);
         syncBtn.setPadding(dp(14), 0, dp(14), 0);
         clipTopActions.addView(syncBtn);
-        // 多选顶栏覆盖第二条:单条操作(仅选 1 条可用) + 批量删除
+        // 多选顶栏覆盖第二条:单条操作(仅选 1 条可用) + 同步所选 + 批量删除
         clipSelectActions = new LinearLayout(this);
         clipSelectActions.setOrientation(LinearLayout.HORIZONTAL);
         clipSelectActions.setGravity(Gravity.CENTER_VERTICAL);
@@ -1212,6 +1213,9 @@ public class ImeService extends InputMethodService {
         clipSelectOperateBtn = clipSelectTextButton("单条操作", BLUE_DEEP,
                 v -> openSelectedActions());
         clipSelectActions.addView(clipSelectOperateBtn);
+        clipSelectSyncBtn = clipSelectTextButton("同步所选", BLUE_DEEP,
+                v -> openSelectedSyncActions());
+        clipSelectActions.addView(clipSelectSyncBtn);
         View selectSpacer = new View(this);
         clipSelectActions.addView(selectSpacer, new LinearLayout.LayoutParams(
                 0, 1, 1f));
@@ -2676,6 +2680,13 @@ public class ImeService extends InputMethodService {
         clipSelectOperateBtn.setText(one ? "单条操作(上传/固定…)" : "单条操作");
         clipSelectOperateBtn.setEnabled(one);
         clipSelectOperateBtn.setAlpha(one ? 1f : 0.35f);
+        if (clipSelectSyncBtn != null) {
+            ClipSyncSelection.Plan plan = selectedSyncPlan();
+            boolean canSync = ClipSyncSelection.canUpload(plan)
+                    || ClipSyncSelection.canRemove(plan);
+            clipSelectSyncBtn.setEnabled(canSync);
+            clipSelectSyncBtn.setAlpha(canSync ? 1f : 0.35f);
+        }
     }
 
     private void enterClipSelect(ClipItem item) {
@@ -2717,6 +2728,177 @@ public class ImeService extends InputMethodService {
         ClipItem item = clipSelected.values().iterator().next();
         boolean pinned = Prefs.pinnedClips(this).contains(item.key());
         showClipActions(item, pinned);
+    }
+
+    /** 多选条目转同步计划目标:文字 key=原文,图片 key=img:<id>。 */
+    private ClipSyncSelection.Target syncTarget(ClipItem it) {
+        return new ClipSyncSelection.Target(it.key(), it.text != null,
+                it.local(), it.cloud(), it.image != null,
+                it.image != null ? it.image.bytes : 0L);
+    }
+
+    private ClipSyncSelection.Plan selectedSyncPlan() {
+        List<ClipSyncSelection.Target> targets = new ArrayList<>();
+        for (ClipItem it : clipSelected.values()) {
+            targets.add(syncTarget(it));
+        }
+        return ClipSyncSelection.plan(targets);
+    }
+
+    /** 多选「同步所选」确认浮层:写清可上传/可移出与跳过原因,只处理勾选条目。 */
+    private void openSelectedSyncActions() {
+        if (clipSelected.isEmpty() || isPasswordField()) return;
+        if (clipActionOverlay == null) return;
+        vibrate();
+        ClipSyncSelection.Plan plan = selectedSyncPlan();
+        clipActionOverlay.removeAllViews();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(roundedBg(KEY_FACE, 0, 16));
+        box.setElevation(dp(6));
+        box.setPadding(dp(16), dp(12), dp(16), dp(8));
+        TextView title = new TextView(this);
+        title.setText(ClipSyncSelection.title(plan));
+        title.setTextColor(INK);
+        title.setTextSize(15);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        title.setIncludeFontPadding(false);
+        title.setPadding(0, 0, 0, dp(8));
+        box.addView(title);
+        TextView msg = new TextView(this);
+        msg.setText(ClipSyncSelection.summaryMessage(plan));
+        msg.setTextColor(SUB);
+        msg.setTextSize(12.5f);
+        msg.setLineSpacing(dp(2), 1f);
+        msg.setIncludeFontPadding(false);
+        msg.setPadding(0, 0, 0, dp(10));
+        box.addView(msg);
+        boolean canUpload = ClipSyncSelection.canUpload(plan);
+        TextView upload = clipActionRow(ClipSyncSelection.uploadActionLabel(plan),
+                canUpload ? BLUE_DEEP : MUTED, v -> {
+                    if (!ClipSyncSelection.canUpload(plan)) return;
+                    clipActionOverlay.setVisibility(View.GONE);
+                    uploadSelectedToCloud(plan);
+                });
+        upload.setEnabled(canUpload);
+        upload.setAlpha(canUpload ? 1f : 0.35f);
+        box.addView(upload);
+        boolean canRemove = ClipSyncSelection.canRemove(plan);
+        TextView remove = clipActionRow(ClipSyncSelection.removeActionLabel(plan),
+                canRemove ? INK : MUTED, v -> {
+                    if (!ClipSyncSelection.canRemove(plan)) return;
+                    clipActionOverlay.setVisibility(View.GONE);
+                    removeSelectedFromCloud(plan);
+                });
+        remove.setEnabled(canRemove);
+        remove.setAlpha(canRemove ? 1f : 0.35f);
+        box.addView(remove);
+        box.addView(clipActionRow("取消", MUTED,
+                v -> clipActionOverlay.setVisibility(View.GONE)));
+        box.setOnClickListener(v -> { });
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                dp(292), ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.CENTER;
+        clipActionOverlay.addView(box, lp);
+        clipActionOverlay.setVisibility(View.VISIBLE);
+    }
+
+    /** 上传所选到云端:只标记勾选的可上传条目,再走显式手动同步。 */
+    private void uploadSelectedToCloud(ClipSyncSelection.Plan plan) {
+        if (isPasswordField()) return;
+        if (!ClipSyncSelection.canUpload(plan)) {
+            notifyClipSync(ClipSyncSelection.uploadStartMessage(plan));
+            return;
+        }
+        long now = System.currentTimeMillis();
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        for (ClipSyncSelection.Target t : plan.upload) keys.add(t.key);
+        List<ClipboardData.Entry> allText = new ArrayList<>();
+        for (ClipboardData.Entry x : Prefs.clipboard(this)) {
+            allText.add(keys.contains(x.text) ? x.withCloud(true, now) : x);
+        }
+        List<ClipboardData.ImageEntry> allImg = new ArrayList<>();
+        for (ClipboardData.ImageEntry x : Prefs.clipImages(this)) {
+            allImg.add(keys.contains(x.pinKey()) ? x.withCloud(true, now) : x);
+        }
+        Prefs.saveClipAll(this, allText, allImg, Prefs.tombstones(this));
+        exitClipSelect(true);
+        if (Prefs.webdavConfigured(this)) {
+            String start = ClipSyncSelection.uploadStartMessage(plan)
+                    + ",正在手动同步";
+            Toast.makeText(this, start, Toast.LENGTH_SHORT).show();
+            setStatus(start);
+            manualSyncAfterUpload(syncMsg ->
+                    ClipSyncSelection.uploadResultMessage(plan, syncMsg));
+        } else {
+            notifyClipSync(ClipSyncSelection.uploadResultMessage(plan,
+                    ClipSyncSelection.UNCONFIGURED_NOTE));
+        }
+    }
+
+    /** 移出所选云端:只处理勾选的 cloud=true 条目,写墓碑后等手动同步推送。 */
+    private void removeSelectedFromCloud(ClipSyncSelection.Plan plan) {
+        if (isPasswordField()) return;
+        boolean configured = Prefs.webdavConfigured(this);
+        if (!ClipSyncSelection.canRemove(plan)) {
+            notifyClipSync(ClipSyncSelection.removeResultMessage(plan, configured));
+            return;
+        }
+        long now = System.currentTimeMillis();
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        for (ClipSyncSelection.Target t : plan.removeCloud) keys.add(t.key);
+        List<ClipboardData.Tombstone> tombs =
+                new ArrayList<>(Prefs.tombstones(this));
+        List<ClipboardData.Entry> allText = new ArrayList<>();
+        for (ClipboardData.Entry x : Prefs.clipboard(this)) {
+            if (keys.contains(x.text) && x.cloud) {
+                tombs.add(new ClipboardData.Tombstone(x.text, now, false));
+                allText.add(x.withCloud(false, now));
+            } else {
+                allText.add(x);
+            }
+        }
+        List<ClipboardData.ImageEntry> allImg = new ArrayList<>();
+        for (ClipboardData.ImageEntry x : Prefs.clipImages(this)) {
+            if (keys.contains(x.pinKey()) && x.cloud) {
+                tombs.add(new ClipboardData.Tombstone(
+                        "img:" + x.fileName(), now, false));
+                allImg.add(x.withCloud(false, now));
+            } else {
+                allImg.add(x);
+            }
+        }
+        Prefs.saveClipAll(this, allText, allImg, tombs);
+        clipCloudTab = false;
+        exitClipSelect(true);
+        notifyClipSync(ClipSyncSelection.removeResultMessage(plan, configured));
+    }
+
+    /** 显式手动上传后的同步:结果(成功/失败/跳过原因)明确反馈,不静默。 */
+    private void manualSyncAfterUpload(
+            java.util.function.Function<String, String> format) {
+        refreshFuncSync();
+        sync.pull(syncMsg -> {
+            String msg = format == null ? syncMsg : format.apply(syncMsg);
+            if (syncMsg != null && syncMsg.startsWith("同步失败")) {
+                String note = Prefs.clipSyncNote(this);
+                if (!note.isEmpty() && !msg.contains(note)) {
+                    msg = msg + ";" + note;
+                }
+            }
+            notifyClipSync(msg);
+        });
+    }
+
+    private void notifyClipSync(String msg) {
+        Prefs.setClipSyncNote(this, msg);
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+        setStatus(msg);
+        refreshFuncSync();
+        if (clipboardPanel != null
+                && clipboardPanel.getVisibility() == View.VISIBLE) {
+            refreshClipboardList();
+        }
     }
 
     /** 优先度:固定大加成 + 粘贴次数 + 一周内新鲜度。 */
@@ -3127,8 +3309,7 @@ public class ImeService extends InputMethodService {
         long now = System.currentTimeMillis();
         if (item.image != null
                 && item.image.bytes > ClipboardData.IMAGE_CLOUD_MAX_BYTES) {
-            Toast.makeText(this, "图片超过 5MB,不能上传云端",
-                    Toast.LENGTH_SHORT).show();
+            notifyClipSync("未上传任何条目:图片超过 5MB,不能上传云端");
             return;
         }
         if (item.text != null) {
@@ -3149,15 +3330,19 @@ public class ImeService extends InputMethodService {
         // 留在当前页签:本地这条还在,云端也多一份,不是搬走
         // 单条动作完成即退出多选,回正常页签/操作栏
         exitClipSelect(true);
-        String msg;
+        ClipSyncSelection.Plan plan = ClipSyncSelection.plan(
+                java.util.Collections.singletonList(syncTarget(item)));
         if (Prefs.webdavConfigured(this)) {
-            msg = "已标记上传到坚果云 1 条(本地保留),正在手动同步";
-            sync.pull(null);
+            String start = ClipSyncSelection.uploadStartMessage(plan)
+                    + ",正在手动同步";
+            Toast.makeText(this, start, Toast.LENGTH_SHORT).show();
+            setStatus(start);
+            manualSyncAfterUpload(syncMsg ->
+                    ClipSyncSelection.uploadResultMessage(plan, syncMsg));
         } else {
-            msg = "已标记上传 1 条(本地保留),填坚果云账号后同步";
+            notifyClipSync(ClipSyncSelection.uploadResultMessage(plan,
+                    ClipSyncSelection.UNCONFIGURED_NOTE));
         }
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
-        setStatus(msg);
     }
 
     private void moveClipOutOfCloud(ClipItem item) {
@@ -3182,12 +3367,11 @@ public class ImeService extends InputMethodService {
         }
         clipCloudTab = false;
         exitClipSelect(true);
-        String msg = Prefs.webdavConfigured(this)
-                ? "已移出云端 1 条,只留本地,正在同步删除"
-                : "已移出云端 1 条,只留本地,填账号后同步删除";
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
-        setStatus(msg);
+        ClipSyncSelection.Plan plan = ClipSyncSelection.plan(
+                java.util.Collections.singletonList(syncTarget(item)));
         // 移出云端只记待同步墓碑;0.0.77 全部手动,不在后台自动上传
+        notifyClipSync(ClipSyncSelection.removeResultMessage(plan,
+                Prefs.webdavConfigured(this)));
     }
 
     private void deleteClip(ClipItem item) {
@@ -3712,7 +3896,8 @@ public class ImeService extends InputMethodService {
         crow.addView(funcTile(IconView.SETTINGS, "同步方式",
                 funcAutoSyncBtn, v -> {
                     vibrate();
-                    Toast.makeText(this, "自动同步已关闭，全部手动",
+                    Toast.makeText(this,
+                            "自动同步已关闭，全部手动；长按剪贴板卡片进入多选，点「同步所选」只处理勾选条目",
                             Toast.LENGTH_SHORT).show();
                 }));
         TextView syncSub = new TextView(this);
