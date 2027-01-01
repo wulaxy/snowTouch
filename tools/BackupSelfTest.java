@@ -116,7 +116,7 @@ public class BackupSelfTest {
         eq("语音纠错学习进备份", prefs.contains("root.put(\"voiceFix\""), true);
         eq("语音纠错学习可从备份恢复", prefs.contains("root.get(\"voiceFix\")"),
                 true);
-        // 0.0.71 语音模型常驻随完全体备份走,旧备份无此项回默认一直保留
+        // 语音模型常驻随完全体备份走,旧备份无此项回默认闲置 30 分钟释放
         eq("语音模型常驻进备份", prefs.contains("\"voice_model_keep\""), true);
         eq("旧备份无此项回默认", prefs.contains(
                 "ed.putInt(\"voice_model_keep\", ImeSettings.VOICE_KEEP_DEFAULT)"),

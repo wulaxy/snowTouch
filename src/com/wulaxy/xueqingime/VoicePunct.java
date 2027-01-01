@@ -15,6 +15,7 @@ public final class VoicePunct {
 
     private static OfflinePunctuation punct;
     private static long failedLen = -1; // 加载失败时的模型文件大小,换文件才重试
+    private static volatile boolean loadFailed; // 模型在但加载/推理失败,提示用
 
     /** 不够 5 字的短词/短专名不加标点,免得给「雪青」「剪贴板」硬加句号。 */
     static final int MIN_PUNCT_CHARS = 5;
@@ -65,6 +66,11 @@ public final class VoicePunct {
         return b.toString();
     }
 
+    /** 本地标点模型是否处于加载/推理失败状态,供界面明说降级原因。 */
+    public static boolean loadFailed() {
+        return loadFailed;
+    }
+
     /** 后台预热:模型下好才加载,失败只记日志。 */
     public static synchronized void prewarm(Context ctx) {
         if (!Prefs.punctReady(ctx)) return;
@@ -73,6 +79,7 @@ public final class VoicePunct {
         } catch (Throwable e) {
             CrashLog.write(ctx, "voice-punct-prewarm", e);
             failedLen = Prefs.punctFile(ctx).length();
+            loadFailed = true;
         }
     }
 
@@ -86,6 +93,7 @@ public final class VoicePunct {
             config.model.debug = false;
             punct = new OfflinePunctuation(null, config);
             failedLen = -1;
+            loadFailed = false;
         }
         return punct;
     }
@@ -101,6 +109,7 @@ public final class VoicePunct {
             CrashLog.write(ctx, "voice-punct", e);
             releaseLocked();
             failedLen = len;
+            loadFailed = true;
             return text;
         }
     }
@@ -108,6 +117,7 @@ public final class VoicePunct {
     public static synchronized void release() {
         releaseLocked();
         failedLen = -1;
+        loadFailed = false;
     }
 
     private static void releaseLocked() {
