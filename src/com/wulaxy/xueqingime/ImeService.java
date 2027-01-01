@@ -218,6 +218,8 @@ public class ImeService extends InputMethodService {
     private boolean setAutoCap = true;
     private boolean setDoubleSpace = true;
     private boolean setLearnOn = true;
+    private Shuangpin.Scheme shuangpinScheme = Shuangpin.Scheme.NONE;
+    private final PinyinFeedback feedback = new PinyinFeedback();
     private String lastCommitted = ""; // 上一个上屏词,给候选做上下文搭配
     private List<String> contextPredictions = new ArrayList<>(); // 光标处联想
     private String contextTailCache = null; // 防 onUpdateSelection 反复刷新
@@ -716,6 +718,7 @@ public class ImeService extends InputMethodService {
         setAutoCap = Prefs.autoCap(this);
         setDoubleSpace = Prefs.doubleSpacePeriod(this);
         setLearnOn = Prefs.learnOn(this);
+        shuangpinScheme = Shuangpin.fromKey(Prefs.shuangpinScheme(this));
         setVoicePreviewOn = Prefs.voicePreviewOn(this);
         if (engine != null) {
             engine.setLearned(setLearnOn ? Prefs.userWords(this)
@@ -849,6 +852,8 @@ public class ImeService extends InputMethodService {
         contextTailCache = null;
         clearVoiceEditWatch();
         composition.setLength(0);
+        feedback.clearPick();
+        feedback.clearShown();
         refreshContextFromCursor();
         updateCandidates();
         if (!isPasswordField()) {
@@ -871,6 +876,8 @@ public class ImeService extends InputMethodService {
         try { exitTranslateMode(); } catch (Throwable ignored) {}
         try { finalizeVoiceEdit(); } catch (Throwable ignored) {}
         try { clearVoiceEditWatch(); } catch (Throwable ignored) {}
+        feedback.clearPick();
+        feedback.clearShown();
         stopRecording(false);
         main.removeCallbacks(delayedPrewarm);
         main.removeCallbacks(insetsKick);
@@ -2072,7 +2079,14 @@ public class ImeService extends InputMethodService {
             row.addView(k, keyParams(1f));
         }
         if (sidePadWeight > 0) {
-            row.addView(new View(this), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, sidePadWeight));
+            if (shuangpinScheme == Shuangpin.Scheme.MICROSOFT
+                    && "asdfghjkl".equals(letters)) {
+                KeyView semi = new KeyView(";", "", false);
+                semi.setOnKey((id, gesture) -> onLetter(';', "", gesture));
+                row.addView(semi, keyParams(sidePadWeight));
+            } else {
+                row.addView(new View(this), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, sidePadWeight));
+            }
         }
         return row;
     }
@@ -5030,6 +5044,8 @@ public class ImeService extends InputMethodService {
         if (engine == null || isPasswordField() || emojiSearchMode
                 || clipSearchMode || translateMode.isActive()
                 || recording || voiceText != null) {
+            feedback.clearShown();
+            feedback.clearPick();
             if (!contextPredictions.isEmpty()) {
                 contextPredictions = new ArrayList<>();
                 contextTailCache = null;
@@ -5045,6 +5061,7 @@ public class ImeService extends InputMethodService {
         if (!tail.isEmpty()) lastCommitted = tail;
         contextPredictions = chinese
                 ? engine.predictNext(before, 10) : new ArrayList<>();
+        feedback.noteShownPredictions(tail, contextPredictions);
         return true;
     }
 
@@ -5067,6 +5084,53 @@ public class ImeService extends InputMethodService {
     private final java.text.SimpleDateFormat clipTimeFmt =
             new java.text.SimpleDateFormat("MM-dd HH:mm",
                     java.util.Locale.CHINA);
+
+    private Shuangpin.Converted convertedComposition() {
+        return Shuangpin.convert(composition.toString(), shuangpinScheme);
+    }
+
+    private String enginePy() {
+        if (composition.length() == 0) return "";
+        return shuangpinScheme == Shuangpin.Scheme.NONE
+                ? composition.toString()
+                : Shuangpin.toPinyin(composition.toString(), shuangpinScheme);
+    }
+
+    private int rawConsumedFor(Shuangpin.Converted conv, int pinyinConsumed) {
+        int c = conv.rawConsumed(pinyinConsumed);
+        if (c > 0) return Math.min(c, composition.length());
+        return Math.min(pinyinConsumed, composition.length());
+    }
+
+    private boolean feedbackAllowed() {
+        return !emojiSearchMode && !clipSearchMode
+                && !translateMode.isActive() && !isPasswordField()
+                && !recording && voiceText == null;
+    }
+
+    private void flushUnadoptedPredictions(String adopted) {
+        if (!feedbackAllowed() || engine == null || !setLearnOn) {
+            feedback.clearShown();
+            return;
+        }
+        PinyinFeedback.Unadopted u = feedback.takeUnadopted(adopted);
+        if (u == null) return;
+        for (String w : u.items) engine.learnNegativeCtx(u.tail, w);
+        Prefs.saveUserWords(this, engine.learned());
+    }
+
+    private void learnBackspaceFeedback(String before) {
+        if (!feedbackAllowed() || engine == null || !setLearnOn) return;
+        PinyinFeedback.Pick p = feedback.onBackspace(before,
+                System.currentTimeMillis());
+        if (p == null) return;
+        if (p.assoc) {
+            engine.learnNegativeCtx(p.prev, p.text);
+        } else if (!p.py.isEmpty()) {
+            engine.learnBackspace(p.py, p.text);
+        }
+        Prefs.saveUserWords(this, engine.learned());
+    }
 
     private void commitText(String text) {
         if (text == null || text.isEmpty()) return;
@@ -5098,6 +5162,11 @@ public class ImeService extends InputMethodService {
             }
             return;
         }
+        if (feedbackAllowed()) {
+            flushUnadoptedPredictions(text);
+        } else {
+            feedback.clearShown();
+        }
         InputConnection ic = getCurrentInputConnection();
         if (ic != null) {
             ic.commitText(text, 1);
@@ -5118,9 +5187,12 @@ public class ImeService extends InputMethodService {
     /** 选候选: 上屏 + 学习计数 + 只吃掉 consumed 段拼音, 剩余继续组词。 */
     private void pickCandidate(PinyinEngine.Cand cand) {
         invalidatePolish();
-        String pyPart = composition.substring(0, Math.min(cand.consumed, composition.length()));
+        Shuangpin.Converted conv = convertedComposition();
+        int pinyinConsumed = Math.min(cand.consumed, conv.pinyin.length());
+        String pyPart = conv.pinyin.substring(0, pinyinConsumed);
         String prev = lastCommitted;
-        commitText(maybeTraditional(cand.text));
+        String committed = maybeTraditional(cand.text);
+        commitText(committed);
         if (engine != null && !emojiSearchMode && !translateMode.isActive()
                 && !isPasswordField()) {
             if (setLearnOn && !pyPart.isEmpty()) {
@@ -5129,10 +5201,9 @@ public class ImeService extends InputMethodService {
                 if (pickedIdx > 0) {
                     PinyinEngine.Cand first = candidates.get(0);
                     if (first.consumed == cand.consumed) {
+                        int fc = Math.min(first.consumed, conv.pinyin.length());
                         engine.learnNegative(
-                                composition.substring(0, Math.min(
-                                        first.consumed,
-                                        composition.length())),
+                                conv.pinyin.substring(0, fc),
                                 first.text);
                     }
                 }
@@ -5140,10 +5211,14 @@ public class ImeService extends InputMethodService {
                 if (!prev.isEmpty()) engine.learnContext(prev, cand.text);
                 Prefs.saveUserWords(this, engine.learned());
             }
+            if (setLearnOn && feedbackAllowed()) {
+                feedback.notePick(pyPart, cand.text, committed,
+                        System.currentTimeMillis());
+            }
             lastCommitted = cand.text;
             engine.setContext(cand.text);
         }
-        int consumed = Math.min(cand.consumed, composition.length());
+        int consumed = rawConsumedFor(conv, pinyinConsumed);
         composition.delete(0, consumed);
         compCursor = CompositionEdit.afterPick(compCursor, consumed,
                 composition.length());
@@ -5154,9 +5229,13 @@ public class ImeService extends InputMethodService {
         if (composition.length() == 0) return;
         if (pickFirst && !candidates.isEmpty()) {
             PinyinEngine.Cand first = candidates.get(0);
+            Shuangpin.Converted conv = convertedComposition();
+            int pinyinConsumed = Math.min(first.consumed, conv.pinyin.length());
+            int rawConsumed = rawConsumedFor(conv, pinyinConsumed);
             // 首选只吃一部分时, 先上屏它再把剩余拼音原文上屏, 不丢字
-            String rest = composition.substring(
-                    Math.min(first.consumed, composition.length()));
+            String restRaw = composition.substring(rawConsumed);
+            String rest = restRaw.isEmpty() ? ""
+                    : Shuangpin.toPinyin(restRaw, shuangpinScheme);
             pickCandidate(first);
             if (!rest.isEmpty()) {
                 commitText(rest);
@@ -5164,7 +5243,7 @@ public class ImeService extends InputMethodService {
                 updateCandidates();
             }
         } else {
-            commitText(composition.toString());
+            commitText(enginePy());
             composition.setLength(0);
             updateCandidates();
         }
@@ -5213,6 +5292,11 @@ public class ImeService extends InputMethodService {
             flushComposition(true);
             commitText(String.valueOf(Character.toUpperCase(c)));
         } else if (chinese) {
+            if (composition.length() == 0) {
+                feedback.clearPick();
+                if (feedbackAllowed()) flushUnadoptedPredictions(null);
+                else feedback.clearShown();
+            }
             compCursor = CompositionEdit.insert(composition, compCursor, c);
             updateCandidates();
         } else {
@@ -5342,6 +5426,7 @@ public class ImeService extends InputMethodService {
             updateCandidates();
             return;
         }
+        if (feedbackAllowed()) learnBackspaceFeedback(textBeforeCursor(64));
         InputConnection ic = getCurrentInputConnection();
         if (ic != null && !ic.deleteSurroundingText(1, 0)) {
             ic.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL));
@@ -5392,6 +5477,13 @@ public class ImeService extends InputMethodService {
         CharSequence around = before
                 ? ic.getTextBeforeCursor(100000, 0)
                 : ic.getTextAfterCursor(100000, 0);
+        if (before && feedbackAllowed() && around != null) {
+            String beforeText = around.toString();
+            if (beforeText.length() > 64) {
+                beforeText = beforeText.substring(beforeText.length() - 64);
+            }
+            learnBackspaceFeedback(beforeText);
+        }
         int n = around != null ? around.length() : 100000;
         if (n > 0) {
             ic.deleteSurroundingText(before ? n : 0, before ? 0 : n);
@@ -5481,8 +5573,9 @@ public class ImeService extends InputMethodService {
         if (candidateRow == null) return;
         clearCandidateRows();
         if (voiceText == null) collapseVoiceBar();
+        String py = composition.length() > 0 ? enginePy() : "";
         candidates = (chinese && engine != null && composition.length() > 0)
-                ? engine.candidates(composition.toString(), setCandCount)
+                ? engine.candidates(py, setCandCount)
                 : new ArrayList<>();
         if (composition.length() > 0) {
             refreshCompositionStatus();
@@ -5583,8 +5676,7 @@ public class ImeService extends InputMethodService {
         }
         List<PinyinEngine.Cand> row2 = engine == null
                 ? new ArrayList<>()
-                : engine.candidatesRow2(composition.toString(),
-                        setCandCount + firstCount);
+                : engine.candidatesRow2(py, setCandCount + firstCount);
         List<String> defaultTexts = new ArrayList<>();
         for (PinyinEngine.Cand c : row2) defaultTexts.add(c.text);
         int added = 0;
@@ -5688,7 +5780,13 @@ public class ImeService extends InputMethodService {
             t.setOnClickListener(v -> {
                 vibrate();
                 String prev = lastCommitted;
-                commitText(maybeTraditional(pred));
+                String committed = maybeTraditional(pred);
+                feedback.clearShown();
+                if (setLearnOn && feedbackAllowed()) {
+                    feedback.noteAssocPick(prev, pred, committed,
+                            System.currentTimeMillis());
+                }
+                commitText(committed);
                 if (engine != null && setLearnOn && !prev.isEmpty()) {
                     engine.learnContext(prev, pred);
                     Prefs.saveUserWords(this, engine.learned());
@@ -5790,7 +5888,7 @@ public class ImeService extends InputMethodService {
         ensureCharsLoaded();
         List<PinyinEngine.Cand> all = (engine != null
                 && composition.length() > 0)
-                ? engine.expandedCandidates(composition.toString())
+                ? engine.expandedCandidates(enginePy())
                 : candidates;
         candGrid.setCandidates(all);
     }

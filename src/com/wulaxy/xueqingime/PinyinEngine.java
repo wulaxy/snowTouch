@@ -137,7 +137,9 @@ public class PinyinEngine {
     // learn() 增量同步;语义与直接查 learned 完全相同。
     private final Map<String, Map<String, Integer>> learnedExact = new HashMap<>();
     private final Map<String, Map<String, Integer>> learnedNeg = new HashMap<>();
+    private final Map<String, Map<String, Integer>> learnedBack = new HashMap<>();
     private final Map<String, Map<String, Integer>> learnedCtx = new HashMap<>();
+    private final Map<String, Map<String, Integer>> learnedCtxNeg = new HashMap<>();
     // setPhrases 入参快照:每次打开键盘内容没变就不重建索引
     private List<String> phrasesSnapshot;
     // 本进程学过词之后索引是增量维护的(与整表重建口径有细微差别),
@@ -174,9 +176,9 @@ public class PinyinEngine {
     /** 模糊变体整句召回用的 beam(精度与 24 持平,延迟减半)。 */
     static final int FZ_DP_BEAM = 8;
     /** 段内三元 LM 相对整串重排的放大倍数(帮助正确路径留在 beam 里)。 */
-    static final double DP_LM_SCALE = 1.5;
+    static final double DP_LM_SCALE = 1.2;
     /** 每个位置保留的路径数(0.0.73 由 6 提到 24,长句/首字母整句召回涨)。 */
-    static final int DP_BEAM = 24;
+    static final int DP_BEAM = 32;
     /** 简拼词段基础罚分与每多一字追加(2 字 2.6,每多一字 +2.2)。 */
     static final double ABBREV_PEN_BASE = 2.6;
     static final double ABBREV_PEN_STEP = 2.2;
@@ -368,14 +370,36 @@ public class PinyinEngine {
     // 日常真会打的,不堆冷门词表。
     private static final String[][] TOPIC_GROUPS = {
         {"输入法", "键盘", "候选", "词典", "字典", "热词", "语音",
-         "符号", "表情", "剪贴板", "拼音", "联想", "打字"},
+         "符号", "表情", "剪贴板", "拼音", "联想", "打字", "自测",
+         "评测", "排序", "权重", "候选栏", "词库"},
         {"模型", "下载", "打包", "更新", "安装", "备份", "同步",
-         "设置", "版本", "文件", "文件夹"},
+         "设置", "版本", "文件", "文件夹", "文档", "代码", "提交",
+         "分支", "仓库", "编译", "构建"},
         {"手机", "电脑", "网络", "节点", "流量", "电池", "充电",
-         "屏幕", "系统"},
+         "屏幕", "系统", "应用", "软件", "硬件", "信号", "卡顿"},
         {"吃饭", "火锅", "奶茶", "好吃", "喝水", "睡觉", "洗澡",
-         "回家", "出门"},
-        {"游戏", "视频", "电影", "小说", "音乐", "直播", "照片"},
+         "回家", "出门", "做饭", "午饭", "晚饭", "早饭", "外卖",
+         "超市", "水果", "面条", "炒饭", "火锅店", "点外卖"},
+        {"游戏", "视频", "电影", "小说", "音乐", "直播", "照片",
+         "电视剧", "综艺", "动漫", "追剧", "短视频", "听歌"},
+        {"工作", "上班", "下班", "加班", "公司", "同事", "老板",
+         "会议", "开会", "项目", "任务", "报告", "邮件", "打卡",
+         "出差", "请假", "工资"},
+        {"周末", "一起", "朋友", "聚会", "出去玩", "逛街", "公园",
+         "爬山", "散步", "旅游", "旅行", "放假", "休息", "约",
+         "看电影", "吃饭"},
+        {"天气", "下雨", "下雪", "降温", "升温", "带伞", "刮风",
+         "晴天", "阴天", "温度", "冷", "热", "凉快", "暖和"},
+        {"学习", "作业", "考试", "复习", "上课", "下课", "学校",
+         "老师", "同学", "图书馆", "看书", "读书", "笔记", "自习"},
+        {"家里", "房间", "打扫", "收拾", "整理", "洗衣服", "洗碗",
+         "垃圾", "钥匙", "门口", "楼下", "电梯", "桌子", "床上",
+         "屋里"},
+        {"健康", "医院", "医生", "吃药", "感冒", "发烧", "头疼",
+         "休息", "喝水", "锻炼", "运动", "跑步", "健身", "睡觉"},
+        {"钱", "价格", "贵", "便宜", "付款", "支付", "微信",
+         "支付宝", "红包", "快递", "外卖", "订单", "购物", "买东西",
+         "超市", "账单", "余额"},
     };
 
     /** 词出现在哪些主题组(位掩码):同组长串 contains 只算一次,缓存复用。 */
@@ -508,8 +532,8 @@ public class PinyinEngine {
             {"有", "问题 道理 空 钱 时间 意思"},
             {"没什么", "事"},
             {"一", "下 点 个 起 会儿"},
-            {"一下", "子"},
-            {"一点", "点"},
+            {"一下", "吗 吧 啊 呀 子 就 再 我 你 他 她 这 那 儿 看看 试试 问问"},
+            {"一点", "点 吧 吗 也 都 不 就 才 还 再 儿 小 大 早 晚 多 少 冷 热 贵 慢 快 累 饿 困 忙 难"},
             {"起", "来 床"},
             {"起来", "了"},
             {"得", "对 到"},
@@ -546,6 +570,20 @@ public class PinyinEngine {
             {"或者", "是 说"},
             {"而且", "是 还"},
             {"只是", "这样 说"},
+            // 通用日常搭配补充(口语/输入法场景,不针对特定句子):
+            // 程度副词后接常用形容词、状态词后接常见情况、周末/外面等
+            // 场景词后接常用动作;只收高频通用组合,词频仍由词典决定
+            {"有点", "贵 难 累 冷 热 困 饿 忙 复杂 卡 慢 快 烦 担心 害怕 奇怪 不太 过分 远 晚 乱 疼 不舒服 想 不 太 儿 难办 麻烦 无奈 无语 尴尬 紧张 后悔 开心 高兴 兴奋 期待 失望 难过 伤心 生气 着急 急 慌 怕 渴 痒 麻 酸 胀 晕 恶心 难受 舒服 好看 好吃 好玩 好听 好 坏 大 小 高 矮 胖 瘦 长 短 宽 窄 厚 薄 粗 细 硬 软 滑 顺 稳 准 早 久 近 多 少 重 轻 闲"},
+            {"好像", "下雨 要 是 有 没 不 需要 忘记 睡着 很 挺 有点 确实 知道 看到 看见 变得 已经 还 下雪 降温 起风"},
+            {"外面", "下雨 很冷 太冷 热 风大 黑了 下雪 天气 好像 太 很 冷 有 在 玩 吃 逛 凉快 暖和"},
+            {"周末", "一起 去 我们 你 有空 回家 休息 加班 出去 玩 约 来 到 好 快乐 愉快 两天 假期 还要 放假 见 聚 聚聚"},
+            {"到底", "几点 怎么 是 在 有 什么 哪里 哪 为什么 要 能 会 去 来 说 谁 哪个 多少 怎么样 怎么回事 发生 了"},
+            {"真", "好看 好吃 好玩 好 早 晚 快 慢 累 困 饿 冷 热 贵 便宜 不错 厉害 棒 可爱 漂亮 难 想 的 是 有 不 太 正 行 舒服 开心 高兴 烦 麻烦 可惜 遗憾 奇怪 有意思 没意思 无聊 辛苦 能干 聪明 笨 傻 牛 牛逼 离谱 夸张 搞笑 帅 美 香 甜 酸 辣 咸 苦 暖和 凉快 划算 值 坑 渴 忙 闲 急 久 远 近 高 矮 大 小 多 少 重 轻 长 短 宽 窄 厚 薄 粗 细 硬 软 滑 卡 顺 稳 准"},
+            {"挺", "好 好吃 好看 好玩 累 困 饿 冷 热 贵 便宜 快 慢 忙 开心 高兴 喜欢 想 需要 重要 简单 复杂 难 大 小 多 少 久 早 晚 漂亮 可爱 厉害 棒 不错 满意 感谢 的 舒服 方便 顺手 流畅 卡 烦 麻烦 有意思 无聊 奇怪 离谱"},
+            {"特别", "好 好吃 好看 好玩 累 困 饿 冷 热 贵 便宜 快 慢 忙 开心 高兴 喜欢 想 需要 重要 简单 复杂 难 大 小 多 少 久 早 晚 漂亮 可爱 厉害 棒 不错 满意 感谢 是 有 不 舒服 方便 顺手 流畅 卡 烦 麻烦 有意思 无聊 奇怪 离谱 谢谢"},
+            {"非常", "好 好吃 好看 好玩 累 困 饿 冷 热 贵 便宜 快 慢 忙 开心 高兴 喜欢 想 需要 重要 简单 复杂 难 大 小 多 少 久 早 晚 漂亮 可爱 厉害 棒 不错 满意 感谢 是 有 不 舒服 方便 顺手 流畅 卡 烦 麻烦 有意思 无聊 奇怪 离谱 谢谢"},
+            {"比较", "好 好吃 好看 好玩 累 困 饿 冷 热 贵 便宜 快 慢 忙 开心 高兴 喜欢 想 需要 重要 简单 复杂 难 大 小 多 少 久 早 晚 漂亮 可爱 厉害 棒 不错 满意 感谢 是 有 不 舒服 方便 顺手 流畅 卡 烦 麻烦 有意思 无聊 奇怪 离谱"},
+            {"一起", "去 吃 看 玩 回家 上班 学习 工作 逛街 看电影 吃饭 出去 聊 说 做 来 走 耍 嗨 聚 聚聚 旅游 旅行 打游戏 玩游戏 听音乐 唱歌 跳舞 运动 跑步 健身 散步 购物 买东西 拍照 合影 过 庆祝 加油 努力 奋斗 成长 进步 读书 写作业 做作业 做家务 打扫 做饭 喝水 睡觉 起床 洗澡 出门 下班 放学 放假"},
         };
         for (String[] p : pairs) {
             for (String next : p[1].split(" ")) BIGRAM.add(p[0] + "|" + next);
@@ -1266,6 +1304,10 @@ public class PinyinEngine {
             putCount(learnedCtx, key.substring(1, tab), word, n);
         } else if (c == '!') {
             putCount(learnedNeg, key.substring(1, tab), word, n);
+        } else if (c == '~') {
+            putCount(learnedBack, key.substring(1, tab), word, n);
+        } else if (c == '^') {
+            putCount(learnedCtxNeg, key.substring(1, tab), word, n);
         } else {
             putCount(learnedExact, key.substring(0, tab), word, n);
         }
@@ -1276,7 +1318,9 @@ public class PinyinEngine {
         wordUse.clear();
         learnedExact.clear();
         learnedNeg.clear();
+        learnedBack.clear();
         learnedCtx.clear();
+        learnedCtxNeg.clear();
         for (Map.Entry<String, Integer> e : learned.entrySet()) {
             String k = e.getKey();
             int tab = k.indexOf('\t');
@@ -1289,6 +1333,18 @@ public class PinyinEngine {
             }
             if (k.charAt(0) == '!') {
                 learnedNeg.computeIfAbsent(k.substring(1, tab),
+                        x -> new HashMap<>()).put(k.substring(tab + 1),
+                        e.getValue());
+                continue;
+            }
+            if (k.charAt(0) == '~') {
+                learnedBack.computeIfAbsent(k.substring(1, tab),
+                        x -> new HashMap<>()).put(k.substring(tab + 1),
+                        e.getValue());
+                continue;
+            }
+            if (k.charAt(0) == '^') {
+                learnedCtxNeg.computeIfAbsent(k.substring(1, tab),
                         x -> new HashMap<>()).put(k.substring(tab + 1),
                         e.getValue());
                 continue;
@@ -1396,7 +1452,7 @@ public class PinyinEngine {
             if (e.getValue() < 2) continue;
             String k = e.getKey();
             int tab = k.indexOf('\t');
-            if (tab <= 0 || k.charAt(0) == '@' || k.charAt(0) == '!') {
+            if (tab <= 0 || "@!~^".indexOf(k.charAt(0)) >= 0) {
                 continue;
             }
             String py = k.substring(0, tab);
@@ -1432,16 +1488,10 @@ public class PinyinEngine {
     public int learn(String py, String word) {
         learnedDirty = true;
         // 真选了就抵消一次负反馈:误压过的词选回来即恢复
-        String nk = "!" + py + "\t" + word;
-        Integer neg = learned.get(nk);
-        if (neg != null) {
-            if (neg <= 1) {
-                learned.remove(nk);
-                indexLearned(nk, 0);
-            } else {
-                learned.put(nk, neg - 1);
-                indexLearned(nk, neg - 1);
-            }
+        cancelNegative("!" + py + "\t" + word);
+        cancelNegative("~" + py + "\t" + word);
+        if (py.startsWith("@")) {
+            cancelNegative("^" + py.substring(1) + "\t" + word);
         }
         String k = py + "\t" + word;
         int n = learned.getOrDefault(k, 0) + 1;
@@ -1471,6 +1521,19 @@ public class PinyinEngine {
         }
         decayLearnedIfNeeded();
         return n;
+    }
+
+    /** 抵消一次负反馈计数(改选/退格/联想未采纳共用口径)。 */
+    private void cancelNegative(String nk) {
+        Integer neg = learned.get(nk);
+        if (neg == null) return;
+        if (neg <= 1) {
+            learned.remove(nk);
+            indexLearned(nk, 0);
+        } else {
+            learned.put(nk, neg - 1);
+            indexLearned(nk, neg - 1);
+        }
     }
 
     /**
@@ -1517,6 +1580,36 @@ public class PinyinEngine {
         rebuildLearnedIndex();
     }
 
+    /**
+     * 退格改掉负反馈:选了该候选后立刻退格删掉它,说明这次选词
+     * 不对;比改选弱一档(用户也可能只是改主意),单独记 "~拼音\t词",
+     * 真选一次抵消一次,封顶 10 防一次误触长期污染。
+     */
+    public void learnBackspace(String py, String word) {
+        if (py == null || word == null || py.isEmpty()) return;
+        String k = py + "\t" + word;
+        Integer n = learned.get(k);
+        if (n != null) {
+            if (n <= 1) learned.remove(k);
+            else learned.put(k, n - 1);
+        }
+        String nk = "~" + k;
+        learned.put(nk, Math.min(10, learned.getOrDefault(nk, 0) + 1));
+        rebuildLearnedIndex();
+    }
+
+    /**
+     * 联想展示未采纳负反馈:前文 prev 下展示过 word,用户直接打字/
+     * 选了别的没点它,轻压这条搭配;记 "^前文\t联想词",封顶 8。
+     * 用户点采纳时 learnContext 会抵消一次,低置信联想仍被门控挡住。
+     */
+    public void learnNegativeCtx(String prev, String word) {
+        if (prev == null || prev.isEmpty() || word == null || word.isEmpty()) return;
+        String nk = "^" + prev + "\t" + word;
+        learned.put(nk, Math.min(8, learned.getOrDefault(nk, 0) + 1));
+        rebuildLearnedIndex();
+    }
+
     /** 学搭配:prev 后面选了 word,下次 prev 后 word 靠前。 */
     public void learnContext(String prev, String word) {
         if (prev == null || prev.isEmpty() || word == null || word.isEmpty()) return;
@@ -1528,7 +1621,7 @@ public class PinyinEngine {
         context = prev == null ? "" : prev;
     }
 
-    /** 光标前文本取上下文尾巴:只留最后一句的汉字尾巴(最多8字)。 */
+    /** 光标前文本取上下文尾巴:只留最后一句的汉字尾巴(最多12字)。 */
     public static String tailContext(String before) {
         if (before == null) return "";
         int cut = 0;
@@ -1544,7 +1637,7 @@ public class PinyinEngine {
                 sb.setLength(0);
             }
         }
-        return sb.length() > 8 ? sb.substring(sb.length() - 8) : sb.toString();
+        return sb.length() > 12 ? sb.substring(sb.length() - 12) : sb.toString();
     }
 
     /**
@@ -1590,7 +1683,7 @@ public class PinyinEngine {
             for (Map.Entry<String, Integer> e : learned.entrySet()) {
                 String k = e.getKey();
                 int tab = k.indexOf('\t');
-                if (tab <= 0 || k.charAt(0) == '@' || k.charAt(0) == '!') {
+                if (tab <= 0 || "@!~^".indexOf(k.charAt(0)) >= 0) {
                     continue;
                 }
                 String word = k.substring(tab + 1);
@@ -1599,6 +1692,21 @@ public class PinyinEngine {
                         && word.length() - tail.length() <= 3) {
                     scored.merge(word.substring(tail.length()),
                             3.2 + Math.log1p(e.getValue()), Math::max);
+                }
+            }
+            // 常用短语续写:设置里的短语/口头禅以当前尾巴开头时,
+            // 补出剩余 1-3 字(和已学短语续写同一层,高置信置前)
+            if (phrasesSnapshot != null) {
+                for (String phrase : phrasesSnapshot) {
+                    if (phrase == null) continue;
+                    String p = phrase.trim();
+                    if (p.length() > tail.length() && p.startsWith(tail)
+                            && p.length() - tail.length() <= 3) {
+                        scored.merge(p.substring(tail.length()),
+                                3.4 + 0.25 * Math.min(2,
+                                        p.length() - tail.length()),
+                                Math::max);
+                    }
                 }
             }
             for (int len = Math.min(3, tail.length()); len >= 1; len--) {
@@ -1652,10 +1760,24 @@ public class PinyinEngine {
                     + (Double.isInfinite(baseFreq) ? 0
                             : Math.max(-0.005, Math.min(0.01,
                                     (baseFreq - 3.0) * 0.005)));
+            // 联想未采纳负反馈:按尾巴后缀查 "^前文\t词",轻压
+            int negCtx = 0;
+            for (int len = Math.min(4, tail.length()); len >= 1; len--) {
+                Map<String, Integer> nm = learnedCtxNeg.get(
+                        tail.substring(tail.length() - len));
+                if (nm != null) {
+                    negCtx = Math.max(negCtx, nm.getOrDefault(w, 0));
+                }
+            }
+            // 同一前文下连续展示未采纳到 6 次(封顶 8)就不再推,
+            // 点采纳 learnContext 会抵消一次,重新给机会
+            if (negCtx >= 6) continue;
+            double assocPen = negCtx > 0
+                    ? 0.35 + 0.25 * Math.log1p(negCtx) : 0;
             double total = new ScoreBreakdown(e.getValue(), freq,
                     topicBoost(tail, w),
                     0.15 * Math.log1p(wordUse.getOrDefault(w, 0)),
-                    0.35 * Math.max(0, w.length() - 1)).total();
+                    0.35 * Math.max(0, w.length() - 1) + assocPen).total();
             if (total < 0.45) continue;
             list.add(new java.util.AbstractMap.SimpleEntry<>(w, total));
         }
@@ -1712,12 +1834,20 @@ public class PinyinEngine {
             Map<String, Integer> nm = learnedNeg.get(py);
             neg = nm == null ? 0 : nm.getOrDefault(word, 0);
         }
+        int back;
+        if (!py.isEmpty() && (py.charAt(0) == '@' || py.charAt(0) == '!')) {
+            back = learned.getOrDefault("~" + py + "\t" + word, 0);
+        } else {
+            Map<String, Integer> bm = learnedBack.get(py);
+            back = bm == null ? 0 : bm.getOrDefault(word, 0);
+        }
         int total = wordUse.getOrDefault(word, 0);
         double b = 0;
         if (n > 0) b += 1.4 + 0.9 * Math.log1p(n);
         if (total > n) b += 0.7 * Math.log1p(total - n);
         if (COLLOQUIAL.contains(word)) b += 0.25;
         if (neg > 0) b -= 0.55 + 0.35 * Math.log1p(neg);
+        if (back > 0) b -= 0.35 + 0.25 * Math.log1p(back);
         return b * scale * learnWeight();
     }
 
