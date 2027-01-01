@@ -163,24 +163,87 @@ public final class Prefs {
         return DownloadPolicy.rewriteGithubProxy(officialUrl, githubProxy(c));
     }
 
+    // ---------- 坚果云/WebDAV 多账号(旧单账号自动迁移为第一组并设为当前) ----------
+
+    /** 账号列表:没存过多账号时把旧 dav_base/dav_user/dav_pass 迁成第一组并落盘。 */
+    public static List<WebDavAccounts.Account> davAccounts(Context c) {
+        SharedPreferences sp = sp(c);
+        String raw = sp.getString("dav_accounts", null);
+        if (raw != null) {
+            if (raw.trim().equals("[]")) return new java.util.ArrayList<>();
+            List<WebDavAccounts.Account> list =
+                    WebDavAccounts.fromJson(raw);
+            if (!list.isEmpty()) return list;
+        }
+        List<WebDavAccounts.Account> migrated =
+                WebDavAccounts.migrateLegacy(
+                        sp.getString("dav_base", WebDavClient.DEFAULT_BASE),
+                        sp.getString("dav_user", ""),
+                        sp.getString("dav_pass", ""));
+        saveDavAccounts(c, migrated, WebDavAccounts.currentId(migrated, ""));
+        return migrated;
+    }
+
+    public static String davCurrentId(Context c) {
+        List<WebDavAccounts.Account> list = davAccounts(c);
+        return WebDavAccounts.currentId(list,
+                sp(c).getString("dav_current", ""));
+    }
+
+    public static WebDavAccounts.Account davCurrent(Context c) {
+        return WebDavAccounts.current(davAccounts(c), davCurrentId(c));
+    }
+
+    /** 存账号列表+当前项,并把当前账号镜像到旧单套字段供旧版/旧备份兼容。 */
+    public static void saveDavAccounts(Context c,
+            List<WebDavAccounts.Account> accounts, String currentId) {
+        List<WebDavAccounts.Account> list = accounts == null
+                ? new java.util.ArrayList<>()
+                : WebDavAccounts.copyAccounts(accounts);
+        String cur = WebDavAccounts.currentId(list, currentId);
+        WebDavAccounts.Account a = WebDavAccounts.current(list, cur);
+        sp(c).edit()
+                .putString("dav_accounts", WebDavAccounts.toJson(list))
+                .putString("dav_current", cur)
+                .putString("dav_base", a == null
+                        ? WebDavClient.DEFAULT_BASE : a.base)
+                .putString("dav_user", a == null ? "" : a.user)
+                .putString("dav_pass", a == null ? "" : a.pass)
+                .apply();
+    }
+
+    public static String webdavAccountName(Context c) {
+        List<WebDavAccounts.Account> list = davAccounts(c);
+        int idx = WebDavAccounts.currentIndex(list, davCurrentId(c));
+        if (idx < 0) return "";
+        return WebDavAccounts.displayName(list.get(idx), idx);
+    }
+
     public static String webdavBase(Context c) {
-        return sp(c).getString("dav_base", WebDavClient.DEFAULT_BASE);
+        WebDavAccounts.Account a = davCurrent(c);
+        return a == null ? WebDavClient.DEFAULT_BASE : a.base;
     }
 
     public static String webdavUser(Context c) {
-        return sp(c).getString("dav_user", "");
+        WebDavAccounts.Account a = davCurrent(c);
+        return a == null ? "" : a.user;
     }
 
     public static String webdavPassword(Context c) {
-        return sp(c).getString("dav_pass", "");
+        WebDavAccounts.Account a = davCurrent(c);
+        return a == null ? "" : a.pass;
     }
 
     public static boolean webdavConfigured(Context c) {
-        return !webdavUser(c).trim().isEmpty() && !webdavPassword(c).isEmpty();
+        return WebDavAccounts.configured(davCurrent(c));
     }
 
     public static WebDavClient webdav(Context c) {
-        return new WebDavClient(webdavBase(c), webdavUser(c), webdavPassword(c));
+        WebDavAccounts.Account a = davCurrent(c);
+        if (a == null) {
+            return new WebDavClient(WebDavClient.DEFAULT_BASE, "", "");
+        }
+        return new WebDavClient(a.base, a.user, a.pass);
     }
 
     public static List<ClipboardData.Entry> clipboard(Context c) {
@@ -586,17 +649,40 @@ public final class Prefs {
         putBool(c, "translate_free_ack", v);
     }
 
+    public static int polishCurrent(Context c) {
+        java.util.List<VoicePolish.Provider> list = polishProviders(c);
+        return VoicePolish.clampCurrent(
+                sp(c).getInt("polish_current", 0), list.size());
+    }
+
+    public static VoicePolish.Provider polishCurrentProvider(Context c) {
+        java.util.List<VoicePolish.Provider> list = polishProviders(c);
+        int idx = VoicePolish.clampCurrent(
+                sp(c).getInt("polish_current", 0), list.size());
+        return idx < 0 ? null : list.get(idx);
+    }
+
+    /** 实际请求只用当前使用的那一套配置。 */
+    public static java.util.List<VoicePolish.Provider> polishActiveProviders(
+            Context c) {
+        java.util.List<VoicePolish.Provider> list = polishProviders(c);
+        return VoicePolish.activeProviders(list, polishCurrent(c));
+    }
+
     public static String polishBase(Context c) {
-        String v = sp(c).getString("polish_base", VoicePolish.DEFAULT_BASE);
-        return v == null || v.trim().isEmpty() ? VoicePolish.DEFAULT_BASE : v;
+        VoicePolish.Provider p = polishCurrentProvider(c);
+        return p == null || p.base.trim().isEmpty()
+                ? VoicePolish.DEFAULT_BASE : p.base;
     }
 
     public static String polishModel(Context c) {
-        return VoicePolish.effectiveModel(sp(c).getString("polish_model", ""));
+        VoicePolish.Provider p = polishCurrentProvider(c);
+        return VoicePolish.effectiveModel(p == null ? "" : p.model);
     }
 
     public static String polishKey(Context c) {
-        return sp(c).getString("polish_key", "");
+        VoicePolish.Provider p = polishCurrentProvider(c);
+        return p == null ? "" : p.key;
     }
 
     public static String polishPrompt(Context c) {
@@ -605,12 +691,12 @@ public final class Prefs {
 
     public static void savePolish(Context c, String base, String model,
                                   String key, String prompt) {
-        // 旧单套入口保留:同步成列表第一套,免得两处配置打架
+        // 旧单套入口保留:存成第一套并设为当前,免得两处配置打架
         savePolishProviders(c,
-                VoicePolish.migrateLegacy(base, model, key), prompt);
+                VoicePolish.migrateLegacy(base, model, key), prompt, 0);
     }
 
-    /** 纠错服务列表:没存过列表就把旧单套迁移成第一套,Key 不丢。 */
+    /** 服务配置列表:没存过列表就把旧单套迁移成第一套,Key 不丢,当前默认第一套。 */
     public static java.util.List<VoicePolish.Provider> polishProviders(
             Context c) {
         String raw = sp(c).getString("polish_providers", null);
@@ -625,20 +711,30 @@ public final class Prefs {
                 sp(c).getString("polish_key", ""));
     }
 
-    /** 存列表+提示词;旧单套字段同步第一套,降级旧版/旧备份还能用。 */
+    /** 存列表+当前项+提示词;旧单套字段同步当前套,降级旧版/旧备份还能用。 */
     public static void savePolishProviders(Context c,
             java.util.List<VoicePolish.Provider> providers, String prompt) {
+        savePolishProviders(c, providers, prompt,
+                sp(c).getInt("polish_current", 0));
+    }
+
+    public static void savePolishProviders(Context c,
+            java.util.List<VoicePolish.Provider> providers, String prompt,
+            int currentIndex) {
         java.util.List<VoicePolish.Provider> list =
                 providers == null || providers.isEmpty()
                         ? VoicePolish.migrateLegacy("", "", "")
                         : providers;
-        VoicePolish.Provider first = list.get(0);
+        int cur = VoicePolish.clampCurrent(currentIndex, list.size());
+        if (cur < 0) cur = 0;
+        VoicePolish.Provider current = list.get(cur);
         sp(c).edit()
                 .putString("polish_providers",
                         VoicePolish.providersToJson(list))
-                .putString("polish_base", first.base)
-                .putString("polish_model", first.model)
-                .putString("polish_key", first.key)
+                .putInt("polish_current", cur)
+                .putString("polish_base", current.base)
+                .putString("polish_model", current.model)
+                .putString("polish_key", current.key)
                 .putString("polish_prompt",
                         prompt == null ? "" : prompt.trim())
                 .apply();
@@ -705,12 +801,17 @@ public final class Prefs {
         settings.put("dav_base", webdavBase(c));
         settings.put("dav_user", webdavUser(c));
         settings.put("dav_pass", webdavPassword(c));
+        // 坚果云多账号整表与当前账号明文进备份(含每套应用密码)
+        settings.put("dav_accounts",
+                WebDavAccounts.toObject(davAccounts(c)));
+        settings.put("dav_current", davCurrentId(c));
         settings.put("hf_mirror", hfMirror(c));
         settings.put("github_proxy", githubProxy(c));
-        // 纠错多套列表整表进备份(含每套 Key,明文提醒沿用);
-        // 旧单套字段同步第一套,旧版恢复这份备份也能用第一套
+        // 纠错/翻译多配置列表整表与当前项进备份(含每套 Key,明文提醒沿用);
+        // 旧单套字段同步当前套,旧版恢复这份备份也能用当前套
         settings.put("polish_providers",
                 VoicePolish.providersToObject(polishProviders(c)));
+        settings.put("polish_current", polishCurrent(c));
         settings.put("polish_base", polishBase(c));
         settings.put("polish_model", polishModel(c));
         settings.put("polish_key", polishKey(c));
@@ -757,6 +858,12 @@ public final class Prefs {
         java.util.List<VoicePolish.Provider> currentProviders =
                 polishProviders(c);
         String currentPrompt = polishPrompt(c);
+        int currentPolish = polishCurrent(c);
+        java.util.List<WebDavAccounts.Account> currentDavAccounts =
+                davAccounts(c);
+        String currentDavId = davCurrentId(c);
+        WebDavAccounts.Account currentDav = WebDavAccounts.current(
+                currentDavAccounts, currentDavId);
         SharedPreferences.Editor ed = sp(c).edit();
         Object settingsObj = root.get("settings");
         if (settingsObj instanceof java.util.Map) {
@@ -817,9 +924,55 @@ public final class Prefs {
                                     ? (String) legacyModel : polishModel(c),
                             legacyKey instanceof String
                                     ? (String) legacyKey : "");
+            boolean usedIncoming = false;
+            if (settingsMap.get("polish_providers") instanceof List) {
+                java.util.List<VoicePolish.Provider> incoming =
+                        VoicePolish.providersFromObject(
+                                settingsMap.get("polish_providers"));
+                usedIncoming = !incoming.isEmpty()
+                        && (VoicePolish.hasAnyKey(incoming)
+                                || !VoicePolish.hasAnyKey(currentProviders));
+            }
+            int resolvedCurrent = VoicePolish.resolveBackupCurrent(
+                    settingsMap.get("polish_current"), resolved.size(),
+                    currentPolish, usedIncoming);
             savePolishProviders(c, resolved,
                     legacyPrompt instanceof String
-                            ? (String) legacyPrompt : currentPrompt);
+                            ? (String) legacyPrompt : currentPrompt,
+                    resolvedCurrent);
+        }
+        boolean restoredDav = false;
+        if (settingsObj instanceof java.util.Map) {
+            java.util.Map<?, ?> sm = (java.util.Map<?, ?>) settingsObj;
+            Object incomingAccounts = sm.get("dav_accounts");
+            if (incomingAccounts instanceof List) {
+                java.util.List<WebDavAccounts.Account> restored =
+                        WebDavAccounts.fromObject(incomingAccounts);
+                Object curObj = sm.get("dav_current");
+                saveDavAccounts(c, restored,
+                        curObj instanceof String ? (String) curObj : "");
+                restoredDav = true;
+            } else if (sm.containsKey("dav_base")
+                    || sm.containsKey("dav_user")
+                    || sm.containsKey("dav_pass")) {
+                String base = sm.get("dav_base") instanceof String
+                        ? (String) sm.get("dav_base")
+                        : (currentDav == null
+                                ? WebDavClient.DEFAULT_BASE : currentDav.base);
+                String user = sm.get("dav_user") instanceof String
+                        ? (String) sm.get("dav_user")
+                        : (currentDav == null ? "" : currentDav.user);
+                String pass = sm.get("dav_pass") instanceof String
+                        ? (String) sm.get("dav_pass") : "";
+                if (pass.isEmpty() && currentDav != null) {
+                    pass = currentDav.pass;
+                }
+                java.util.List<WebDavAccounts.Account> migrated =
+                        WebDavAccounts.migrateLegacy(base, user, pass);
+                saveDavAccounts(c, migrated,
+                        WebDavAccounts.currentId(migrated, ""));
+                restoredDav = true;
+            }
         }
         if (root.get("recentEmoji") instanceof String) {
             // 最近表情合并:备份的在前,本机独有的接后面,不整表覆盖
@@ -924,8 +1077,11 @@ public final class Prefs {
                                         .isEmpty()));
         return "完全体恢复完成:设置、学习、短语、表情统计已恢复,"
                 + "剪贴板本地 " + localClips + " 条+云端 " + clips
-                + " 条按条合并;" + (hasKey
-                        ? "纠错服务列表与 API Key 已随备份恢复。"
+                + " 条按条合并;" + (restoredDav
+                        ? "坚果云账号列表与当前账号已恢复;"
+                        : "这份备份没有坚果云账号,本机账号没动;")
+                + (hasKey
+                        ? "纠错/翻译配置列表、当前项与 API Key 已随备份恢复。"
                         : "这份备份没有纠错 API Key,本机已填的没动。");
     }
 

@@ -4026,9 +4026,14 @@ public class ImeService extends InputMethodService {
         if (funcSyncStatus != null) {
             int pending = ClipboardData.pendingCount(Prefs.clipboard(this),
                     Prefs.clipImages(this), Prefs.tombstones(this));
-            funcSyncStatus.setText(ClipSyncStatus.summary(configured,
+            String summary = ClipSyncStatus.summary(configured,
                     Prefs.clipLastSync(this), pending,
-                    Prefs.clipSyncNote(this)));
+                    Prefs.clipSyncNote(this));
+            String account = Prefs.webdavAccountName(this);
+            if (configured && !account.isEmpty()) {
+                summary += "\n当前账号:" + account;
+            }
+            funcSyncStatus.setText(summary);
             styleSelectedText(funcSyncStatus, configured,
                     BLUE_DEEP, MUTED);
         }
@@ -5097,8 +5102,11 @@ public class ImeService extends InputMethodService {
             refreshTranslateUi();
             return;
         }
-        final java.util.List<VoicePolish.Provider> providers =
+        final java.util.List<VoicePolish.Provider> allProviders =
                 Prefs.polishProviders(this);
+        final java.util.List<VoicePolish.Provider> providers =
+                VoicePolish.activeProviders(allProviders,
+                        Prefs.polishCurrent(this));
         boolean hasProvider = VoicePolish.hasUsableTranslateProvider(providers);
         boolean freeOn = Prefs.translateFreeOn(this);
         boolean acked = Prefs.translateFreeAck(this);
@@ -6435,7 +6443,8 @@ public class ImeService extends InputMethodService {
             updateCandidates();
             return;
         }
-        if (!VoicePolish.hasUsablePolishProvider(Prefs.polishProviders(this))) {
+        if (!VoicePolish.hasUsablePolishProvider(
+                Prefs.polishActiveProviders(this))) {
             voiceNotice = "还没填 API Key";
             voiceNoticeSettings = true;
             voiceNoticePage = SettingsActivity.PAGE_POLISH;
@@ -6488,8 +6497,11 @@ public class ImeService extends InputMethodService {
         voiceNotice = null;
         voiceNoticeSettings = false;
         updateCandidates();
-        final java.util.List<VoicePolish.Provider> providers =
+        final java.util.List<VoicePolish.Provider> allProviders =
                 Prefs.polishProviders(this);
+        final java.util.List<VoicePolish.Provider> providers =
+                VoicePolish.activeProviders(allProviders,
+                        Prefs.polishCurrent(this));
         final String prompt = Prefs.polishPrompt(this);
         new Thread(() -> {
             try {

@@ -146,8 +146,25 @@ public class SettingsActivity extends Activity {
             new ArrayList<>();
     private final java.util.List<PolishHolder> polishHolders =
             new ArrayList<>();
+    private int polishCurrentDraft;
     private EditText polishPrompt;
     private TextView polishStatus;
+    private LinearLayout davAccountList;
+    private final java.util.List<DavHolder> davHolders =
+            new ArrayList<>();
+    private java.util.List<WebDavAccounts.Account> davDraft =
+            new ArrayList<>();
+    private String davCurrentDraft = "";
+    private TextView davAccountStatus;
+
+    /** 坚果云账号列表一行:名称/地址/账号/应用密码。 */
+    private static final class DavHolder {
+        String id;
+        EditText name;
+        EditText base;
+        EditText user;
+        EditText pass;
+    }
 
     /** 纠错服务列表一行:类型/名称/地址/模型区域/Key/启停/排序/测试/删除。 */
     private static final class PolishHolder {
@@ -158,9 +175,6 @@ public class SettingsActivity extends Activity {
         EditText key;
         Switch enabled;
     }
-    private EditText davBase;
-    private EditText davUser;
-    private EditText davPass;
     private LinearLayout clipList;
     private TextView crashView;
     // static:退出设置重进是新 Activity,旧下载线程还在跑;
@@ -611,18 +625,22 @@ public class SettingsActivity extends Activity {
                     refreshHeaderStatus();
                 });
         fold(polishSec, "服务配置", false);
-        note(polishSec, "纠错与翻译共用这份列表,按顺序依次试:一套超时、限流或报错"
-                + "就自动切下一套,挂掉的先冷却跳过。云端纠错只挑大模型套"
-                + "且失败保留本地原文;翻译专用类型(DeepL/微软/火山/腾讯)"
-                + "只用于翻译,全挂或没配时用免费服务兜底(可在下面关闭;首次"
-                + "使用前会提示文本将发往第三方,确认后记住)。每套 Key 随完全体"
-                + "备份到坚果云,日志只记套名/状态/耗时,不记 Key 和原文。");
+        note(polishSec, "纠错与翻译共用这份多配置列表:每套可命名保存名称/类型/地址/"
+                + "模型或区域/API Key/启停,可新增、编辑、删除(删除前确认)、"
+                + "排序、测试、切换当前;当前使用的那套决定实际请求,其余配置"
+                + "保存备用,切换当前即生效(旧的按顺序依次试逻辑保留为故障转移"
+                + "纯逻辑,不再自动换用其它 Key)。云端纠错只挑大模型套且失败"
+                + "保留本地原文;翻译专用类型(DeepL/微软/火山/腾讯)只用于翻译,"
+                + "全挂或没配时用免费服务兜底(可在下面关闭;首次使用前会提示文本"
+                + "将发往第三方,确认后记住)。每套 Key 随完全体备份到坚果云,"
+                + "日志只记套名/状态/耗时,不记 Key 和原文。");
         switchRow(polishSec, "翻译免费兜底",
                 "全挂或没配时用 SimplyTranslate / MyMemory；首次使用前确认，文本会发往第三方",
                 () -> Prefs.translateFreeOn(this), v -> {
                     Prefs.setTranslateFreeOn(this, v);
                 });
         polishDraft = VoicePolish.copyProviders(Prefs.polishProviders(this));
+        polishCurrentDraft = Prefs.polishCurrent(this);
         polishList = new LinearLayout(this);
         polishList.setOrientation(LinearLayout.VERTICAL);
         currentBody.addView(polishList);
@@ -634,10 +652,13 @@ public class SettingsActivity extends Activity {
                             "服务" + (polishDraft.size() + 1),
                             "", "", "", true));
                     buildPolishRows(polishSec);
+                    polishStatus.setText("已新增一套「"
+                            + currentPolishName() + "」,填好后点保存");
                 }),
                 button("保存", true, v -> {
                     savePolish();
-                    polishStatus.setText("已保存 " + polishDraft.size() + " 套");
+                    polishStatus.setText("已保存 " + polishDraft.size()
+                            + " 套,当前使用「" + currentPolishName() + "」");
                 }));
         polishPrompt = promptField(polishSec, "提示词 · 清空用默认",
                 Prefs.polishPrompt(this), VoicePolish.DEFAULT_PROMPT, 3);
@@ -675,30 +696,42 @@ public class SettingsActivity extends Activity {
                     return ImeSettings.CLIP_KEEP_LABELS[Prefs.clipKeepIdx(this)];
                 });
         fold(syncSec, "坚果云账号", false);
-        davBase = field(syncSec, "WebDAV 地址", Prefs.webdavBase(this), false);
-        davUser = field(syncSec, "坚果云账号", Prefs.webdavUser(this), false);
-        davPass = field(syncSec, "应用密码 · 不是登录密码,随完全体备份",
-                Prefs.webdavPassword(this), true);
+        note(syncSec, "可保存多组坚果云/WebDAV 命名账号(名称/地址/账号/应用密码),"
+                + "当前使用的那组决定剪贴板手动同步、完全体备份上传/恢复与同步状态"
+                + "显示;切换当前即生效。旧单账号设置自动迁移成第一组并设为当前。"
+                + "每套应用密码随完全体备份明文保存,日志不记密码。");
+        davDraft = WebDavAccounts.copyAccounts(Prefs.davAccounts(this));
+        davCurrentDraft = Prefs.davCurrentId(this);
+        davAccountList = new LinearLayout(this);
+        davAccountList.setOrientation(LinearLayout.VERTICAL);
+        currentBody.addView(davAccountList);
+        davAccountStatus = statusText(syncSec);
+        buildDavRows(syncSec);
         buttonRow(syncSec,
-                button("保存账号", true, v -> {
-                    saveDav();
+                button("新增账号", false, v -> {
+                    collectDavDraft();
+                    String id = WebDavAccounts.nextId(davDraft);
+                    davDraft.add(new WebDavAccounts.Account(id,
+                            "账号" + (davDraft.size() + 1),
+                            WebDavClient.DEFAULT_BASE, "", ""));
+                    buildDavRows(syncSec);
+                    davAccountStatus.setText("已新增账号「"
+                            + currentDavName()
+                            + "」,填好后点保存或设为当前");
+                }),
+                button("保存账号列表", true, v -> {
+                    collectDavDraft();
+                    saveDavDraft();
+                    davAccountStatus.setText("已保存 " + davDraft.size()
+                            + " 个账号,当前使用「" + currentDavName() + "」");
                     refreshHeaderStatus();
                     refreshSyncStatus();
-                }),
-                button("测试坚果云连接", false, v -> {
-                    saveDav();
-                    davStatus.setText("测试中…");
-                    new Thread(() -> {
-                        String r = Prefs.webdav(this).testConnection();
-                        main.post(() -> davStatus.setText("连接测试:" + r
-                                + "\n" + clipSyncText()));
-                    }).start();
                 }));
         buttonRow(syncSec,
                 button("同步剪贴板与坚果云", false, v -> {
-                    saveDav();
+                    saveDavDraft();
                     confirm("手动同步剪贴板与坚果云?",
-                            "手动从坚果云拉取云端条目/墓碑合并;内容有变化才推送,"
+                            "使用当前账号「" + currentDavName() + "」:手动从坚果云拉取云端条目/墓碑合并;内容有变化才推送,"
                                     + "内容未变自动跳过上传,不耗额度。"
                                     + "推送本机云端变更到坚果云(xueqing-ime/clipboard.json与images/);"
                                     + "日常只处理手动上传过的云端条目;"
@@ -750,11 +783,12 @@ public class SettingsActivity extends Activity {
                 confirm("导出备份文件到本机?",
                         "会生成一个备份文件,保存位置由你在下一步选择(只存在本机,"
                                 + "不上传云端)。文件含全部设置、学习、短语、剪贴板"
-                                + "本地+云端条目元数据、纠错 API Key 和坚果云应用密码,明文。"
+                                + "本地+云端条目元数据、多套纠错/翻译配置(含 API Key 与当前项)、"
+                                + "多组坚果云账号(含应用密码与当前账号),明文。"
                                 + "谁拿到这个文件谁能看能用,不要发给别人、不要传网盘公开链接。"
                                 + "图片文件本体不在导出文件里(只含条目信息)。",
                         () -> {
-                            saveDav();
+                            saveDavDraft();
                             savePolish();
                             Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                             i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -797,20 +831,22 @@ public class SettingsActivity extends Activity {
                 }));
         fold(data, "坚果云完全体备份", true);
         actionRow(data, "上传完全体备份到坚果云", v -> {
-            saveDav();
+            saveDavDraft();
             savePolish();
             if (!Prefs.webdavConfigured(this)) {
-                toast("先在同步页填坚果云账号和应用密码");
+                toast("先在同步页填坚果云账号和应用密码,并设为当前账号");
                 return;
             }
             confirm("上传完全体备份到坚果云?",
-                    "会把 backup.json 上传到你的坚果云 xueqing-ime/,并把已在云端"
+                    "会用当前账号「" + currentDavName() + "」把 backup.json 上传到你的坚果云 xueqing-ime/,并把已在云端"
                             + "(手动上传过)的图片文件传到 xueqing-ime/images/。"
                             + "backup.json 含全部设置、学习、短语、剪贴板本地+云端"
-                            + "条目元数据、纠错 API Key、坚果云应用密码,明文。"
+                            + "条目元数据、多套纠错/翻译配置(含 API Key 与当前项)、"
+                            + "多组坚果云账号(含应用密码与当前账号),明文。"
                             + "纯本地图片文件(没手动上传过的)不自动上传,只留本机。"
                             + "账号或应用密码泄露,对方就能看到这些。",
                     () -> {
+                        final String account = currentDavName();
                         toast("正在上传完全体备份…");
                         new Thread(() -> {
                             try {
@@ -837,7 +873,8 @@ public class SettingsActivity extends Activity {
                                         Prefs.exportBackup(this), null);
                                 final int doneImgs = cloudImgs;
                                 final int skipped = localSkipped;
-                                main.post(() -> toast("已上传完全体备份到坚果云:"
+                                main.post(() -> toast("已上传完全体备份到坚果云(当前账号「"
+                                        + account + "」):"
                                         + "云端图片 " + doneImgs + " 张"
                                         + (skipped > 0
                                                 ? ",纯本地图片 " + skipped
@@ -852,14 +889,15 @@ public class SettingsActivity extends Activity {
         });
         divider(data);
         actionRow(data, "从坚果云备份恢复", v -> {
-            saveDav();
+            saveDavDraft();
             if (!Prefs.webdavConfigured(this)) {
-                toast("先在同步页填坚果云账号和应用密码");
+                toast("先在同步页填坚果云账号和应用密码,并设为当前账号");
                 return;
             }
             confirm("从坚果云备份恢复?",
-                    "会下载你坚果云里的 backup.json:设置、纠错配置(含 API Key)、"
-                            + "坚果云账号密码会被备份覆盖;学习、统计、剪贴板本地+云端"
+                    "会用当前账号「" + currentDavName() + "」下载你坚果云里的 backup.json:设置、"
+                            + "纠错/翻译多配置(含 API Key 与当前项)、坚果云多账号列表与当前账号会被备份覆盖;"
+                            + "学习、统计、剪贴板本地+云端"
                             + "条目按条合并(本机独有的保留,同文取新的状态);"
                             + "备份里缺失的云端图片自动下载。不影响日常剪贴板同步规则。",
                     () -> new Thread(() -> {
@@ -897,10 +935,11 @@ public class SettingsActivity extends Activity {
                     }).start());
         });
         note(data, "完全体备份含全部设置、学习、短语、表情统计、"
-                + "剪贴板本地+云端条目元数据、纠错 API Key 和坚果云应用密码,"
+                + "剪贴板本地+云端条目元数据、多套纠错/翻译配置(含 API Key 与当前项)、"
+                + "多组坚果云账号(含应用密码与当前账号),"
                 + "明文存你自己的坚果云;账号泄露对方全能看到。"
                 + "图片文件只上传已在云端(手动上传过)的,纯本地图片不自动上传。"
-                + "日常同步仍只同步手动选的云端条目。");
+                + "日常同步仍只同步手动选的云端条目,且只用当前选中的坚果云账号。");
 
         // ---------- 关于 ----------
         LinearLayout about = section(root, "关于");
@@ -1028,8 +1067,13 @@ public class SettingsActivity extends Activity {
     private String clipSyncText() {
         int pending = ClipboardData.pendingCount(Prefs.clipboard(this),
                 Prefs.clipImages(this), Prefs.tombstones(this));
-        return ClipSyncStatus.summary(Prefs.webdavConfigured(this),
+        String summary = ClipSyncStatus.summary(Prefs.webdavConfigured(this),
                 Prefs.clipLastSync(this), pending, Prefs.clipSyncNote(this));
+        String account = Prefs.webdavAccountName(this);
+        if (Prefs.webdavConfigured(this) && !account.isEmpty()) {
+            summary += "\n当前账号:" + account;
+        }
+        return summary;
     }
 
     private void refreshSyncStatus() {
@@ -1060,8 +1104,8 @@ public class SettingsActivity extends Activity {
             }).start();
         } else if (requestCode == REQ_IMPORT) {
             confirm("从备份文件恢复?",
-                    "会用所选备份文件恢复:设置、纠错配置(含 API Key)、"
-                            + "坚果云账号密码会被备份覆盖;学习、统计、剪贴板"
+                    "会用所选备份文件恢复:设置、纠错/翻译多配置(含 API Key 与当前项)、"
+                            + "坚果云多账号列表与当前账号会被备份覆盖;学习、统计、剪贴板"
                             + "本地+云端条目按条合并,本机独有的保留。",
                     () -> importBackupFile(uri));
         }
@@ -1128,9 +1172,10 @@ public class SettingsActivity extends Activity {
         String model = Prefs.voiceReady(this)
                 ? "语音" + VoiceTier.label(Prefs.effectiveTier(this)) + "档已就绪"
                 : "语音模型未下载";
-        boolean sync = !Prefs.webdavUser(this).isEmpty()
-                && !Prefs.webdavPassword(this).isEmpty();
-        headerStatus.setText(model + " · 同步" + (sync ? "已配置" : "未配置")
+        boolean sync = Prefs.webdavConfigured(this);
+        String account = Prefs.webdavAccountName(this);
+        headerStatus.setText(model + " · 同步" + (sync
+                        ? "已配置(" + account + ")" : "未配置")
                 + " · 云端纠错" + (Prefs.polishOn(this) ? "开" : "关"));
     }
 
@@ -1145,9 +1190,21 @@ public class SettingsActivity extends Activity {
 
     private void savePolish() {
         collectPolishDraft();
+        polishCurrentDraft = VoicePolish.clampCurrent(
+                polishCurrentDraft, polishDraft.size());
         Prefs.savePolishProviders(this, polishDraft,
                 polishPrompt == null ? Prefs.polishPrompt(this)
-                        : polishPrompt.getText().toString());
+                        : polishPrompt.getText().toString(),
+                polishCurrentDraft);
+    }
+
+    private String currentPolishName() {
+        int idx = VoicePolish.clampCurrent(polishCurrentDraft,
+                polishDraft.size());
+        if (idx < 0) return "无";
+        VoicePolish.Provider p = polishDraft.get(idx);
+        return p.name == null || p.name.isEmpty()
+                ? "服务" + (idx + 1) : p.name;
     }
 
     /** 保存用户显式填写的下载源;非法(非 https://)不保存并明说。 */
@@ -1190,11 +1247,13 @@ public class SettingsActivity extends Activity {
         polishDraft = out;
     }
 
-    /** 纠错服务列表行:序号标题+名称/地址/模型/Key+启停/排序/测试/删除。 */
+    /** 服务配置列表行:序号标题+当前标记+名称/类型/地址/模型/Key+启停/切换当前/排序/测试/删除。 */
     private void buildPolishRows(LinearLayout polishSec) {
         if (polishList == null) return;
         polishList.removeAllViews();
         polishHolders.clear();
+        polishCurrentDraft = VoicePolish.clampCurrent(
+                polishCurrentDraft, polishDraft.size());
         LinearLayout savedGroup = currentGroup;
         LinearLayout savedBody = currentBody;
         currentGroup = polishList;
@@ -1202,12 +1261,17 @@ public class SettingsActivity extends Activity {
         for (int i = 0; i < polishDraft.size(); i++) {
             final int idx = i;
             VoicePolish.Provider provider = polishDraft.get(i);
+            boolean current = i == polishCurrentDraft;
             if (i > 0) divider(polishList);
-            TextView title = text((i + 1) + " · "
-                    + (provider.name.isEmpty()
-                            ? "服务" + (i + 1) : provider.name)
-                    + (i == 0 ? "(先试这套)" : ""), 13, BLUE_DEEP);
+            String shown = provider.name == null || provider.name.isEmpty()
+                    ? "服务" + (i + 1) : provider.name;
+            TextView title = text((i + 1) + " · " + shown
+                    + (current ? " (当前使用)" : ""), 13,
+                    current ? BLUE_DEEP : SUB);
             title.setPadding(dp(14), dp(8), dp(14), dp(0));
+            title.setSelected(current);
+            title.setContentDescription((current ? "当前使用 · " : "")
+                    + "服务配置 " + shown);
             polishList.addView(title);
             PolishHolder h = new PolishHolder();
             provider.type = VoicePolish.normalizeType(provider.type);
@@ -1234,19 +1298,17 @@ public class SettingsActivity extends Activity {
                     polishList.getChildCount() - 1);
             h.enabled = (Switch) row.getChildAt(row.getChildCount() - 1);
             polishHolders.add(h);
-            buttonRow(polishList,
-                    button("上移", false, v -> {
+            Button setCurrent = button(current ? "当前使用" : "设为当前",
+                    false, v -> {
                         collectPolishDraft();
-                        polishDraft = VoicePolish.moveProvider(
-                                polishDraft, idx, -1);
+                        polishCurrentDraft = idx;
+                        savePolish();
                         buildPolishRows(polishSec);
-                    }),
-                    button("下移", false, v -> {
-                        collectPolishDraft();
-                        polishDraft = VoicePolish.moveProvider(
-                                polishDraft, idx, 1);
-                        buildPolishRows(polishSec);
-                    }),
+                        polishStatus.setText("已切换当前使用:「"
+                                + currentPolishName() + "」");
+                    });
+            setCurrent.setEnabled(!current);
+            buttonRow(polishList, setCurrent,
                     button("测试", false, v -> {
                         savePolish();
                         VoicePolish.Provider target = polishDraft.get(idx);
@@ -1273,18 +1335,197 @@ public class SettingsActivity extends Activity {
                     button("删除", false, v -> {
                         collectPolishDraft();
                         String name = polishDraft.get(idx).name;
+                        boolean deletingCurrent = idx == polishCurrentDraft;
                         confirm("删除这一套?",
                                 "删掉「" + name + "」的地址、模型和 Key,"
-                                        + "删了不能恢复。",
+                                        + "删了不能恢复。"
+                                        + (deletingCurrent
+                                                ? "它是当前使用配置,删除后自动回落到列表第一项。" : ""),
                                 () -> {
+                                    collectPolishDraft();
+                                    int before = polishDraft.size();
+                                    polishCurrentDraft =
+                                            VoicePolish.currentAfterDelete(
+                                                    polishCurrentDraft,
+                                                    idx, before);
                                     polishDraft.remove(idx);
                                     if (polishDraft.isEmpty()) {
                                         polishDraft.add(
                                                 new VoicePolish.Provider(
                                                         "服务1", "", "",
                                                         "", true));
+                                        polishCurrentDraft = 0;
                                     }
+                                    // 旧输入框已不包含被删项,先清空避免保存时
+                                    // collect 又把刚删的一套收集回来
+                                    polishHolders.clear();
+                                    savePolish();
                                     buildPolishRows(polishSec);
+                                    polishStatus.setText("已删除「" + name
+                                            + "」,当前使用「"
+                                            + currentPolishName() + "」");
+                                });
+                    }));
+            buttonRow(polishList,
+                    button("上移", false, v -> {
+                        collectPolishDraft();
+                        polishCurrentDraft = VoicePolish.currentAfterMove(
+                                polishCurrentDraft, idx, -1,
+                                polishDraft.size());
+                        polishDraft = VoicePolish.moveProvider(
+                                polishDraft, idx, -1);
+                        buildPolishRows(polishSec);
+                    }),
+                    button("下移", false, v -> {
+                        collectPolishDraft();
+                        polishCurrentDraft = VoicePolish.currentAfterMove(
+                                polishCurrentDraft, idx, 1,
+                                polishDraft.size());
+                        polishDraft = VoicePolish.moveProvider(
+                                polishDraft, idx, 1);
+                        buildPolishRows(polishSec);
+                    }));
+        }
+        currentGroup = savedGroup;
+        currentBody = savedBody;
+    }
+
+    /** 把坚果云账号输入框收集回草稿,增删/切换/测试/保存/同步前调用。 */
+    private void collectDavDraft() {
+        if (davHolders.isEmpty()) return;
+        java.util.List<WebDavAccounts.Account> out = new ArrayList<>();
+        for (DavHolder h : davHolders) {
+            out.add(new WebDavAccounts.Account(
+                    h.id,
+                    h.name.getText().toString(),
+                    h.base.getText().toString(),
+                    h.user.getText().toString(),
+                    h.pass.getText().toString()));
+        }
+        davDraft = out;
+    }
+
+    /** 保存账号列表与当前账号,并把当前账号镜像到旧单套字段。 */
+    private void saveDavDraft() {
+        collectDavDraft();
+        davCurrentDraft = WebDavAccounts.currentId(davDraft,
+                davCurrentDraft);
+        Prefs.saveDavAccounts(this, davDraft, davCurrentDraft);
+    }
+
+    private String currentDavName() {
+        int idx = WebDavAccounts.currentIndex(davDraft, davCurrentDraft);
+        if (idx < 0) return "无";
+        return WebDavAccounts.displayName(davDraft.get(idx), idx);
+    }
+
+    /** 坚果云账号列表行:名称/地址/账号/应用密码 + 保存/设为当前/测试/删除。 */
+    private void buildDavRows(LinearLayout syncSec) {
+        if (davAccountList == null) return;
+        davAccountList.removeAllViews();
+        davHolders.clear();
+        davCurrentDraft = WebDavAccounts.currentId(davDraft,
+                davCurrentDraft);
+        if (davDraft.isEmpty()) {
+            TextView empty = text("还没有坚果云账号,点下面「新增账号」添加。",
+                    13, SUB);
+            empty.setPadding(dp(8), dp(6), dp(8), dp(6));
+            davAccountList.addView(empty);
+            return;
+        }
+        LinearLayout savedGroup = currentGroup;
+        LinearLayout savedBody = currentBody;
+        currentGroup = davAccountList;
+        currentBody = davAccountList;
+        for (int i = 0; i < davDraft.size(); i++) {
+            final int idx = i;
+            WebDavAccounts.Account acc = davDraft.get(i);
+            boolean current = acc.id.equals(davCurrentDraft);
+            if (i > 0) divider(davAccountList);
+            String shown = WebDavAccounts.displayName(acc, i);
+            TextView title = text((i + 1) + " · " + shown
+                    + (current ? " (当前使用)" : ""), 13,
+                    current ? BLUE_DEEP : SUB);
+            title.setPadding(dp(14), dp(8), dp(14), dp(0));
+            title.setSelected(current);
+            title.setContentDescription((current ? "当前使用 · " : "")
+                    + "坚果云账号 " + shown);
+            davAccountList.addView(title);
+            DavHolder h = new DavHolder();
+            h.id = acc.id;
+            h.name = field(davAccountList, "名称", acc.name, false);
+            h.base = field(davAccountList,
+                    "WebDAV 地址 · 坚果云默认 https://dav.jianguoyun.com/dav/",
+                    acc.base, false);
+            h.user = field(davAccountList, "账号 · 坚果云登录邮箱",
+                    acc.user, false);
+            h.pass = field(davAccountList,
+                    "应用密码 · 不是登录密码,随完全体备份", acc.pass, true);
+            davHolders.add(h);
+            Button setCurrent = button(current ? "当前使用" : "设为当前",
+                    false, v -> {
+                        collectDavDraft();
+                        davCurrentDraft = h.id;
+                        saveDavDraft();
+                        buildDavRows(syncSec);
+                        davAccountStatus.setText("已切换当前账号:「"
+                                + currentDavName()
+                                + "」,剪贴板同步与完全体备份都用它");
+                        refreshHeaderStatus();
+                        refreshSyncStatus();
+                    });
+            setCurrent.setEnabled(!current);
+            buttonRow(davAccountList,
+                    button("保存", false, v -> {
+                        collectDavDraft();
+                        saveDavDraft();
+                        davAccountStatus.setText("已保存账号「"
+                                + currentDavName() + "」");
+                        refreshHeaderStatus();
+                        refreshSyncStatus();
+                    }),
+                    setCurrent,
+                    button("测试连接", false,
+                            v -> testDavAccount(idx)));
+            buttonRow(davAccountList,
+                    button("删除", false, v -> {
+                        collectDavDraft();
+                        String name = WebDavAccounts.displayName(
+                                davDraft.get(idx), idx);
+                        boolean deletingCurrent = davDraft.get(idx).id
+                                .equals(davCurrentDraft);
+                        confirm("删除这个坚果云账号?",
+                                "删掉「" + name + "」的名称、WebDAV 地址、账号"
+                                        + "和应用密码,删了不能恢复。"
+                                        + (deletingCurrent
+                                                ? "它是当前使用账号,删除后自动回落到列表第一项。"
+                                                : ""),
+                                () -> {
+                                    collectDavDraft();
+                                    String deleted =
+                                            WebDavAccounts.displayName(
+                                                    davDraft.get(idx), idx);
+                                    String fallback =
+                                            WebDavAccounts.currentAfterDelete(
+                                                    davDraft,
+                                                    davCurrentDraft, idx);
+                                    davDraft = WebDavAccounts.removeAt(
+                                            davDraft, idx);
+                                    davCurrentDraft = fallback;
+                                    // 旧输入框已不包含被删账号,先清空避免保存时
+                                    // collect 又把刚删的账号收集回来
+                                    davHolders.clear();
+                                    saveDavDraft();
+                                    buildDavRows(syncSec);
+                                    String now = davDraft.isEmpty()
+                                            ? "账号列表已空,同步回到未配置"
+                                            : "当前账号:「"
+                                                    + currentDavName() + "」";
+                                    davAccountStatus.setText(
+                                            "已删除账号「" + deleted + "」,"
+                                                    + now);
+                                    refreshHeaderStatus();
+                                    refreshSyncStatus();
                                 });
                     }));
         }
@@ -1292,12 +1533,22 @@ public class SettingsActivity extends Activity {
         currentBody = savedBody;
     }
 
-    private void saveDav() {
-        Prefs.sp(this).edit()
-                .putString("dav_base", davBase.getText().toString().trim())
-                .putString("dav_user", davUser.getText().toString().trim())
-                .putString("dav_pass", davPass.getText().toString())
-                .apply();
+    private void testDavAccount(int idx) {
+        collectDavDraft();
+        saveDavDraft();
+        if (idx < 0 || idx >= davDraft.size()) {
+            davAccountStatus.setText("没有这个账号");
+            return;
+        }
+        WebDavAccounts.Account a = davDraft.get(idx).copy();
+        String name = WebDavAccounts.displayName(a, idx);
+        davAccountStatus.setText("测试「" + name + "」连接中…");
+        new Thread(() -> {
+            String r = new WebDavClient(a.base, a.user, a.pass)
+                    .testConnection();
+            main.post(() -> davAccountStatus.setText(
+                    "测试「" + name + "」:" + r));
+        }).start();
     }
 
     /** 切换识别模型先确认:点行只弹确认,确定后才真正切换。 */

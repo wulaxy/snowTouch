@@ -439,6 +439,73 @@ public final class VoicePolish {
         return out;
     }
 
+    // ---------- 多配置当前使用项 ----------
+
+    /** 当前项下标归一:空列表返回 -1,越界/负数回落第一套。 */
+    public static int clampCurrent(int index, int size) {
+        if (size <= 0) return -1;
+        if (index < 0 || index >= size) return 0;
+        return index;
+    }
+
+    public static Provider currentProvider(List<Provider> providers,
+                                           int currentIndex) {
+        int idx = clampCurrent(currentIndex,
+                providers == null ? 0 : providers.size());
+        if (idx < 0) return null;
+        return providers.get(idx);
+    }
+
+    /** 实际请求只用当前选中项;其余配置保存备用,不静默换用其它 Key。 */
+    public static List<Provider> activeProviders(List<Provider> providers,
+                                                 int currentIndex) {
+        List<Provider> out = new ArrayList<>();
+        Provider p = currentProvider(providers, currentIndex);
+        if (p != null) out.add(p);
+        return out;
+    }
+
+    /** 上移/下移后当前项跟随原配置移动。 */
+    public static int currentAfterMove(int current, int index, int delta,
+                                       int size) {
+        int cur = clampCurrent(current, size);
+        if (cur < 0) return -1;
+        int target = index + delta;
+        if (index < 0 || index >= size || target < 0 || target >= size) {
+            return cur;
+        }
+        if (cur == index) return target;
+        if (index < target) {
+            if (cur > index && cur <= target) return cur - 1;
+        } else {
+            if (cur >= target && cur < index) return cur + 1;
+        }
+        return cur;
+    }
+
+    /** 删除某项后当前项:删当前回落第一套,删前面项跟随后移,删后面项不变。 */
+    public static int currentAfterDelete(int current, int index, int size) {
+        int cur = clampCurrent(current, size);
+        if (cur < 0 || index < 0 || index >= size) return cur;
+        int left = size - 1;
+        if (left <= 0) return -1;
+        if (index < cur) cur = cur - 1;
+        else if (index == cur) cur = 0;
+        return clampCurrent(cur, left);
+    }
+
+    /** 备份恢复后当前项:新备份列表覆盖时用备份当前项,保留本机列表时沿用本机当前项。 */
+    public static int resolveBackupCurrent(Object incomingCurrent,
+                                           int restoredSize,
+                                           int currentIndex,
+                                           boolean usedIncoming) {
+        if (restoredSize <= 0) return -1;
+        if (!usedIncoming) return clampCurrent(currentIndex, restoredSize);
+        int idx = incomingCurrent instanceof Number
+                ? ((Number) incomingCurrent).intValue() : 0;
+        return clampCurrent(idx, restoredSize);
+    }
+
     /** 单套尝试(自测注入 mock,真机走 correct)。 */
     public interface Attempt {
         String run(Provider provider) throws Exception;
