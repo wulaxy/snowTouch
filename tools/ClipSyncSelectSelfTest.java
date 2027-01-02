@@ -375,9 +375,9 @@ public class ClipSyncSelectSelfTest {
         ok(status.contains("ClipSyncSelection") && status.contains("同步所选"),
                 "现状记录本轮可勾选同步");
         String gradle = src("build.gradle");
-        ok(gradle.contains("versionCode 79")
-                        && gradle.contains("versionName '0.0.79'"),
-                "版本号未改");
+        ok(gradle.contains("versionCode 80")
+                        && gradle.contains("versionName '0.0.80'"),
+                "版本升到 0.0.80");
 
         System.out.println("ClipSyncSelectSelfTest OK " + checks + " 项");
     }
